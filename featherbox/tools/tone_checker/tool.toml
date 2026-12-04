@@ -1,0 +1,14 @@
+id = "tone_checker"
+name = "Verificador de tom"
+description = "Confira se uma mensagem soa agressiva ou confusa e reescreva sem perder o seu estilo."
+category = "Produtividade"
+icon = "sparkles"
+entry = "ui:ToneCheckerPage"
+order = 120
+ai_model = "flash"
+keywords = ["tom", "mensagem", "e-mail", "reescrever", "estilo", "agressivo", "confuso", "ia"]
+output_types = ["texto"]
+
+[params]
+texto = { type = "string", description = "Mensagem a revisar" }
+contexto = { type = "string", description = "Destinatário ou situação (opcional)" }

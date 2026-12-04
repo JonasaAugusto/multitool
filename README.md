@@ -1,0 +1,250 @@
+# Featherbox
+
+Canivete suíço de ferramentas para Windows 11, em português: **leve ao abrir, local e sem
+persistência por padrão**. Cada ferramenta é um módulo independente, carregado só quando você abre.
+
+Projeto pessoal e de portfólio, sob licença MIT.
+
+## Funcionalidades
+
+### Base
+
+- Barra lateral por categorias, que expande (ícone e nome) ou recolhe (só ícone).
+- Início com todas as ferramentas e [busca inteligente](#busca-inteligente).
+- **Lixeira**: nada do que o app gera é permanente. O arquivo vai para uma área temporária; use
+  **Salvar** (diálogo nativo) para ficar com ele. Os não salvos aparecem na Lixeira, com contador,
+  **Visualizar**, **Restaurar** (promove a salvo, perguntando o destino) e Excluir, e são apagados
+  após o prazo configurado.
+- **Bandeja do sistema**: ao clicar no X você escolhe entre ocultar ou sair; o ícone sinaliza
+  serviços ligados. O app não inicia com o Windows.
+- Configurações guardadas no DuckDB; temas Fluent e Material, claro e escuro.
+- Backup cifrado no Google Drive ou em arquivo.
+
+### Ferramentas (28)
+
+"Precisa de" lista o que não vem com o app. **DeepSeek** significa chave própria, internet e envio
+do conteúdo à DeepSeek, sempre por clique. Cada pasta em `featherbox/tools/` tem o seu README com
+formatos, limites e privacidade.
+
+#### Mídia
+
+| Ferramenta | O que faz | Precisa de |
+|---|---|---|
+| Transcrição de áudio | texto, SRT e VTT de áudio ou vídeo com Whisper large-v3 local | ffmpeg; modelo de ~2,9 GB baixado por botão; GPU NVIDIA opcional |
+| Conversor e compactador | áudio, vídeo, imagens e documentos | ffmpeg (só áudio e vídeo) |
+| Extrator de texto (OCR) | texto de fotos, prints e digitalizações, sem internet | nada |
+| Extrator de metadados | EXIF de fotos, metadados de PDF e áudio | nada |
+| Paleta de cores | cores principais de uma imagem, em hexadecimal | nada |
+| Imagens em lote | recorte, tamanho, marca d'água e formato | nada |
+| Favicons e ícones | conjunto completo de ícones e o trecho HTML | nada |
+
+#### Dev
+
+| Ferramenta | O que faz | Precisa de |
+|---|---|---|
+| Ping / Uptime | chama serviços periodicamente, com sinal na bandeja | internet |
+| Painel de status | situação dos seus projetos num só lugar | internet |
+| Snippets | comandos e trechos com busca e terminal embutido; execução só após revisão e clique | DeepSeek para a revisão (sem ela, exige confirmação extra) |
+| Comparador de diff | texto, JSON e imagens lado a lado | nada |
+| Diagrama de projeto | Mermaid a partir de pastas ou de uma descrição | DeepSeek só no modo descrição |
+| Paleta de um site | cores e fontes do HTML/CSS de uma página pública | internet |
+| Dados fake via chat | dados fictícios em JSON e CSV | DeepSeek |
+| Revisor de regex e SQL | explica e aponta problemas | DeepSeek |
+| Explicador de código legado | explicação linha a linha | DeepSeek |
+
+#### Produtividade
+
+| Ferramenta | O que faz | Precisa de |
+|---|---|---|
+| Gerador de QR Code | links e textos em PNG ou SVG | nada |
+| QR de Wi-Fi, vCard e PIX | um a um ou em lote por CSV (PIX estático) | nada |
+| Dividir e juntar PDF | separa páginas e junta arquivos | nada |
+| Resumidor de PDF ou link | resumo estruturado | DeepSeek |
+| Tradutor técnico PT↔EN | preserva termos e código | DeepSeek |
+| Extrator de tarefas | mensagem bagunçada vira lista de afazeres | DeepSeek |
+| Assistente de prompt | reescreve seu pedido como prompt | DeepSeek |
+| Verificador de tom | analisa e reescreve no seu estilo | DeepSeek |
+| Corretor PT-BR | ortografia e gramática conforme o objetivo | DeepSeek |
+| Simulador de entrevista | perguntas e feedback em chat | DeepSeek |
+| Sentimento de reviews | pontos positivos e negativos recorrentes | DeepSeek |
+| Estrutura de pitch | sugestão de slides e tópicos | DeepSeek |
+
+ffmpeg não acompanha o app: `winget install --id Gyan.FFmpeg -e`.
+
+## Estado e verificação
+
+Versão 0.1.0, usada até agora em um único computador de desenvolvimento. Verificação de
+04/12/2026, no Windows 11:
+
+| Verificado de verdade | Como |
+|---|---|
+| Testes automatizados, ruff e `pip-audit` nos dois locks | em um venv criado do zero a partir dos locks |
+| Executável | autoteste: abre as 28 ferramentas; OCR, conversões de imagem e documento, PDF, metadados, favicons, QR PIX, Lixeira, backup em arquivo, temas e vss |
+| Transcrição large-v3 na CPU e modelo local da busca | também no executável, com uma frase curta de voz sintética em português |
+| ffmpeg | testes automatizados e uma conversão WAV para MP3 no executável |
+| HTTPS pelo repositório do Windows | sites públicos, certificados inválidos recusados e autoridade de teste local |
+
+| Testado **somente com simulação** (mock ou servidor local) |
+|---|
+| Todas as chamadas à **DeepSeek**: ferramentas com IA, revisão de comandos dos Snippets, roteamento da busca e "Planejar ferramenta". Nenhuma chave real foi usada; a qualidade das respostas não foi avaliada. |
+| **Google Drive**: autorização OAuth, envio, restauração e revogação. Nunca conectado a uma conta real. |
+| Transcrição em **GPU NVIDIA** e o download do cuBLAS. |
+
+Ainda **não verificado**: uso manual de cada tela por uma pessoa; computador sem Python instalado;
+rede com antivírus que inspeciona HTTPS (a correção está testada, mas não nesse ambiente); fotos
+reais, manuscritos e áudios longos; execução do CI no GitHub.
+
+## Limitações
+
+- Só Windows. O executável é uma pasta de cerca de **480 MB** (OpenCV, CTranslate2, Qt, DuckDB e
+  vss, ONNX Runtime) e **não é assinado**: o SmartScreen ou o antivírus podem avisar.
+- Ao abrir, o app usa cerca de **135 MB** de memória (conjunto de trabalho; 75 MB privados) e a
+  janela aparece em cerca de 1 s no computador de teste. Depois de abrir muitas ferramentas, o
+  consumo sobe para algumas centenas de MB e só volta ao reiniciar; OCR, conversões e transcrição
+  rodam em processo separado.
+- A transcrição com large-v3 na CPU precisa de alguns GB de RAM livres e é lenta em áudios longos.
+- O conversor leva texto e estrutura dos documentos, não o leiaute; o OCR não aceita PDF direto.
+- PIX: apenas código estático, sem consulta ao banco. Confira antes de divulgar.
+- Resumidor de link e paleta de site ignoram proxies do sistema, por segurança.
+- A análise de risco dos Snippets e as respostas de IA podem errar.
+- "Sugerir próximo passo" (encadear ferramentas) ainda não existe.
+
+## Como rodar
+
+Requisitos: Windows 11, Python 3.12 e, de preferência, [uv](https://docs.astral.sh/uv/).
+
+```powershell
+.\scripts\setup.ps1                          # cria .venv e instala o lock (com hashes)
+.\.venv\Scripts\python.exe -m featherbox     # abre o app
+```
+
+Primeiro acesso: login simbólico `admin` / `1234` (pode ser desligado em Configurações).
+
+Opcional: copie `.env.example` para `.env` para a chave da DeepSeek e o cliente do Google.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest         # testes
+.\.venv\Scripts\python.exe -m ruff check .   # lint
+.\scripts\build.ps1                          # dist\Featherbox\Featherbox.exe + licenças + autoteste
+.\scripts\lock.ps1                           # após adicionar dependências; depois setup.ps1 e:
+.\.venv\Scripts\python.exe scripts\gerar_avisos.py   # atualiza o THIRD-PARTY-NOTICES.md
+.\.venv\Scripts\pre-commit.exe install       # ruff e gitleaks antes de cada commit
+```
+
+Para testar sem tocar nos seus dados, defina `FEATHERBOX_DATA_DIR` com uma pasta qualquer. Os dados
+ficam em `%LOCALAPPDATA%\Featherbox`.
+
+O autoteste (`python -m featherbox --autoteste <pasta>`) também exercita modelos reais, sem baixar
+nada, se você definir `FEATHERBOX_TESTE_MODELO` (pasta do modelo da busca) e
+`FEATHERBOX_TEST_WHISPER_MODEL` com `FEATHERBOX_TEST_WHISPER_AUDIO`.
+
+## Arquitetura
+
+```
+featherbox/
+  app.py            ciclo de vida: janela, bandeja, instância única, saída com backup
+  core/             sem Qt: banco, criptografia, configurações, staging, registro, contexto
+  services/         DeepSeek, Google Drive e backup (importados sob demanda)
+  ui/               casca e componentes; ferramentas só enxergam ui/api.py
+  tools/<id>/       uma pasta por ferramenta: tool.toml, tela, lógica, testes, README
+```
+
+### Memória mínima por carregamento preguiçoso
+
+No início existem apenas a casca e a Home. O registro lê só os arquivos `tool.toml`; o código da
+ferramenta (e suas bibliotecas) é importado no primeiro clique. Bibliotecas do Google, httpx, os
+motores de OCR, PDF, imagem e transcrição e o tema Material também só carregam quando usados, e
+testes automatizados garantem isso. DuckDB roda embarcado, com uma thread e limite de 128 MB; não
+há servidor.
+
+### Registro de ferramentas
+
+Descoberta automática, sem editar arquivos centrais: veja
+[docs/NOVA-FERRAMENTA.md](docs/NOVA-FERRAMENTA.md). Uma ferramenta com manifesto inválido é
+ignorada sem derrubar o app. Dependências de cada uma viram extras no `pyproject.toml`
+(`pip install .[qr_code]`).
+
+## Stack e por quê
+
+| Escolha | Motivo |
+|---|---|
+| Python + PySide6 (Essentials) | interface nativa sem navegador embutido; LGPL |
+| QSS próprio + qt-material | visual Fluent e Material com licenças compatíveis com MIT |
+| DuckDB (+ vss) | banco embarcado, um arquivo, similaridade vetorial para a busca |
+| cryptography (Fernet, scrypt) + DPAPI | cifragem em repouso e backup portátil |
+| qasync + httpx | chamadas de rede sem travar a interface |
+| truststore | HTTPS verificado pelo repositório de certificados do Windows |
+| APScheduler | agendamento do ping |
+| pydantic / pydantic-settings, loguru | configuração tipada e log com rotação |
+| PyInstaller | executável sem Python instalado |
+| pytest + pytest-qt, ruff, pre-commit, pip-audit | qualidade e cadeia de suprimentos |
+
+## Licenças
+
+O código é [MIT](LICENSE). Dependências mantêm as próprias licenças, listadas em
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Destaques: PySide6/Qt (LGPL-3.0) e GEOS
+(LGPL-2.1) vão como bibliotecas separadas, e **quem distribuir o executável precisa oferecer o
+código-fonte delas junto**; há componentes Intel proprietários porém redistribuíveis; bibliotecas
+NVIDIA e o FFmpeg não são distribuídos. PySide6-Fluent-Widgets (GPLv3) e PyMuPDF (AGPL) não são
+usados.
+
+## Segurança
+
+| Tema | Decisão |
+|---|---|
+| Dados em repouso | segredos, dados das ferramentas e nomes de arquivos da Lixeira são cifrados com Fernet antes de ir ao DuckDB. Preferências comuns (tema, prazos) não são cifradas. |
+| Onde fica a chave | aleatória, em `%LOCALAPPDATA%\Featherbox\chave-dados.dpapi`, protegida pela **DPAPI** do Windows (só o mesmo usuário na mesma máquina a abre). Se não puder ser aberta, o app avisa e não a sobrescreve. |
+| Limites | não protege contra programas rodando como o seu usuário. Arquivos no staging ficam em claro até serem salvos, excluídos ou expirarem. |
+| Login `admin`/`1234` | **simbólico**: só evita um clique casual. Não é controle de acesso. |
+| Chaves de API | a chave da DeepSeek é sua (tela ou `.env`); não vai para log, git nem backup. |
+| HTTPS | sempre verificado, pelo repositório de certificados do Windows (inclui a autoridade de antivírus ou proxy que você já tenha instalada). |
+| IA | única API de IA: DeepSeek, e só quando você aciona. Nada em segundo plano. |
+| Logs | rotação, sem despejo de variáveis e com filtro de tokens e chaves. |
+| Cadeia de suprimentos | versões fixadas com hash, quarentena de pacotes recém-publicados no lock, ações do CI fixadas por commit, `pip-audit` no CI, modelos baixados com revisão e SHA-256 fixos. |
+| Temporários | intermediários apagados ao fim da operação e na inicialização; Lixeira com prazo. |
+| Execução de comandos | nunca automática; ferramentas que executam comandos mostram o comando e esperam o clique. |
+
+Antes de publicar: ative a proteção de push (secret scanning) no GitHub e rode o pre-commit. Se uma
+chave vazar, **revogue-a primeiro** e só depois limpe o histórico.
+
+## IA (DeepSeek)
+
+Um único cliente (`services/deepseek.py`). Cada ferramenta declara no manifesto se usa a linha
+**Flash** (`deepseek-flash`, tarefas leves) ou **Pro** (`deepseek-v4-pro`, quando a qualidade do
+raciocínio pesa, como revisão de comandos e de SQL). Nomes conferidos na documentação oficial em
+03/12/2026; `deepseek-v4-flash` foi aposentado e não é usado.
+
+## Busca inteligente
+
+A caixa do Início aceita frases ("transcrever áudio", "mp4 pra mp3") e trabalha em duas camadas.
+
+1. **Local, sem custo e sem rede.** Digitar filtra ferramentas e snippets. Com o modelo opcional
+   [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) (MIT, ONNX em 8
+   bits, cerca de 123 MB), a busca entende o significado; os vetores são comparados no DuckDB, com
+   o índice da extensão vss quando disponível. O modelo só é baixado pelo botão, com revisão e
+   SHA-256 fixos; sem ele, a busca é textual. Nada pesado carrega na inicialização, e o modelo sai
+   da memória depois de alguns minutos sem uso. Com ele carregado, o conjunto de trabalho cresce
+   cerca de 200 MB (a memória privada, mais de 500 MB) e parte só volta ao reiniciar o app.
+2. **DeepSeek Flash**, só em Enter ou Buscar, quando a camada local não tem certeza ou a frase pede
+   configuração. Vão a frase e os manifestos das ferramentas, nunca snippets ou arquivos. A
+   resposta é validada contra o `[params]` de cada ferramenta e apenas preenche campos.
+
+Se nada servir, **Planejar ferramenta** gera uma mini-especificação para copiar. A busca nunca
+executa comandos: um snippet encontrado só abre a ferramenta com o filtro preenchido.
+
+## Backup
+
+- Google Drive via OAuth (loopback + PKCE), **somente `drive.file`**: o app só vê o que criou.
+- Pasta visível **Featherbox Backup**, um único zip atualizado pelo mesmo ID.
+- Disparado ao confirmar uma mudança e no fechamento real (com prazo; dá para sair sem esperar).
+- Cifrado com a sua **senha de recuperação** (scrypt). Em vez de copiar o arquivo do banco, o app
+  exporta preferências e dados e os cifra de novo: assim o backup abre em outro computador e **não
+  contém chaves nem tokens**. Sem a senha, não há recuperação.
+- Token do Google cifrado no banco; `client_id`/`client_secret` só no `.env`.
+
+Passo a passo no Google Cloud e restauração em PC novo:
+[docs/BACKUP-GOOGLE.md](docs/BACKUP-GOOGLE.md).
+
+## Licença
+
+[MIT](LICENSE) © 2026 Jonas Augusto.

@@ -1,0 +1,25 @@
+id = "conversor"
+name = "Conversor e compactador"
+description = "Converta ou reduza áudio, vídeo, imagens e documentos (foto para PDF, MP4 para MP3...) sem enviar nada para a internet."
+category = "Mídia"
+icon = "refresh"
+entry = "ui:ConverterPage"
+order = 6
+keywords = [
+    "converter", "conversor", "conversão", "compactar", "compactador", "comprimir", "reduzir",
+    "otimizar", "tamanho", "áudio", "vídeo", "imagem", "foto", "documento", "mp3", "wav", "flac",
+    "ogg", "mp4", "mkv", "avi", "webm", "gif", "jpg", "jpeg", "png", "webp", "pdf", "docx",
+    "word", "txt", "md", "markdown", "zip", "para", "em",
+]
+output_types = [
+    "arquivo:mp3", "arquivo:wav", "arquivo:flac", "arquivo:ogg", "arquivo:opus", "arquivo:m4a",
+    "arquivo:aac", "arquivo:mp4", "arquivo:mkv", "arquivo:webm", "arquivo:mov", "arquivo:avi",
+    "arquivo:gif", "arquivo:jpg", "arquivo:png", "arquivo:webp", "arquivo:tiff", "arquivo:bmp",
+    "arquivo:ico", "arquivo:pdf", "arquivo:docx", "arquivo:txt", "arquivo:md", "arquivo:zip",
+]
+
+[params]
+origem = { type = "string", enum = ["audio", "video", "imagem", "documento", "mp3", "wav", "flac", "ogg", "opus", "m4a", "aac", "mp4", "mkv", "webm", "avi", "mov", "jpg", "png", "webp", "bmp", "tiff", "gif", "ico", "docx", "txt", "md", "pdf"], description = "Tipo ou formato do arquivo de entrada (foto = imagem)" }
+destino = { type = "string", enum = ["mp3", "wav", "flac", "ogg", "opus", "m4a", "aac", "mp4", "mkv", "webm", "mov", "avi", "gif", "jpg", "png", "webp", "tiff", "bmp", "ico", "pdf", "docx", "txt", "md", "zip"], description = "Formato de saída desejado" }
+modo = { type = "string", enum = ["converter", "compactar"], description = "compactar reduz o tamanho" }
+qualidade = { type = "string", enum = ["alta", "media", "baixa"], description = "Qualidade do resultado" }

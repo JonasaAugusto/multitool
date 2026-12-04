@@ -1,0 +1,12 @@
+id = "favicon_maker"
+name = "Favicons e ícones"
+description = "A partir de uma imagem, gere o conjunto de favicons, ícones de app e o trecho HTML, tudo offline."
+category = "Mídia"
+icon = "image"
+entry = "ui:FaviconPage"
+order = 180
+keywords = ["favicon", "ícone", "ico", "apple touch", "android", "pwa", "manifest", "logo", "svg"]
+output_types = ["arquivo:zip", "texto"]
+
+[params]
+nome = { type = "string", description = "Nome do site ou app (vai no manifest)" }

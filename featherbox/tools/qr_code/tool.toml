@@ -1,0 +1,13 @@
+id = "qr_code"
+name = "Gerador de QR Code"
+description = "Crie QR Codes de links e textos em PNG ou SVG, sem enviar nada para a internet."
+category = "Produtividade"
+icon = "qrcode"
+entry = "ui:QrCodePage"
+order = 10
+keywords = ["qr", "qrcode", "código", "link", "url", "png", "svg"]
+output_types = ["arquivo:png", "arquivo:svg"]
+
+[params]
+texto = { type = "string", description = "Conteúdo do QR Code" }
+formato = { type = "string", enum = ["png", "svg"], description = "Formato do arquivo" }

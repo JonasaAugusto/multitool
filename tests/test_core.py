@@ -1,0 +1,202 @@
+import asyncio
+import time
+
+import pytest
+from pydantic import ValidationError
+
+from featherbox.core.crypto import (
+    Cipher,
+    DpapiProtector,
+    KeyUnavailableError,
+    derive_key,
+    load_or_create_data_key,
+)
+from featherbox.core.log import redact
+from featherbox.core.registry import ToolRegistry
+from featherbox.core.search import search_tools
+from featherbox.core.staging import StagingError, safe_filename
+from featherbox.services.deepseek import (
+    AuthError,
+    DeepSeekClient,
+    DeepSeekError,
+    MissingKeyError,
+)
+
+
+def test_dpapi_roundtrip_and_key_reuse(tmp_path):
+    protector = DpapiProtector()
+    path = tmp_path / "chave.dpapi"
+    key = load_or_create_data_key(path, protector)
+    assert load_or_create_data_key(path, protector) == key
+    assert key not in path.read_bytes()
+
+
+def test_unreadable_key_is_never_overwritten(tmp_path):
+    path = tmp_path / "chave.dpapi"
+    path.write_bytes(b"lixo")
+    with pytest.raises(KeyUnavailableError):
+        load_or_create_data_key(path, DpapiProtector())
+    assert path.read_bytes() == b"lixo"
+
+
+def test_password_key_is_deterministic():
+    a = derive_key("senha longa", b"s" * 16, n=2**12)
+    assert a == derive_key("senha longa", b"s" * 16, n=2**12)
+    assert a != derive_key("outra senha", b"s" * 16, n=2**12)
+    Cipher(a)
+
+
+def test_settings_persist_validate_and_notify(make_services):
+    first = make_services()
+    changes = []
+    first.settings.changed.subscribe(changes.append)
+    first.settings.update(theme_mode="light", ping_interval_minutes=5)
+    first.settings.update(theme_mode="light")
+    assert changes == [{"theme_mode", "ping_interval_minutes"}]
+    with pytest.raises(ValidationError):
+        first.settings.update(trash_retention_days=0)
+    first.shutdown()
+    second = make_services()
+    assert second.settings.values.theme_mode == "light"
+    assert second.settings.values.ping_interval_minutes == 5
+
+
+def test_secrets_and_tool_data_are_encrypted_on_disk(make_services):
+    services = make_services()
+    services.settings.set_secret("deepseek_api_key", "sk-segredo-muito-secreto")
+    services.tool_context("qr_code").data.set("nota", "conteudo-confidencial")
+    services.trash.create("qr_code", "nome-confidencial.txt", b"x")
+    path = services.paths.database
+    services.shutdown()
+    raw = b"".join(p.read_bytes() for p in path.parent.glob("featherbox.duckdb*") if p.is_file())
+    for text in (b"sk-segredo", b"conteudo-confidencial", b"nome-confidencial"):
+        assert text not in raw
+    again = make_services()
+    assert again.settings.get_secret("deepseek_api_key") == "sk-segredo-muito-secreto"
+    assert again.tool_context("qr_code").data.get("nota") == "conteudo-confidencial"
+    assert again.trash.list_pending()[0].name == "nome-confidencial.txt"
+
+
+def test_trash_lifecycle(services, tmp_path):
+    trash = services.trash
+    a = trash.create("t", "relatorio.txt", b"um")
+    b = trash.create("t", "relatorio.txt", b"dois")
+    assert trash.count_pending() == 2 and a.path != b.path
+
+    folder = tmp_path / "restaurados"
+    first = trash.save_to(a.id, folder / "um.txt")
+    trash.save_to(b.id, folder / "dois.txt")
+    assert first.read_bytes() == b"um"
+    assert trash.count_pending() == 0 and not a.path.exists()
+
+    c = trash.create("t", "c.txt", b"tres")
+    with pytest.raises(StagingError):
+        trash.save_to(c.id, services.paths.staging / "dentro.txt")
+    trash.discard(c.id)
+    assert trash.count_pending() == 0 and first.exists()
+
+
+def test_cleanup_expires_only_old_items(services):
+    trash = services.trash
+    old = trash.create("t", "velho.txt", b"v")
+    new = trash.create("t", "novo.txt", b"n")
+    services.db.execute(
+        "UPDATE artifacts SET created_at = ? WHERE id = ?", [time.time() - 8 * 86400, old.id]
+    )
+    assert trash.cleanup(retention_days=7) == 1
+    assert [a.id for a in trash.list_pending()] == [new.id]
+    assert not old.path.exists()
+
+
+def test_failed_write_and_temp_dir_leave_nothing(services):
+    with pytest.raises(RuntimeError), services.trash.writing("t", "x.bin") as path:
+        path.write_bytes(b"parcial")
+        raise RuntimeError("falhou")
+    with services.trash.temp_dir("t") as folder:
+        (folder / "intermediario").write_bytes(b"x")
+    assert not folder.exists()
+    assert services.trash.count_pending() == 0
+    assert list(services.paths.staging.iterdir()) == []
+
+
+def test_cleanup_only_removes_what_the_app_created(services):
+    """FEATHERBOX_DATA_DIR pode apontar para uma pasta que já tem "tmp" ou "staging" do usuário."""
+    paths, trash = services.paths, services.trash
+    foreign = []
+    for root in (paths.temp, paths.staging):
+        for name in ("fotos", "backup-20240101"):
+            (root / name).mkdir()
+            foreign.append(root / name / "a.jpg")
+        foreign.append(root / "c.txt")
+    for file in foreign:
+        file.write_bytes(b"do usuario")
+    interrupted = trash.temp_dir("ocr")  # nunca sai do bloco: simula o app morto no meio
+    leftover = interrupted.__enter__()
+    (leftover / "intermediario").write_bytes(b"x")
+    orphan = paths.staging / ("0123456789abcdef" * 2)
+    orphan.mkdir()
+    trash.purge_temp()
+    trash.cleanup(retention_days=1, now=time.time() + 30 * 86400)
+    assert not leftover.exists() and not orphan.exists()
+    assert all(file.exists() for file in foreign)
+
+
+@pytest.mark.parametrize(
+    "raw", ["../../etc/passwd", "C:\\Windows\\x.dll", "con.txt", 'a<b>:"c|?*.txt', "...", ""]
+)
+def test_safe_filename(raw):
+    name = safe_filename(raw)
+    assert name and not set(name) & set('<>:"/\\|?*') and name != "con.txt"
+
+
+def test_registry_discovers_without_importing_tools(tmp_path):
+    good = tmp_path / "boa"
+    good.mkdir()
+    (good / "tool.toml").write_text(
+        'id="boa"\nname="Boa"\ndescription="d"\ncategory="Dev"\nentry="ui:Pagina"\n', "utf-8"
+    )
+    bad = tmp_path / "ruim"
+    bad.mkdir()
+    (bad / "tool.toml").write_text('id="outro"', "utf-8")
+    registry = ToolRegistry(tmp_path, package="pacote_inexistente")
+    assert list(registry.manifests) == ["boa"] and "ruim" in registry.errors
+
+
+def test_real_tools_and_search():
+    registry = ToolRegistry()
+    assert {"qr_code", "ping"} <= set(registry.manifests) and not registry.errors
+    tools = [registry.get("qr_code"), registry.get("ping")]
+    assert search_tools(tools, "codigo")[0].id == "qr_code"
+    assert search_tools(tools, "uptime api")[0].id == "ping"
+    assert search_tools(tools, "inexistente xyz") == []
+
+
+def test_log_redaction():
+    text = redact(
+        "Authorization: Bearer abcdef123456 sk-abcdefghijk refresh_token='1//0abcdefghij'"
+    )
+    assert "abcdef123456" not in text and "sk-abcdefghijk" not in text and "0abcdef" not in text
+
+
+def test_deepseek_against_fake_server(make_services, fake_deepseek):
+    services = make_services(deepseek_base_url=fake_deepseek.url)
+    with pytest.raises(MissingKeyError):
+        asyncio.run(services.deepseek.chat([{"role": "user", "content": "oi"}]))
+    assert fake_deepseek.requests == []
+
+    services.settings.set_secret("deepseek_api_key", "chave-de-teste")
+    fake_deepseek.reply = '{"ok": true}'
+    data = asyncio.run(services.deepseek.chat_json([{"role": "user", "content": "json"}]))
+    assert data == {"ok": True}
+    assert fake_deepseek.requests[0]["model"] == "deepseek-flash"
+    assert fake_deepseek.headers[0]["Authorization"] == "Bearer chave-de-teste"
+
+    fake_deepseek.status = 401
+    with pytest.raises(AuthError) as caught:
+        asyncio.run(services.deepseek.chat([{"role": "user", "content": "oi"}]))
+    assert "chave-de-teste" not in str(caught.value)
+
+
+def test_deepseek_requires_https():
+    with pytest.raises(DeepSeekError):
+        DeepSeekClient(lambda: "k", base_url="http://exemplo.com")

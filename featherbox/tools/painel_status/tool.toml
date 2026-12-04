@@ -1,0 +1,9 @@
+id = "painel_status"
+name = "Painel de status"
+description = "Cadastre os seus projetos e veja num só lugar quais serviços estão no ar."
+category = "Dev"
+icon = "eye"
+entry = "ui:PainelStatusPage"
+order = 25
+keywords = ["painel", "dashboard", "projetos", "status", "disponibilidade", "monitor", "no ar"]
+output_types = ["texto"]

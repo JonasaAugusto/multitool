@@ -1,0 +1,15 @@
+id = "pitch_outline"
+name = "Estrutura de pitch"
+description = "Descreva o projeto e receba uma sugestão de slides e tópicos para apresentá-lo."
+category = "Produtividade"
+icon = "file"
+entry = "ui:PitchOutlinePage"
+order = 150
+ai_model = "flash"
+keywords = ["pitch", "apresentação", "slides", "roteiro", "portfolio", "projeto", "ia"]
+output_types = ["texto"]
+
+[params]
+descricao = { type = "string", description = "Descrição do projeto" }
+publico = { type = "string", description = "Para quem é a apresentação" }
+minutos = { type = "integer", description = "Duração em minutos (1 a 90)" }

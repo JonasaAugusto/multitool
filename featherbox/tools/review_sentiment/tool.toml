@@ -1,0 +1,13 @@
+id = "review_sentiment"
+name = "Sentimento de reviews"
+description = "Cole comentários ou avaliações e veja os pontos positivos e negativos que se repetem."
+category = "Produtividade"
+icon = "activity"
+entry = "ui:ReviewSentimentPage"
+order = 140
+ai_model = "flash"
+keywords = ["sentimento", "review", "avaliação", "feedback", "comentários", "opinião", "ia"]
+output_types = ["texto"]
+
+[params]
+reviews = { type = "string", description = "Comentários, um por linha ou separados por linha vazia" }

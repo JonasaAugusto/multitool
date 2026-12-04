@@ -1,0 +1,4 @@
+ctranslate2==4.9.0
+tokenizers==0.23.3
+numpy==2.5.4
+# A aceleração por GPU NVIDIA é opcional e proprietária: não entra aqui (ver README.md).

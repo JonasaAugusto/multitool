@@ -1,0 +1,15 @@
+id = "regex_sql_review"
+name = "Revisor de regex e SQL"
+description = "Explica passo a passo uma regex ou query SQL e aponta problemas de lógica e desempenho."
+category = "Dev"
+icon = "code"
+entry = "ui:RegexSqlReviewPage"
+order = 70
+keywords = ["regex", "expressão regular", "sql", "query", "consulta", "revisar", "explicar", "join", "ia"]
+output_types = ["texto"]
+ai_model = "pro"
+
+[params]
+texto = { type = "string", description = "Regex ou query a revisar" }
+tipo = { type = "string", enum = ["auto", "regex", "sql"], description = "Tipo do conteúdo" }
+dialeto = { type = "string", description = "Banco ou motor de regex, ex.: PostgreSQL, Python" }

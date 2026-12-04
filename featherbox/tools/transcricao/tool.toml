@@ -1,0 +1,17 @@
+id = "transcricao"
+name = "Transcrição de áudio"
+description = "Transforme áudio ou vídeo em texto e legendas com o Whisper large-v3, direto no seu computador."
+category = "Mídia"
+icon = "audio"
+entry = "ui:TranscriptionPage"
+order = 5
+keywords = [
+    "transcrever", "transcrição", "áudio", "vídeo", "whisper", "voz", "fala", "texto",
+    "legenda", "legendar", "srt", "vtt", "reunião", "gravação", "entrevista", "para",
+]
+output_types = ["texto", "arquivo:txt", "arquivo:srt", "arquivo:vtt"]
+
+[params]
+idioma = { type = "string", enum = ["auto", "pt", "en", "es", "fr", "de", "it", "ja", "zh"], description = "Idioma falado no arquivo (auto detecta)" }
+formato = { type = "string", enum = ["txt", "srt", "vtt"], description = "Formato da saída: texto corrido ou legenda" }
+tarefa = { type = "string", enum = ["transcrever", "traduzir"], description = "traduzir gera o texto em inglês" }

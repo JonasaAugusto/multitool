@@ -1,0 +1,14 @@
+id = "task_extractor"
+name = "Extrator de tarefas"
+description = "Transforma um e-mail ou mensagem bagunçada numa lista de afazeres com prioridade e prazo."
+category = "Produtividade"
+icon = "menu"
+entry = "ui:TaskExtractorPage"
+order = 80
+keywords = ["tarefas", "todo", "to-do", "afazeres", "email", "e-mail", "mensagem", "briefing", "checklist", "ia"]
+output_types = ["tarefas", "json", "arquivo:md", "arquivo:csv", "arquivo:json"]
+ai_model = "flash"
+
+[params]
+texto = { type = "string", description = "Mensagem de onde extrair as tarefas" }
+formato = { type = "string", enum = ["md", "csv", "json"], description = "Formato do arquivo exportado" }

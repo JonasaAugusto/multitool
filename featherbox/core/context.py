@@ -1,0 +1,271 @@
+"""Composição do núcleo e contexto entregue a cada ferramenta."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable, Coroutine
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
+from functools import cached_property
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from loguru import logger
+
+from featherbox.core.crypto import Cipher, DpapiProtector, KeyProtector, load_or_create_data_key
+from featherbox.core.db import Database
+from featherbox.core.env import EnvConfig, load_env
+from featherbox.core.events import Event
+from featherbox.core.manifest import ToolManifest
+from featherbox.core.net import use_system_certificates
+from featherbox.core.paths import AppPaths, default_data_dir
+from featherbox.core.registry import ToolRegistry
+from featherbox.core.settings import AppSettings, SettingsService
+from featherbox.core.staging import Artifact, TrashService
+from featherbox.core.tool import ToolService
+from featherbox.core.tooldata import ToolData
+
+if TYPE_CHECKING:
+    from featherbox.core.smart_search import SmartSearch
+    from featherbox.services.deepseek import DeepSeekClient
+
+SIGNAL_LEVELS = ("ok", "warn", "error", "busy")
+
+
+@dataclass(frozen=True)
+class ToolSignal:
+    tool_id: str
+    level: str
+    text: str
+
+
+class Hub:
+    """Canal entre ferramentas e a casca do app (sidebar, bandeja, backup)."""
+
+    def __init__(self) -> None:
+        self.signals: dict[str, ToolSignal] = {}
+        self.signals_changed = Event()  # emit()
+        self.notification = Event()  # emit(titulo, mensagem)
+        self.config_confirmed = Event()  # emit() -> dispara backup
+
+    def set_signal(self, signal: ToolSignal) -> None:
+        if self.signals.get(signal.tool_id) != signal:
+            self.signals[signal.tool_id] = signal
+            self.signals_changed.emit()
+
+    def clear_signal(self, tool_id: str) -> None:
+        if self.signals.pop(tool_id, None) is not None:
+            self.signals_changed.emit()
+
+
+class ToolFiles:
+    """Arquivos de uma ferramenta: sempre no staging até o usuário salvar."""
+
+    def __init__(self, trash: TrashService, tool_id: str) -> None:
+        self._trash = trash
+        self.tool_id = tool_id
+
+    def create(self, filename: str, data: bytes) -> Artifact:
+        return self._trash.create(self.tool_id, filename, data)
+
+    def writing(self, filename: str) -> AbstractContextManager[Path]:
+        return self._trash.writing(self.tool_id, filename)
+
+    def adopt(self, source: Path, filename: str | None = None) -> Artifact:
+        return self._trash.adopt(self.tool_id, source, filename)
+
+    def temp_dir(self) -> AbstractContextManager[Path]:
+        return self._trash.temp_dir(self.tool_id)
+
+    def get(self, artifact_id: str) -> Artifact:
+        return self._trash.get(artifact_id)
+
+    def pending(self) -> list[Artifact]:
+        return self._trash.list_pending(self.tool_id)
+
+    def save_to(self, artifact_id: str, destination: Path | str) -> Path:
+        return self._trash.save_to(artifact_id, destination)
+
+    def discard(self, artifact_id: str) -> None:
+        self._trash.discard(artifact_id)
+
+
+class ToolContext:
+    """Tudo que uma ferramenta pode usar. Não importe outras partes do núcleo ou da UI."""
+
+    def __init__(self, services: AppServices, manifest: ToolManifest) -> None:
+        self.app = services
+        self.manifest = manifest
+        self.tool_id = manifest.id
+        self.data = ToolData(services.db, services.cipher, manifest.id)
+        self.files = ToolFiles(services.trash, manifest.id)
+
+    @property
+    def settings(self) -> AppSettings:
+        return self.app.settings.values
+
+    @property
+    def models_dir(self) -> Path:
+        folder = self.app.paths.models / self.tool_id
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
+    @property
+    def deepseek(self) -> DeepSeekClient:
+        """Cliente único. Envie dados somente em resposta a uma ação explícita do usuário."""
+        return self.app.deepseek
+
+    @property
+    def deepseek_model(self) -> str:
+        """Modelo definido pelo campo ai_model do manifesto (padrão: flash)."""
+        from featherbox.services.deepseek import DeepSeekModel
+
+        return DeepSeekModel.PRO if self.manifest.ai_model == "pro" else DeepSeekModel.FLASH
+
+    def service(self) -> ToolService | None:
+        return self.app.service(self.tool_id)
+
+    def set_signal(self, level: str, text: str) -> None:
+        """Indicador persistente na sidebar e na bandeja. level: ok | warn | error | busy."""
+        if level not in SIGNAL_LEVELS:
+            raise ValueError(f"nível de sinal inválido: {level}")
+        self.app.hub.set_signal(ToolSignal(self.tool_id, level, text))
+
+    def clear_signal(self) -> None:
+        self.app.hub.clear_signal(self.tool_id)
+
+    def notify(self, title: str, message: str) -> None:
+        self.app.hub.notification.emit(title, message)
+
+    def confirm_change(self) -> None:
+        """Chame depois que o usuário confirmar uma mudança de configuração (gera backup)."""
+        self.app.hub.config_confirmed.emit()
+
+    def run_async(
+        self,
+        coroutine: Coroutine[Any, Any, Any],
+        on_done: Callable[[Any], None] | None = None,
+        on_error: Callable[[Exception], None] | None = None,
+    ) -> asyncio.Task:
+        return self.app.run_async(coroutine, on_done, on_error)
+
+
+class AppServices:
+    def __init__(
+        self,
+        paths: AppPaths,
+        env: EnvConfig,
+        cipher: Cipher,
+        db: Database,
+        registry: ToolRegistry,
+    ) -> None:
+        self.paths = paths
+        self.env = env
+        self.cipher = cipher
+        self.db = db
+        self.registry = registry
+        self.settings = SettingsService(db, cipher)
+        self.trash = TrashService(db, cipher, paths.staging, paths.temp)
+        self.hub = Hub()
+        self._contexts: dict[str, ToolContext] = {}
+        self._services: dict[str, ToolService] = {}
+        self._tasks: set[asyncio.Task] = set()
+        self.settings.changed.subscribe(self._on_settings_changed)
+
+    @cached_property
+    def deepseek(self) -> DeepSeekClient:
+        from featherbox.services.deepseek import DeepSeekClient
+
+        def api_key() -> str:
+            stored = self.settings.get_secret("deepseek_api_key")
+            return stored or self.env.deepseek_api_key.get_secret_value()
+
+        return DeepSeekClient(api_key, base_url=self.env.deepseek_base_url)
+
+    @cached_property
+    def search(self) -> SmartSearch:
+        """Busca da Home. Criar não carrega modelo nem bibliotecas pesadas."""
+        from featherbox.core.smart_search import SmartSearch
+
+        return SmartSearch(self.db, self.cipher, self.registry, self.paths.models)
+
+    def tool_context(self, tool_id: str) -> ToolContext:
+        if tool_id not in self._contexts:
+            self._contexts[tool_id] = ToolContext(self, self.registry.get(tool_id))
+        return self._contexts[tool_id]
+
+    def service(self, tool_id: str) -> ToolService | None:
+        if tool_id not in self._services:
+            if not self.registry.get(tool_id).service:
+                return None
+            service_class = self.registry.service_class(tool_id)
+            self._services[tool_id] = service_class(self.tool_context(tool_id))
+        return self._services[tool_id]
+
+    def loaded_service(self, tool_id: str) -> ToolService | None:
+        return self._services.get(tool_id)
+
+    def run_async(
+        self,
+        coroutine: Coroutine[Any, Any, Any],
+        on_done: Callable[[Any], None] | None = None,
+        on_error: Callable[[Exception], None] | None = None,
+    ) -> asyncio.Task:
+        task = asyncio.get_event_loop().create_task(coroutine)
+        self._tasks.add(task)
+
+        def finished(done: asyncio.Task) -> None:
+            self._tasks.discard(done)
+            if done.cancelled():
+                return
+            error = done.exception()
+            if error is None:
+                if on_done:
+                    on_done(done.result())
+            elif on_error:
+                on_error(error)
+            else:
+                logger.opt(exception=error).error("Tarefa em segundo plano falhou")
+
+        task.add_done_callback(finished)
+        return task
+
+    def _on_settings_changed(self, keys: set[str]) -> None:
+        for service in list(self._services.values()):
+            try:
+                service.on_settings_changed(keys)
+            except Exception:
+                logger.exception("Serviço não aplicou as novas configurações")
+
+    def shutdown(self) -> None:
+        for service in list(self._services.values()):
+            try:
+                service.shutdown()
+            except Exception:
+                logger.exception("Falha ao encerrar um serviço")
+        self._services.clear()
+        for task in list(self._tasks):
+            task.cancel()
+        if "search" in self.__dict__:
+            self.search.close()
+        self.db.close()
+
+
+def create_services(
+    data_dir: Path | None = None,
+    *,
+    protector: KeyProtector | None = None,
+    env: EnvConfig | None = None,
+    registry: ToolRegistry | None = None,
+) -> AppServices:
+    use_system_certificates()
+    paths = AppPaths(Path(data_dir) if data_dir else default_data_dir()).ensure()
+    key = load_or_create_data_key(paths.key_file, protector or DpapiProtector())
+    db = Database(paths.database, extensions_dir=paths.extensions)
+    return AppServices(
+        paths,
+        env if env is not None else load_env(paths),
+        Cipher(key),
+        db,
+        registry or ToolRegistry(),
+    )

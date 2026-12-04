@@ -1,0 +1,13 @@
+id = "qr_batch"
+name = "QR de Wi-Fi, vCard e PIX"
+description = "Gere QR Codes de Wi-Fi, contato e PIX, um a um ou em lote por CSV, sem enviar nada para a internet."
+category = "Produtividade"
+icon = "qrcode"
+entry = "ui:QrBatchPage"
+order = 170
+keywords = ["qr", "qrcode", "wifi", "wi-fi", "vcard", "contato", "pix", "br code", "copia e cola", "lote", "csv", "planilha"]
+output_types = ["arquivo:png", "arquivo:svg", "arquivo:zip", "arquivo:csv", "texto"]
+
+[params]
+tipo = { type = "string", enum = ["wifi", "vcard", "pix"], description = "Tipo de QR Code" }
+valor = { type = "string", description = "Valor do PIX, ex.: 25,90" }

@@ -1,0 +1,12 @@
+id = "paleta_site"
+name = "Paleta de um site"
+description = "Extrai cores, fontes e variáveis de design do HTML e CSS de uma página pública, sem executar JavaScript."
+category = "Dev"
+icon = "image"
+entry = "ui:PaletaSitePage"
+order = 120
+keywords = ["paleta", "cores", "fontes", "design", "tokens", "css", "site", "hex", "tipografia"]
+output_types = ["arquivo:json", "arquivo:css", "texto"]
+
+[params]
+url = { type = "string", description = "Endereço http(s) público a analisar (não busca sozinho)" }

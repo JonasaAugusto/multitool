@@ -1,0 +1,15 @@
+id = "prompt_assistant"
+name = "Assistente de prompt"
+description = "Descreva o que você quer e receba um prompt bem estruturado para usar em outra IA."
+category = "Produtividade"
+icon = "sparkles"
+entry = "ui:PromptAssistantPage"
+order = 90
+keywords = ["prompt", "ia", "chatgpt", "claude", "gemini", "agente", "otimizar", "reescrever", "instrução"]
+output_types = ["texto"]
+ai_model = "flash"
+
+[params]
+pedido = { type = "string", description = "O que você quer que a outra IA faça" }
+destino = { type = "string", enum = ["geral", "chat", "codigo", "imagem", "sistema"], description = "Tipo de IA que vai receber o prompt" }
+idioma = { type = "string", enum = ["pt", "en"], description = "Idioma do prompt gerado" }

@@ -1,0 +1,14 @@
+id = "interview_simulator"
+name = "Simulador de entrevista"
+description = "Treine em formato de chat: escolha o tema, responda às perguntas e receba feedback."
+category = "Produtividade"
+icon = "play"
+entry = "ui:InterviewPage"
+order = 130
+ai_model = "pro"
+keywords = ["entrevista", "emprego", "banca", "simulação", "treino", "perguntas", "chat", "ia"]
+output_types = ["texto"]
+
+[params]
+tema = { type = "string", description = "Tema da entrevista (vaga, banca, assunto)" }
+contexto = { type = "string", description = "Detalhes: nível, descrição da vaga, projeto (opcional)" }

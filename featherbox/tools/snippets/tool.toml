@@ -1,0 +1,13 @@
+id = "snippets"
+name = "Snippets"
+description = "Guarde comandos e trechos, busque, copie e rode no terminal embutido depois de revisar e aprovar."
+category = "Dev"
+icon = "code"
+entry = "ui:SnippetsPage"
+order = 30
+keywords = ["snippet", "comando", "terminal", "powershell", "cmd", "script", "copiar", "rodar"]
+output_types = ["texto"]
+ai_model = "pro"
+
+[params]
+busca = { type = "string", description = "Termos para filtrar os snippets (nunca executa nada)" }

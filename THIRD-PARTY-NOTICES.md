@@ -1,0 +1,159 @@
+# Avisos de terceiros
+
+<!-- Gerado por scripts/gerar_avisos.py. Não edite à mão. -->
+
+O código do Featherbox é MIT ([LICENSE](LICENSE)). Os componentes abaixo mantêm as próprias
+licenças e os direitos de seus autores. No executável, os textos completos ficam na pasta
+`licencas/`. Nada aqui é distribuído sob GPL sem exceção ou alternativa, nem sob AGPL.
+
+## Pacotes Python
+
+"No executável" indica o que vai em `dist\Featherbox`; os demais só são instalados no ambiente
+Python a partir do lock.
+
+| Pacote | Versão | Licença | No executável |
+|---|---|---|---|
+| [annotated-types](https://pypi.org/project/annotated-types/0.8.0/) | 0.8.0 | MIT | sim |
+| [anyio](https://pypi.org/project/anyio/4.16.0/) | 4.16.0 | MIT | sim |
+| [apscheduler](https://pypi.org/project/apscheduler/3.11.3/) | 3.11.3 | MIT | sim |
+| [certifi](https://pypi.org/project/certifi/2026.10.23/) | 2026.10.23 | MPL-2.0 | sim |
+| [cffi](https://pypi.org/project/cffi/2.1.1/) | 2.1.1 | MIT-0 | sim |
+| [charset-normalizer](https://pypi.org/project/charset-normalizer/3.5.2/) | 3.5.2 | MIT | sim |
+| [click](https://pypi.org/project/click/8.5.1/) | 8.5.1 | BSD-3-Clause | não |
+| [colorama](https://pypi.org/project/colorama/0.4.6/) | 0.4.6 | BSD-3-Clause | sim |
+| [colorlog](https://pypi.org/project/colorlog/6.12.0/) | 6.12.0 | MIT | sim |
+| [cryptography](https://pypi.org/project/cryptography/50.0.2/) | 50.0.2 | Apache-2.0 OR BSD-3-Clause | sim |
+| [ctranslate2](https://pypi.org/project/ctranslate2/4.9.0/) | 4.9.0 | MIT | sim |
+| [duckdb](https://pypi.org/project/duckdb/2.0.0/) | 2.0.0 | MIT | sim |
+| [filelock](https://pypi.org/project/filelock/4.2.10/) | 4.2.10 | MIT | não |
+| [flatbuffers](https://pypi.org/project/flatbuffers/25.12.19/) | 25.12.19 | Apache-2.0 | não |
+| [fsspec](https://pypi.org/project/fsspec/2026.9.0/) | 2026.9.0 | BSD-3-Clause | não |
+| [google-api-core](https://pypi.org/project/google-api-core/2.44.0/) | 2.44.0 | Apache-2.0 | sim |
+| [google-api-python-client](https://pypi.org/project/google-api-python-client/2.202.0/) | 2.202.0 | Apache-2.0 | sim |
+| [google-auth](https://pypi.org/project/google-auth/2.62.2/) | 2.62.2 | Apache-2.0 | sim |
+| [google-auth-httplib2](https://pypi.org/project/google-auth-httplib2/0.4.4/) | 0.4.4 | Apache-2.0 | sim |
+| [google-auth-oauthlib](https://pypi.org/project/google-auth-oauthlib/1.5.0/) | 1.5.0 | Apache-2.0 | sim |
+| [googleapis-common-protos](https://pypi.org/project/googleapis-common-protos/1.76.0/) | 1.76.0 | Apache-2.0 | sim |
+| [h11](https://pypi.org/project/h11/0.16.0/) | 0.16.0 | MIT | sim |
+| [hf-xet](https://pypi.org/project/hf-xet/1.8.0/) | 1.8.0 | Apache-2.0 | não |
+| [httpcore](https://pypi.org/project/httpcore/1.0.9/) | 1.0.9 | BSD-3-Clause | sim |
+| [httpcore2](https://pypi.org/project/httpcore2/2.16.0/) | 2.16.0 | BSD-3-Clause | não |
+| [httplib2](https://pypi.org/project/httplib2/0.32.1/) | 0.32.1 | MIT | sim |
+| [httpx](https://pypi.org/project/httpx/0.28.1/) | 0.28.1 | BSD-3-Clause | sim |
+| [httpx2](https://pypi.org/project/httpx2/2.16.0/) | 2.16.0 | BSD-3-Clause | não |
+| [huggingface-hub](https://pypi.org/project/huggingface-hub/2.4.0/) | 2.4.0 | Apache-2.0 | não |
+| [idna](https://pypi.org/project/idna/3.20/) | 3.20 | BSD-3-Clause | sim |
+| [jinja2](https://pypi.org/project/jinja2/3.1.6/) | 3.1.6 | BSD-3-Clause | sim |
+| [loguru](https://pypi.org/project/loguru/0.8.0/) | 0.8.0 | MIT | sim |
+| [lxml](https://pypi.org/project/lxml/6.1.3/) | 6.1.3 | BSD-3-Clause | sim |
+| [markdown-it-py](https://pypi.org/project/markdown-it-py/4.3.0/) | 4.3.0 | MIT | sim |
+| [markupsafe](https://pypi.org/project/markupsafe/3.0.4/) | 3.0.4 | BSD-3-Clause | sim |
+| [mdurl](https://pypi.org/project/mdurl/0.1.2/) | 0.1.2 | MIT | sim |
+| [numpy](https://pypi.org/project/numpy/2.5.4/) | 2.5.4 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | sim |
+| [oauthlib](https://pypi.org/project/oauthlib/4.0.1/) | 4.0.1 | BSD-3-Clause | sim |
+| [omegaconf](https://pypi.org/project/omegaconf/2.4.0/) | 2.4.0 | BSD-3-Clause | sim |
+| [onnxruntime](https://pypi.org/project/onnxruntime/1.31.1/) | 1.31.1 | MIT | sim |
+| [opencv-python-headless](https://pypi.org/project/opencv-python-headless/5.0.0.93/) | 5.0.0.93 | Apache-2.0 | sim |
+| [opentelemetry-api](https://pypi.org/project/opentelemetry-api/1.45.2/) | 1.45.2 | Apache-2.0 | sim |
+| [packaging](https://pypi.org/project/packaging/26.3/) | 26.3 | Apache-2.0 OR BSD-2-Clause | não |
+| [pillow](https://pypi.org/project/pillow/13.0.0/) | 13.0.0 | MIT-CMU | sim |
+| [proto-plus](https://pypi.org/project/proto-plus/1.29.0/) | 1.29.0 | Apache-2.0 | não |
+| [protobuf](https://pypi.org/project/protobuf/7.36.2/) | 7.36.2 | BSD-3-Clause | sim |
+| [pyasn1](https://pypi.org/project/pyasn1/0.6.5/) | 0.6.5 | BSD-2-Clause | sim |
+| [pyasn1-modules](https://pypi.org/project/pyasn1-modules/0.4.2/) | 0.4.2 | BSD-2-Clause | sim |
+| [pyclipper](https://pypi.org/project/pyclipper/1.4.0/) | 1.4.0 | MIT | sim |
+| [pycparser](https://pypi.org/project/pycparser/3.12/) | 3.12 | BSD-3-Clause | não |
+| [pydantic](https://pypi.org/project/pydantic/2.14.3/) | 2.14.3 | MIT | sim |
+| [pydantic-core](https://pypi.org/project/pydantic-core/2.50.4/) | 2.50.4 | MIT | sim |
+| [pydantic-settings](https://pypi.org/project/pydantic-settings/2.16.2/) | 2.16.2 | MIT | sim |
+| [pyinstaller](https://pypi.org/project/pyinstaller/6.22.3/) | 6.22.3 | GPL-2.0-or-later com exceção que libera o executável gerado | sim |
+| [pyparsing](https://pypi.org/project/pyparsing/3.3.3/) | 3.3.3 | MIT | sim |
+| [pypdf](https://pypi.org/project/pypdf/7.0.1/) | 7.0.1 | BSD-3-Clause | sim |
+| [pypdfium2](https://pypi.org/project/pypdfium2/5.15.2/) | 5.15.2 | BSD-3-Clause OR Apache-2.0 (o PDFium e suas dependências: ver textos) | sim |
+| [pyside6-essentials](https://pypi.org/project/pyside6-essentials/6.12.0/) | 6.12.0 | LGPL-3.0-only (o wheel também é oferecido sob GPL ou comercial; aqui vale a LGPL) | sim |
+| [python-docx](https://pypi.org/project/python-docx/1.2.0/) | 1.2.0 | MIT | sim |
+| [python-dotenv](https://pypi.org/project/python-dotenv/1.2.4/) | 1.2.4 | BSD-3-Clause | sim |
+| [pyyaml](https://pypi.org/project/pyyaml/6.0.3/) | 6.0.3 | MIT | sim |
+| [qasync](https://pypi.org/project/qasync/0.28.0/) | 0.28.0 | BSD-2-Clause | sim |
+| [qt-material](https://pypi.org/project/qt-material/2.17/) | 2.17 | BSD-2-Clause | sim |
+| [rapidocr](https://pypi.org/project/rapidocr/3.10.0/) | 3.10.0 | Apache-2.0 | sim |
+| [reportlab](https://pypi.org/project/reportlab/5.1.0/) | 5.1.0 | BSD-3-Clause | sim |
+| [requests](https://pypi.org/project/requests/2.34.2/) | 2.34.2 | Apache-2.0 | sim |
+| [requests-oauthlib](https://pypi.org/project/requests-oauthlib/2.0.0/) | 2.0.0 | ISC | sim |
+| [segno](https://pypi.org/project/segno/1.6.6/) | 1.6.6 | BSD-3-Clause | sim |
+| [sentencepiece](https://pypi.org/project/sentencepiece/0.2.2/) | 0.2.2 | Apache-2.0 | sim |
+| [shapely](https://pypi.org/project/shapely/2.2.0/) | 2.2.0 | BSD-3-Clause | sim |
+| [shiboken6](https://pypi.org/project/shiboken6/6.12.0/) | 6.12.0 | LGPL-3.0-only (o wheel também é oferecido sob GPL ou comercial; aqui vale a LGPL) | sim |
+| [six](https://pypi.org/project/six/1.17.0/) | 1.17.0 | MIT | não |
+| [tinytag](https://pypi.org/project/tinytag/2.3.2/) | 2.3.2 | MIT | sim |
+| [tokenizers](https://pypi.org/project/tokenizers/0.23.3/) | 0.23.3 | Apache-2.0 | sim |
+| [tqdm](https://pypi.org/project/tqdm/4.70.1/) | 4.70.1 | MPL-2.0 AND MIT | sim |
+| [truststore](https://pypi.org/project/truststore/0.10.5/) | 0.10.5 | MIT | sim |
+| [typing-extensions](https://pypi.org/project/typing-extensions/4.16.0/) | 4.16.0 | PSF-2.0 | sim |
+| [typing-inspection](https://pypi.org/project/typing-inspection/0.4.5/) | 0.4.5 | MIT | sim |
+| [tzdata](https://pypi.org/project/tzdata/2026.6/) | 2026.6 | Apache-2.0 | sim |
+| [tzlocal](https://pypi.org/project/tzlocal/5.4.5/) | 5.4.5 | MIT | sim |
+| [uritemplate](https://pypi.org/project/uritemplate/4.2.0/) | 4.2.0 | BSD-3-Clause OR Apache-2.0 | sim |
+| [urllib3](https://pypi.org/project/urllib3/2.8.0/) | 2.8.0 | MIT | sim |
+| [win32-setctime](https://pypi.org/project/win32-setctime/1.2.1/) | 1.2.1 | MIT | sim |
+
+## Componentes nativos que vão no executável
+
+| Componente | Vem de | Licença |
+|---|---|---|
+| Qt 6 e Qt for Python (DLLs em `_internal\PySide6` e `_internal\shiboken6`) | pyside6-essentials, shiboken6 | LGPL-3.0; o Qt inclui [código de terceiros](https://doc.qt.io/qt-6/licenses-used-in-qt.html) sob licenças permissivas |
+| GEOS 3.14.1 (DLLs em `_internal\Shapely.libs`) | shapely | LGPL-2.1 |
+| CPython 3.12, com OpenSSL (Apache-2.0), libffi, bzip2, XZ, zlib, Expat e mpdecimal | python.org | PSF-2.0 e as indicadas |
+| Runtime do Visual C++ | python.org, Windows e wheels | termos de redistribuição da Microsoft |
+| DuckDB e extensão vss (inclui USearch, Apache-2.0) | duckdb, extensions.duckdb.org | MIT |
+| OpenBLAS e LAPACK; runtime do GCC (GPL-3.0 **com a GCC Runtime Library Exception**) | numpy | BSD-3-Clause e as indicadas |
+| OpenCV com libjpeg-turbo, libpng, libtiff, libwebp, OpenJPEG, zlib, Protobuf, FlatBuffers, QUIRC e outras | opencv-python-headless | Apache-2.0 e permissivas (`LICENSE-3RD-PARTY.txt`) |
+| Intel IPP ICV (no OpenCV), oneMKL (no CTranslate2) e OpenMP (`libiomp5md.dll`) | opencv-python-headless, ctranslate2 | **Intel Simplified Software License**: proprietária, redistribuível sem modificação, sem engenharia reversa desses componentes |
+| oneDNN (no CTranslate2) | ctranslate2 | Apache-2.0 |
+| ONNX Runtime e dependências | onnxruntime | MIT e as de `ThirdPartyNotices.txt` |
+| PDFium e dependências | pypdfium2 | BSD-3-Clause, Apache-2.0 e as incluídas |
+| FreeType (usado sob a FTL), HarfBuzz, libjpeg-turbo, libtiff, libwebp, libavif, Little CMS e outras | pillow | permissivas (`LICENSE` do Pillow) |
+| Modelos PP-OCRv6 (PaddleOCR) | rapidocr | Apache-2.0 |
+| Fontes Roboto e ícones do tema Material | qt-material | Apache-2.0 e BSD-2-Clause |
+| Bootloader do PyInstaller | pyinstaller | GPL-2.0 com exceção para o programa empacotado |
+
+## Obrigações LGPL
+
+Atingem o **Qt / Qt for Python** (LGPL-3.0) e a **GEOS** (LGPL-2.1).
+
+O que o executável gerado por `scripts/build.ps1` já cumpre:
+
+- as bibliotecas são DLLs e módulos separados, em pasta única, e podem ser trocados por versões
+  modificadas compatíveis (as DLLs da GEOS precisam manter o nome do arquivo);
+- o código do Featherbox e o script de build são abertos, então dá para refazer o executável com
+  outra versão dessas bibliotecas, e nada na licença MIT restringe modificar ou depurar;
+- este aviso e os textos da LGPL-3.0, GPL-3.0 e LGPL-2.1 acompanham o programa em `licencas\`.
+
+O que **quem distribuir o executável** ainda precisa fazer (o build não faz sozinho): oferecer o
+código-fonte correspondente dessas bibliotecas no mesmo lugar do download (por exemplo, anexado à
+mesma release) ou com indicação clara ao lado dele, e mantê-lo disponível enquanto distribuir.
+O Featherbox não modifica nenhuma delas. Origem do código-fonte:
+
+- Qt 6.12.0: <https://download.qt.io/official_releases/qt/6.12/6.12.0/>
+- Qt for Python 6.12.0: <https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.0-src/>
+- GEOS 3.14.1: <https://download.osgeo.org/geos/geos-3.14.1.tar.bz2>
+
+Publicar apenas o código-fonte deste repositório não distribui nenhuma dessas bibliotecas.
+
+## Outras obrigações
+
+- **MPL-2.0** (certifi, tqdm): copyleft por arquivo; os arquivos não são modificados e o
+  código-fonte está nas páginas do PyPI acima.
+- **Apache-2.0**: os arquivos `NOTICE` existentes são copiados junto com as licenças.
+
+## O que não é distribuído
+
+- Bibliotecas **NVIDIA**: a `cudnn64_9.dll` presente no wheel do CTranslate2 e qualquer outra são
+  excluídas do executável. O cuBLAS só é baixado se o usuário pedir e aceitar a licença da NVIDIA.
+- **FFmpeg**: a DLL (LGPL) embutida no OpenCV é excluída. Para áudio e vídeo o app chama o ffmpeg
+  que o próprio usuário instalou; ele não acompanha o app.
+- Teclado virtual do Qt (GPL) e as fontes de exemplo do ReportLab.
+- Modelos baixados sob demanda: Whisper large-v3 convertido pela Systran (MIT) e
+  multilingual-e5-small (MIT).
+
+PySide6-Fluent-Widgets (GPLv3) e PyMuPDF (AGPL) não são usados.

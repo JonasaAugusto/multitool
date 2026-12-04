@@ -1,0 +1,14 @@
+id = "project_diagram"
+name = "Diagrama de projeto"
+description = "Gere um diagrama Mermaid a partir das pastas de um projeto ou de uma descrição em texto."
+category = "Dev"
+icon = "icon.svg"
+entry = "ui:DiagramPage"
+order = 150
+keywords = ["diagrama", "mermaid", "arquitetura", "pastas", "estrutura", "projeto", "readme", "fluxograma"]
+output_types = ["texto", "arquivo:md", "arquivo:mmd", "arquivo:svg", "arquivo:png"]
+ai_model = "flash"
+
+[params]
+modo = { type = "string", enum = ["pasta", "texto"], description = "Origem do diagrama" }
+descricao = { type = "string", description = "Descrição da arquitetura (para o modo texto)" }

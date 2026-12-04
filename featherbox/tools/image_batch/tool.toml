@@ -1,0 +1,15 @@
+id = "image_batch"
+name = "Imagens em lote"
+description = "Recorte, redimensione e aplique marca d'água em várias imagens de uma vez, sem tocar nos originais."
+category = "Mídia"
+icon = "image"
+entry = "ui:ImageBatchPage"
+order = 160
+keywords = ["imagem", "foto", "lote", "redimensionar", "resize", "recortar", "crop", "marca d'água", "watermark", "converter"]
+output_types = ["arquivo:zip", "arquivo:jpg", "arquivo:png", "arquivo:webp"]
+
+[params]
+largura = { type = "integer", description = "Largura máxima em pixels" }
+altura = { type = "integer", description = "Altura máxima em pixels" }
+formato = { type = "string", enum = ["keep", "jpg", "png", "webp"], description = "Formato de saída" }
+marca = { type = "string", description = "Texto da marca d'água" }

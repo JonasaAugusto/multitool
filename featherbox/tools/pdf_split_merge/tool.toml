@@ -1,0 +1,13 @@
+id = "pdf_split_merge"
+name = "Dividir e juntar PDF"
+description = "Separe páginas de um PDF ou junte vários num só, sem enviar nada para a internet."
+category = "Produtividade"
+icon = "icon.svg"
+entry = "ui:PdfPage"
+order = 140
+keywords = ["pdf", "dividir", "juntar", "separar", "unir", "merge", "split", "páginas", "extrair"]
+output_types = ["arquivo:pdf", "arquivo:zip"]
+
+[params]
+modo = { type = "string", enum = ["juntar", "dividir"], description = "Operação" }
+paginas = { type = "string", description = "Intervalos para dividir, ex.: 1-3, 5, 8-" }

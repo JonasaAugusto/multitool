@@ -1,0 +1,67 @@
+# Credenciais, segredos e chaves
+.env
+.env.*
+!.env.example
+credentials.json
+client_secret*.json
+token.json
+*.dpapi
+*.key
+*.pem
+
+# Banco local (dados pessoais, mesmo criptografados)
+*.duckdb
+*.duckdb.wal
+*.db
+*.db.wal
+*.db.tmp/
+*.duckdb.tmp/
+
+# Backups do app
+*.fbbackup.zip
+featherbox-backup*.zip
+
+# Lixeira / staging / saídas de ferramentas
+staging/
+trash/
+outputs/
+
+# Temporários
+tmp/
+*.tmp
+temp_*
+
+# Logs
+*.log
+logs/
+
+# Ambiente Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Build / empacotamento
+build/
+dist/
+*.spec
+!packaging/featherbox.spec
+vendor/
+
+# Modelos baixados localmente
+models/
+*.pt
+*.bin
+*.onnx
+
+# IDE e SO
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Planejamento local
+.planning/

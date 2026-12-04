@@ -1,0 +1,14 @@
+id = "proofreader"
+name = "Corretor PT-BR"
+description = "Corrija ortografia e gramática respeitando o objetivo do texto: README, e-mail, post…"
+category = "Produtividade"
+icon = "text"
+entry = "ui:ProofreaderPage"
+order = 160
+ai_model = "flash"
+keywords = ["corretor", "ortografia", "gramática", "português", "revisar", "texto", "formatar", "ia"]
+output_types = ["texto"]
+
+[params]
+texto = { type = "string", description = "Texto a corrigir" }
+objetivo = { type = "string", description = "Tipo de texto: README, mensagem formal, post…" }

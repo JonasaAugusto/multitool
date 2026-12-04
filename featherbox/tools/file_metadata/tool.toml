@@ -1,0 +1,9 @@
+id = "file_metadata"
+name = "Extrator de metadados"
+description = "Veja o EXIF de fotos e os metadados de PDFs e áudios, sem enviar nada para a internet."
+category = "Mídia"
+icon = "file"
+entry = "ui:MetadataPage"
+order = 120
+keywords = ["metadados", "metadata", "exif", "gps", "foto", "pdf", "áudio", "mp3", "id3", "tags"]
+output_types = ["json", "arquivo:json"]

@@ -1,0 +1,12 @@
+id = "color_palette"
+name = "Paleta de cores"
+description = "Extraia as cores principais de uma foto ou print, em hexadecimal, sem sair do computador."
+category = "Mídia"
+icon = "icon.svg"
+entry = "ui:PalettePage"
+order = 130
+keywords = ["paleta", "cor", "cores", "hex", "imagem", "print", "foto", "design", "css"]
+output_types = ["texto", "arquivo:css", "arquivo:json", "arquivo:png"]
+
+[params]
+cores = { type = "integer", description = "Quantidade de cores (2 a 16)" }

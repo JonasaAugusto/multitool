@@ -1,0 +1,82 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "featherbox"
+version = "0.1.0"
+description = "Canivete suíço de ferramentas para desktop: leve, local e sem persistência por padrão."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Jonas Augusto" }]
+requires-python = ">=3.12,<3.14"
+# Dependências do núcleo. Versões fixadas; o lock com hashes fica em requirements.txt.
+dependencies = [
+    "PySide6-Essentials==6.12.0",
+    "qt-material==2.17",
+    "duckdb==2.0.0",
+    "cryptography==50.0.2",
+    "httpx==0.28.1",
+    # HTTPS validado pelo repositório de certificados do Windows (antivírus e proxies).
+    "truststore==0.10.5",
+    "qasync==0.28.0",
+    "loguru==0.8.0",
+    "pydantic==2.14.3",
+    "pydantic-settings==2.16.2",
+    "google-api-python-client==2.202.0",
+    "google-auth==2.62.2",
+    "google-auth-oauthlib==1.5.0",
+    # Busca inteligente (modelo local opcional; importadas só quando usadas).
+    "numpy==2.5.4",
+    "onnxruntime==1.31.1",
+    "sentencepiece==0.2.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+    "pytest-qt==4.5.0",
+    "ruff==0.17.4",
+    "pip-audit==2.10.1",
+    "pyinstaller==6.22.3",
+    "pre-commit==4.7.0",
+]
+# >>> extras gerados por scripts/sync_extras.py a partir de featherbox/tools/*/requirements.txt
+color_palette = ["pillow==13.0.0"]
+conversor = ["pillow==13.0.0", "pypdf==7.0.1", "pypdfium2==5.15.2", "python-docx==1.2.0", "reportlab==5.1.0", "markdown-it-py==4.3.0"]
+diff_compare = ["pillow==13.0.0"]
+favicon_maker = ["pillow==13.0.0"]
+file_metadata = ["pillow==13.0.0", "pypdf==7.0.1", "tinytag==2.3.2"]
+image_batch = ["pillow==13.0.0"]
+ocr = ["rapidocr==3.10.0", "onnxruntime==1.31.1", "numpy==2.5.4", "pillow==13.0.0"]
+pdf_split_merge = ["pypdf==7.0.1"]
+pdf_summary = ["pypdf==7.0.1"]
+ping = ["apscheduler==3.11.3"]
+qr_batch = ["segno==1.6.6"]
+qr_code = ["segno==1.6.6"]
+transcricao = ["ctranslate2==4.9.0", "tokenizers==0.23.3", "numpy==2.5.4"]
+# <<< extras
+
+[project.gui-scripts]
+featherbox = "featherbox.app:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["featherbox"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "featherbox/tools"]
+pythonpath = ["."]
+addopts = "--import-mode=importlib"
+qt_api = "pyside6"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["build", "dist", "vendor"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"featherbox/ui/icons.py" = ["E501"]
+"scripts/gerar_avisos.py" = ["E501"]  # linhas de tabela do documento gerado

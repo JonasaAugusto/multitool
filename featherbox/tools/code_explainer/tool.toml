@@ -1,0 +1,14 @@
+id = "code_explainer"
+name = "Explicador de código legado"
+description = "Cole um trecho confuso e receba a explicação linha a linha, em português."
+category = "Dev"
+icon = "code"
+entry = "ui:CodeExplainerPage"
+order = 110
+ai_model = "pro"
+keywords = ["código", "legado", "explicar", "linha a linha", "programação", "refatorar", "ia"]
+output_types = ["texto"]
+
+[params]
+codigo = { type = "string", description = "Trecho de código a explicar" }
+linguagem = { type = "string", description = "Linguagem do trecho (opcional)" }

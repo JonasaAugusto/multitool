@@ -1,0 +1,498 @@
+"""Autoteste de fumaça, usado para validar o executável gerado.
+
+    Featherbox.exe --autoteste <pasta-de-saida>
+
+Usa uma pasta de dados temporária (nunca os dados reais), percorre as telas sem exibir a janela,
+exercita as bibliotecas das ferramentas com arquivos gerados na hora, usa apenas um servidor HTTP
+local e grava relatorio.json e capturas de tela na pasta indicada.
+
+Modelos reais (opcionais, nada é baixado): FEATHERBOX_TESTE_MODELO (pasta do modelo da busca) e
+FEATHERBOX_TEST_WHISPER_MODEL com FEATHERBOX_TEST_WHISPER_AUDIO (transcrição na CPU).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import json
+import os
+import sys
+import tempfile
+import threading
+import wave
+from ctypes import wintypes
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+# Nada disto pode ser importado antes de o usuário abrir a ferramenta ou o recurso que precisa.
+HEAVY_MODULES = (
+    # núcleo, sob demanda
+    "httpx",
+    "requests",
+    "httplib2",
+    "googleapiclient",
+    "google_auth_oauthlib",
+    "qt_material",
+    "numpy",
+    "onnxruntime",
+    "sentencepiece",
+    # ferramentas
+    "apscheduler",
+    "segno",
+    "PIL",
+    "pypdf",
+    "pypdfium2",
+    "docx",
+    "lxml",
+    "reportlab",
+    "markdown_it",
+    "tinytag",
+    "rapidocr",
+    "cv2",
+    "shapely",
+    "pyclipper",
+    "omegaconf",
+    "ctranslate2",
+    "tokenizers",
+)
+
+
+def memory_mb() -> dict[str, float]:
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD)] + [
+            (name, ctypes.c_size_t)
+            for name in (
+                "peak_working_set",
+                "working_set",
+                "peak_paged",
+                "paged",
+                "peak_nonpaged",
+                "nonpaged",
+                "pagefile",
+                "peak_pagefile",
+                "private",
+            )
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    psapi = ctypes.WinDLL("psapi")
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+    counters = Counters(cb=ctypes.sizeof(Counters))
+    psapi.GetProcessMemoryInfo(kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb)
+    return {
+        "working_set": round(counters.working_set / 1048576, 1),
+        "privada": round(counters.private / 1048576, 1),
+    }
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(204)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def _probe_whisper(queue, options) -> None:
+    """Roda no processo filho: carrega as bibliotecas nativas da transcrição, sem modelo."""
+    try:
+        import ctranslate2
+        import tokenizers
+
+        from featherbox.tools.transcricao import engine
+
+        engine.mel_filters(128)
+        kinds = sorted(ctranslate2.get_supported_compute_types("cpu"))
+        queue.put(
+            (
+                "done",
+                f"ctranslate2 {ctranslate2.__version__} (CPU: {', '.join(kinds)}), "
+                f"tokenizers {tokenizers.__version__}",
+            )
+        )
+    except Exception as error:
+        queue.put(("error", f"{type(error).__name__}: {error}"))
+
+
+def _images_and_ocr(work: Path) -> str:
+    from PIL import Image, ImageDraw, ImageFont
+
+    from featherbox.tools.color_palette import logic as palette
+    from featherbox.tools.diff_compare import logic as diff
+    from featherbox.tools.favicon_maker import logic as favicon
+    from featherbox.tools.favicon_maker.ui import render_svg
+    from featherbox.tools.image_batch import logic as batch
+    from featherbox.tools.ocr import logic as ocr
+
+    picture = work / "texto.png"
+    image = Image.new("RGB", (900, 240), "white")
+    fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    font = ImageFont.truetype(str(fonts / "arial.ttf"), 52)
+    ImageDraw.Draw(image).text((40, 90), "Autoteste de leitura 2026", font=font, fill="black")
+    image.save(picture)
+
+    text = ocr.to_text(ocr.extract([picture]))
+    assert "Autoteste" in text and "2026" in text, f"OCR leu: {text!r}"
+    assert palette.extract(picture, 2).swatches
+    _, data = batch.process(picture, batch.Options(resize="percent", percent=50, text="marca"))
+    assert data
+    other = work / "outra.png"
+    Image.new("RGB", (900, 240), "white").save(other)
+    diff.image_diff(picture, other)
+    drawing = work / "logo.svg"
+    drawing.write_bytes(
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
+        b'<rect width="64" height="64" fill="#336699"/></svg>'
+    )
+    icons = favicon.generate(render_svg(drawing))
+    assert "favicon.ico" in icons.files
+    return f"OCR, paleta, lote, diff e favicons ({len(icons.files)} ícones)"
+
+
+def _documents(work: Path) -> str:
+    from featherbox.tools.conversor import logic as converter
+    from featherbox.tools.file_metadata import logic as metadata
+    from featherbox.tools.pdf_split_merge import logic as pdf
+    from featherbox.tools.qr_batch import logic as qr
+    from featherbox.tools.qr_batch import payloads
+
+    markdown = work / "nota.md"
+    markdown.write_text("# Autoteste\n\nAcentuação e **negrito**.\n\n- item\n", "utf-8")
+    steps = []
+
+    def convert(source: Path, target: str, label: str) -> Path:
+        folder = work / label
+        folder.mkdir()
+        result = converter.run(converter.Job((source,), target), folder).path
+        assert result.stat().st_size > 0, label
+        steps.append(label)
+        return result
+
+    docx = convert(markdown, "docx", "md-docx")
+    from_docx = convert(docx, "pdf", "docx-pdf")
+    text = convert(from_docx, "txt", "pdf-txt").read_text("utf-8")
+    assert "Acentua" in text, f"PDF sem o texto esperado: {text[:80]!r}"
+    page = convert(from_docx, "png", "pdf-png")
+    if page.suffix == ".png":
+        convert(page, "pdf", "png-pdf")
+    joined = pdf.merge([pdf.inspect(from_docx), pdf.inspect(from_docx)])
+    assert joined.pages >= 2
+    merged = work / joined.name
+    merged.write_bytes(joined.data)
+
+    sound = work / "tom.wav"
+    with wave.open(str(sound), "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(8000)
+        stream.writeframes(bytes(16000))
+    for source in (sound, merged, work / "texto.png"):
+        assert metadata.extract(source).sections
+    code = payloads.pix("pix@exemplo.com", "Fulano de Tal", "Brasilia", amount="10,50")
+    assert qr.render(code, "png")
+    return f"conversões {', '.join(steps)}; juntar PDF; metadados; QR PIX"
+
+
+def _transcription(work: Path) -> str:
+    from featherbox.tools.transcricao import logic
+
+    detail = logic.run_process(_probe_whisper, {}, lambda *_: None, threading.Event())
+    model = os.environ.get("FEATHERBOX_TEST_WHISPER_MODEL")
+    audio = os.environ.get("FEATHERBOX_TEST_WHISPER_AUDIO")
+    if not (model and audio):
+        return f"{detail}; modelo real não testado"
+    from featherbox.tools.conversor import media
+
+    ffmpeg = media.find_program("ffmpeg")
+    assert ffmpeg, "ffmpeg não encontrado"
+    result = logic.transcribe(Path(audio), Path(model), ffmpeg=ffmpeg, language="pt")
+    text = logic.to_text(result.segments).strip()
+    assert text, "transcrição vazia"
+    converted = work / "audio"
+    converted.mkdir()
+    from featherbox.tools.conversor import logic as converter
+
+    mp3 = converter.run(converter.Job((Path(audio),), "mp3"), converted).path
+    assert mp3.stat().st_size > 0
+    return f"{detail}; large-v3 na CPU: {text[:160]!r}; ffmpeg gerou mp3"
+
+
+def run(output: str = "") -> int:
+    out = Path(output or tempfile.mkdtemp(prefix="featherbox-autoteste-")).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    report: dict = {"ok": False, "etapas": {}, "memoria_mb": {}}
+    try:
+        with tempfile.TemporaryDirectory(prefix="fb-dados-", ignore_cleanup_errors=True) as data:
+            _run(Path(data), out, report)
+    except Exception as error:
+        report["erro"] = f"{type(error).__name__}: {error}"
+    report["ok"] = "erro" not in report and all(
+        step.get("ok") for step in report["etapas"].values()
+    )
+    text = json.dumps(report, ensure_ascii=False, indent=2)
+    (out / "relatorio.json").write_text(text, "utf-8")
+    if sys.stdout:
+        print(text)
+    return 0 if report["ok"] else 1
+
+
+def _run(data: Path, out: Path, report: dict) -> None:
+    from PySide6.QtCore import Qt
+
+    from featherbox.app import Shell, create_qt_app
+    from featherbox.core.context import create_services
+    from featherbox.core.env import EnvConfig
+    from featherbox.core.events import set_dispatcher
+    from featherbox.core.log import setup_logging
+
+    app = create_qt_app()
+    setup_logging(data / "logs", console=False)
+    env = EnvConfig(_env_file=None, google_client_id="x", google_client_secret="y")
+    services = create_services(data, env=env)
+
+    import qasync
+
+    loop = qasync.QEventLoop(app)
+    asyncio.set_event_loop(loop)
+    set_dispatcher(loop.call_soon_threadsafe)
+    shell = Shell(app, services, asyncio.Event())
+    shell.window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    try:
+        with loop:
+            loop.run_until_complete(_steps(shell, out, report))
+            shell.finalize()
+    finally:
+        set_dispatcher(None)
+
+
+async def _steps(shell, out: Path, report: dict) -> None:
+    from PySide6.QtCore import Qt
+
+    window, services = shell.window, shell.services
+
+    async def settle(seconds: float = 0.3) -> None:
+        await asyncio.sleep(seconds)
+
+    def shot(name: str, widget=None) -> None:
+        (widget or window).grab().save(str(out / f"{name}.png"))
+
+    async def step(name: str, action) -> None:
+        try:
+            detail = await action()
+            report["etapas"][name] = {"ok": True, "detalhe": detail}
+        except Exception as error:
+            report["etapas"][name] = {"ok": False, "detalhe": f"{type(error).__name__}: {error}"}
+
+    shell.start()
+    await settle(1.0)
+    report["memoria_mb"]["inicial"] = memory_mb()
+    report["carregados_no_inicio"] = [m for m in HEAVY_MODULES if m in sys.modules]
+
+    async def lazy():
+        assert not report["carregados_no_inicio"], report["carregados_no_inicio"]
+        return "nenhuma dependência pesada no início"
+
+    async def login():
+        assert window.is_locked
+        shot("01-login")
+        window.login_page.user.setText("admin")
+        window.login_page.password.setText("1234")
+        window.login_page.submit()
+        assert not window.is_locked
+        return "sessão aberta"
+
+    async def home():
+        await settle()
+        shot("02-inicio")
+        assert not services.registry.errors, services.registry.errors
+        return list(services.registry.manifests)
+
+    async def tools():
+        failed = []
+        for tool_id in services.registry.manifests:
+            window.open_tool(tool_id)
+            await settle(0.1)
+            if f"tool:{tool_id}" not in window.pages:
+                failed.append(tool_id)
+        assert not failed, f"não abriram: {failed}"
+        return len(services.registry.manifests)
+
+    async def qr():
+        page = window.open_tool("qr_code", {"texto": "https://example.com"})
+        page.generate()
+        await settle()
+        shot("03-qr")
+        assert services.trash.count_pending() >= 1
+        return "gerado no staging"
+
+    async def search():
+        page = window.open_home()
+        page.search.setText("gerar qr code")
+        await settle()
+        shot("02b-busca")
+        assert "qr_code" in page.visible_ids()
+        missing = services.search.missing_modules()
+        assert not missing, f"bibliotecas da busca ausentes: {missing}"
+        import numpy  # noqa: F401
+        import onnxruntime  # noqa: F401
+        import sentencepiece  # noqa: F401
+
+        page.search.clear()
+        return "busca textual e bibliotecas do modelo local presentes"
+
+    async def trash():
+        from featherbox.ui.preview import PreviewDialog
+
+        window.open_trash()
+        await settle()
+        shot("04-lixeira")
+        artifact = services.trash.list_pending()[0]
+        dialog = PreviewDialog(services.trash, artifact, window)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        dialog.show()
+        await settle()
+        shot("05-visualizar", dialog)
+        dialog.close()
+        saved = services.trash.save_to(artifact.id, out / "qr-salvo.png")
+        assert saved.is_file()
+        return "visualizado e salvo"
+
+    async def ping():
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            page = window.open_tool("ping")
+            url = page.service.add_target(f"http://127.0.0.1:{server.server_address[1]}/")
+            page.service.set_active(True)
+            for _ in range(100):
+                await settle(0.1)
+                history = page.service.history.get(url)
+                if history and history.last:
+                    break
+            assert history and history.last.ok, "sem resposta do servidor local"
+            await settle()
+            shot("06-ping")
+            signal = services.hub.signals["ping"].text
+            page.service.set_active(False)
+            assert not services.hub.signals
+            return signal
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    async def settings():
+        window.open_settings()
+        await settle()
+        shot("07-configuracoes")
+        window.sidebar.set_expanded(False)
+        window.open_home()
+        await settle()
+        shot("08-recolhida")
+        window.sidebar.set_expanded(True)
+        for style, mode in (("fluent", "light"), ("material", "dark"), ("material", "light")):
+            services.settings.update(theme_style=style, theme_mode=mode)
+            window.open_home()
+            await settle(0.5)
+            shot(f"09-tema-{style}-{mode}")
+        services.settings.update(theme_style="fluent", theme_mode="dark")
+        return "4 temas aplicados"
+
+    async def close_dialog():
+        from featherbox.ui.close_dialog import CloseDialog
+
+        dialog = CloseDialog(["Ping ligado"], True, window)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        dialog.show()
+        await settle()
+        shot("10-fechar", dialog)
+        dialog.close()
+        return "ok"
+
+    async def backup():
+        manager = shell.auto.manager
+        manager.set_password("senha-do-autoteste", n=2**14)
+        data = manager.export()
+        return f"{manager.restore(data, 'senha-do-autoteste')} registro(s) restaurado(s)"
+
+    async def google():
+        from featherbox.services import gdrive
+
+        drive = gdrive.GoogleDrive(services)
+        gdrive._build_flow(drive._client_config(), gdrive.SCOPES)
+        services.settings.set_secret("google_token", json.dumps({"refresh_token": "falso"}))
+        gdrive._build_api(drive._credentials()).files()
+        services.settings.set_secret("google_token", None)
+        return "bibliotecas e descoberta local do Drive v3 carregadas"
+
+    async def certificates():
+        import ssl
+
+        import truststore
+
+        context = ssl.create_default_context()
+        assert isinstance(context, truststore.SSLContext), "certificados do sistema inativos"
+        assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+        return "HTTPS verificado pelo repositório do Windows"
+
+    def local(action):
+        async def run_action():
+            with tempfile.TemporaryDirectory(prefix="fb-teste-", ignore_cleanup_errors=True) as d:
+                return await asyncio.to_thread(action, Path(d))
+
+        return run_action
+
+    def images_and_documents(work: Path) -> str:
+        return f"{_images_and_ocr(work)}; {_documents(work)}"
+
+    async def semantic():
+        folder = os.environ.get("FEATHERBOX_TESTE_MODELO")
+        if not folder:
+            return "modelo real não testado"
+
+        def encode() -> str:
+            from featherbox.core import search_model
+
+            encoder = search_model.Encoder(Path(folder))
+            query, near, far = encoder.encode(
+                [
+                    "query: transcrever uma gravação",
+                    "passage: transcrição de áudio",
+                    "passage: gerar favicon",
+                ]
+            )
+            score = [sum(a * b for a, b in zip(query, v, strict=True)) for v in (near, far)]
+            assert score[0] > score[1], score
+            return f"modelo da busca: similaridade {score[0]:.2f} contra {score[1]:.2f}"
+
+        return await asyncio.to_thread(encode)
+
+    async def vss():
+        loaded = services.db.load_vss()
+        score = services.db.execute("SELECT list_cosine_similarity([1.0, 0.0], [1.0, 0.0])")[0][0]
+        assert score == 1.0
+        assert loaded or not getattr(sys, "frozen", False), "vss ausente no executável"
+        return "vss carregada sem rede" if loaded else "vss não incluída (opcional no código-fonte)"
+
+    for name, action in (
+        ("carregamento_preguicoso", lazy),
+        ("login", login),
+        ("inicio", home),
+        ("ferramentas", tools),
+        ("busca", search),
+        ("qr", qr),
+        ("lixeira", trash),
+        ("ping", ping),
+        ("configuracoes_e_temas", settings),
+        ("fechar", close_dialog),
+        ("backup", backup),
+        ("google", google),
+        ("vss", vss),
+        ("certificados", certificates),
+        ("imagens_e_documentos", local(images_and_documents)),
+        ("transcricao", local(_transcription)),
+        ("busca_semantica", semantic),
+    ):
+        await step(name, action)
+    report["memoria_mb"]["apos_percorrer"] = memory_mb()

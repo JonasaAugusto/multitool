@@ -1,0 +1,1 @@
+"""Explicador de código legado."""

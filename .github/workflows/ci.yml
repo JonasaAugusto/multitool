@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  qualidade:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      # Ações fixadas por commit (cadeia de suprimentos).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Instalar dependências travadas
+        run: python -m pip install --require-hashes -r requirements-dev.txt
+      - name: Lint
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Testes
+        run: python -m pytest -q
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - name: Auditoria de vulnerabilidades (app)
+        run: pip-audit --require-hashes --disable-pip -r requirements.txt
+      - name: Auditoria de vulnerabilidades (ferramentas de desenvolvimento)
+        run: pip-audit --require-hashes --disable-pip -r requirements-dev.txt

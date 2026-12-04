@@ -1,0 +1,14 @@
+id = "ping"
+name = "Ping / Uptime"
+description = "Chama periodicamente os seus serviços para mantê-los acordados e mostra a disponibilidade."
+category = "Dev"
+icon = "activity"
+entry = "ui:PingPage"
+service = "service:PingService"
+tray_toggle = "Ping"
+order = 20
+keywords = ["ping", "uptime", "api", "servidor", "http", "acordar", "cold start", "status"]
+output_types = ["texto"]
+
+[params]
+url = { type = "string", description = "Endereço http(s) a acompanhar" }

@@ -1,0 +1,16 @@
+id = "ocr"
+name = "Extrator de texto (OCR)"
+description = "Extraia o texto de fotos, prints e documentos escaneados, em português e sem internet."
+category = "Mídia"
+icon = "text"
+entry = "ui:OcrPage"
+order = 7
+keywords = [
+    "ocr", "texto", "imagem", "foto", "print", "captura", "tela", "extrair", "ler",
+    "reconhecer", "escaneado", "digitalizado", "scanner", "recibo", "de", "da", "para",
+]
+output_types = ["texto", "arquivo:txt", "arquivo:json"]
+
+[params]
+formato = { type = "string", enum = ["txt", "json"], description = "txt: só o texto; json: texto com posições e confiança" }
+disposicao = { type = "string", enum = ["linhas", "paragrafos"], description = "Manter as quebras de linha ou unir em parágrafos" }

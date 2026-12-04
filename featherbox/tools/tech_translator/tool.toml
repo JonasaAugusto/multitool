@@ -1,0 +1,14 @@
+id = "tech_translator"
+name = "Tradutor técnico PT↔EN"
+description = "Traduz entre português e inglês preservando termos de programação, APIs e trechos de código."
+category = "Produtividade"
+icon = "text"
+entry = "ui:TechTranslatorPage"
+order = 60
+keywords = ["traduzir", "tradução", "tradutor", "inglês", "português", "english", "translate", "documentação", "ia"]
+output_types = ["texto"]
+ai_model = "flash"
+
+[params]
+texto = { type = "string", description = "Texto a traduzir" }
+direcao = { type = "string", enum = ["auto", "pt-en", "en-pt"], description = "Sentido da tradução" }

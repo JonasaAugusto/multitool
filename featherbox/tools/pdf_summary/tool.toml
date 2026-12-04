@@ -1,0 +1,14 @@
+id = "pdf_summary"
+name = "Resumidor de PDF ou link"
+description = "Resumo estruturado de um PDF ou de uma página pública, feito pela DeepSeek."
+category = "Produtividade"
+icon = "file"
+entry = "ui:PdfSummaryPage"
+order = 50
+keywords = ["resumo", "resumir", "pdf", "artigo", "link", "edital", "documento", "página", "ia"]
+output_types = ["texto", "arquivo:md"]
+ai_model = "flash"
+
+[params]
+url = { type = "string", description = "Endereço http(s) público a resumir" }
+foco = { type = "string", description = "O que priorizar no resumo" }

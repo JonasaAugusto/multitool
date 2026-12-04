@@ -1,0 +1,356 @@
+"""Recorte, redimensionamento e marca d'água em lote, sem Qt. Os originais só são lidos."""
+
+from __future__ import annotations
+
+import io
+import re
+import zipfile
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+IMAGE_TYPES = ("png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff")
+RESIZE_MODES = ("none", "fit", "exact", "percent")
+CROP_MODES = ("none", "aspect", "margins")
+POSITIONS = (
+    "top-left",
+    "top",
+    "top-right",
+    "left",
+    "center",
+    "right",
+    "bottom-left",
+    "bottom",
+    "bottom-right",
+    "tile",
+)
+FORMATS = ("keep", "jpg", "png", "webp")
+MAX_FILES = 500
+MAX_PIXELS = 100_000_000
+MAX_SIDE = 20_000
+PREVIEW_SIDE = 700
+_EXTENSIONS = {
+    "JPEG": "jpg",
+    "MPO": "jpg",
+    "PNG": "png",
+    "WEBP": "webp",
+    "BMP": "bmp",
+    "TIFF": "tif",
+    "GIF": "gif",
+}
+_TARGETS = {"jpg": "JPEG", "png": "PNG", "webp": "WEBP"}
+_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+class ImageError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Options:
+    crop: str = "none"
+    aspect: tuple[int, int] = (1, 1)
+    margins: tuple[int, int, int, int] = (0, 0, 0, 0)  # esquerda, topo, direita, base
+    resize: str = "none"
+    width: int = 0  # em "fit", 0 = sem limite nesse eixo
+    height: int = 0
+    percent: int = 100
+    upscale: bool = False
+    text: str = ""
+    logo: Path | None = None
+    position: str = "bottom-right"
+    opacity: int = 60  # %
+    size: int = 25  # largura da marca em % da largura da imagem
+    color: str = "#ffffff"
+    format: str = "keep"
+    quality: int = 90
+
+    @property
+    def has_watermark(self) -> bool:
+        return bool(self.text.strip() or self.logo)
+
+    def validate(self) -> None:
+        if self.crop not in CROP_MODES or self.resize not in RESIZE_MODES:
+            raise ImageError("Modo de recorte ou redimensionamento inválido.")
+        if self.format not in FORMATS or self.position not in POSITIONS:
+            raise ImageError("Formato ou posição inválida.")
+        if not (1 <= self.opacity <= 100 and 1 <= self.size <= 100 and 1 <= self.quality <= 100):
+            raise ImageError("Opacidade, tamanho da marca ou qualidade fora de 1 a 100.")
+        if self.crop == "aspect" and min(self.aspect) < 1:
+            raise ImageError("Proporção de recorte inválida.")
+        if self.crop == "margins" and (min(self.margins) < 0 or not any(self.margins)):
+            raise ImageError("Informe quantos pixels cortar de cada lado.")
+        if not (0 <= self.width <= MAX_SIDE and 0 <= self.height <= MAX_SIDE):
+            raise ImageError(f"Largura e altura vão até {MAX_SIDE} px.")
+        if self.resize == "fit" and not (self.width or self.height):
+            raise ImageError("Informe a largura e/ou a altura máxima.")
+        if self.resize == "exact" and not (self.width and self.height):
+            raise ImageError("Informe largura e altura.")
+        if self.resize == "percent" and not 1 <= self.percent <= 1000:
+            raise ImageError("O percentual deve ficar entre 1 e 1000.")
+        if not _COLOR.match(self.color):
+            raise ImageError("Use a cor no formato #RRGGBB.")
+        if self.text.strip() and self.logo:
+            raise ImageError("Use texto ou imagem como marca d'água, não os dois.")
+        untouched = self.crop == "none" and self.resize == "none" and self.format == "keep"
+        if untouched and not self.has_watermark:
+            raise ImageError("Escolha pelo menos uma operação.")
+
+
+# -- operações --------------------------------------------------------------
+def crop_box(size: tuple[int, int], options: Options) -> tuple[int, int, int, int]:
+    width, height = size
+    if options.crop == "margins":
+        left, top, right, bottom = options.margins
+        if left + right >= width or top + bottom >= height:
+            raise ImageError(f"O recorte é maior que a imagem ({width} x {height}).")
+        return left, top, width - right, height - bottom
+    if options.crop == "aspect":
+        ratio_w, ratio_h = options.aspect
+        if width * ratio_h > height * ratio_w:  # larga demais: corta as laterais
+            new_width, new_height = max(1, round(height * ratio_w / ratio_h)), height
+        else:
+            new_width, new_height = width, max(1, round(width * ratio_h / ratio_w))
+        left, top = (width - new_width) // 2, (height - new_height) // 2
+        return left, top, left + new_width, top + new_height
+    return 0, 0, width, height
+
+
+def target_size(size: tuple[int, int], options: Options) -> tuple[int, int]:
+    width, height = size
+    if options.resize == "exact":
+        result = (options.width, options.height)
+    elif options.resize == "percent":
+        factor = options.percent / 100
+        result = (max(1, round(width * factor)), max(1, round(height * factor)))
+    elif options.resize == "fit":
+        factors = []
+        if options.width:
+            factors.append(options.width / width)
+        if options.height:
+            factors.append(options.height / height)
+        factor = min(factors)
+        if factor > 1 and not options.upscale:
+            factor = 1
+        result = (max(1, round(width * factor)), max(1, round(height * factor)))
+    else:
+        return size
+    if max(result) > MAX_SIDE or result[0] * result[1] > MAX_PIXELS:
+        raise ImageError(f"O resultado ({result[0]} x {result[1]}) é grande demais.")
+    return result
+
+
+def _open(path: Path):
+    from PIL import Image, ImageOps
+
+    name = Path(path).name
+    try:
+        with Image.open(path) as source:
+            if source.width * source.height > MAX_PIXELS:
+                raise ImageError(f"{name}: imagem grande demais (limite de 100 megapixels).")
+            if source.format not in _EXTENSIONS:
+                raise ImageError(f"{name}: formato não suportado.")
+            if source.format in ("GIF", "PNG", "WEBP") and getattr(source, "n_frames", 1) > 1:
+                raise ImageError(f"{name}: imagens animadas não são suportadas.")
+            kind = source.format
+            icc = source.info.get("icc_profile") if source.mode in ("RGB", "RGBA") else None
+            image = ImageOps.exif_transpose(source)
+            alpha = image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info
+            image = image.convert("RGBA" if alpha else "RGB")
+    except ImageError:
+        raise
+    except Image.DecompressionBombError as error:
+        raise ImageError(f"{name}: imagem grande demais.") from error
+    except (OSError, SyntaxError, ValueError) as error:
+        raise ImageError(f"{name}: não é uma imagem válida.") from error
+    return image, kind, icc
+
+
+def _font(size: int):
+    from PIL import ImageFont
+
+    for name in ("arial.ttf", "segoeui.ttf", "DejaVuSans.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    return ImageFont.load_default(size=size)
+
+
+def _text_stamp(text: str, color: str, target_width: int):
+    from PIL import Image, ImageColor, ImageDraw
+
+    probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    reference = probe.textbbox((0, 0), text, font=_font(100))
+    size = max(8, min(2000, round(100 * target_width / max(1, reference[2] - reference[0]))))
+    font = _font(size)
+    stroke = max(1, size // 30)
+    box = probe.textbbox((0, 0), text, font=font, stroke_width=stroke)
+    area = (max(1, int(box[2] - box[0])), max(1, int(box[3] - box[1])))
+    stamp = Image.new("RGBA", area, (0, 0, 0, 0))
+    rgb = ImageColor.getrgb(color)
+    # Contorno no tom oposto: a marca continua legível em fundo claro ou escuro.
+    outline = (0, 0, 0) if sum(rgb) > 380 else (255, 255, 255)
+    ImageDraw.Draw(stamp).text(
+        (-box[0], -box[1]), text, font=font, fill=rgb, stroke_width=stroke, stroke_fill=outline
+    )
+    return stamp
+
+
+def load_logo(path: Path):
+    image, _, _ = _open(path)
+    return image.convert("RGBA")
+
+
+def _watermark(image, options: Options, logo: Any):
+    from PIL import Image
+
+    target = max(1, round(image.width * options.size / 100))
+    if logo is None:
+        stamp = _text_stamp(" ".join(options.text.split()), options.color, target)
+    else:
+        height = max(1, round(logo.height * target / logo.width))
+        stamp = logo.resize((target, height), Image.Resampling.LANCZOS)
+    margin = max(0, round(min(image.size) * 0.02))
+    limit = (max(1, image.width - 2 * margin), max(1, image.height - 2 * margin))
+    if stamp.width > limit[0] or stamp.height > limit[1]:
+        stamp = stamp.copy()
+        stamp.thumbnail(limit, Image.Resampling.LANCZOS)
+    alpha = stamp.getchannel("A").point(lambda a: a * options.opacity // 100)
+    stamp.putalpha(alpha)
+
+    layer = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    if options.position == "tile":
+        step_x = stamp.width + max(20, stamp.width // 2)
+        step_y = stamp.height + max(20, stamp.height * 2)
+        for number, top in enumerate(range(margin, image.height, step_y)):
+            for left in range(margin - (number % 2) * step_x // 2, image.width, step_x):
+                layer.paste(stamp, (left, top))
+    else:
+        free_x, free_y = image.width - stamp.width, image.height - stamp.height
+        if "left" in options.position:
+            x = margin
+        elif "right" in options.position:
+            x = free_x - margin
+        else:
+            x = free_x // 2
+        if options.position.startswith("top"):
+            y = margin
+        elif options.position.startswith("bottom"):
+            y = free_y - margin
+        else:
+            y = free_y // 2
+        layer.paste(stamp, (max(0, x), max(0, y)))
+    return Image.alpha_composite(image.convert("RGBA"), layer).convert(image.mode)
+
+
+def process(path: Path, options: Options, logo: Any = None) -> tuple[str, bytes]:
+    """Aplica as operações a uma imagem e devolve (nome sugerido, bytes)."""
+    from PIL import Image
+
+    options.validate()
+    if options.logo and logo is None:
+        logo = load_logo(options.logo)
+    path = Path(path)
+    image, kind, icc = _open(path)
+    try:
+        box = crop_box(image.size, options)
+        if box != (0, 0, *image.size):
+            image = image.crop(box)
+        size = target_size(image.size, options)
+        if size != image.size:
+            image = image.resize(size, Image.Resampling.LANCZOS)
+        if options.has_watermark:
+            image = _watermark(image, options, logo)
+    except ImageError as error:
+        raise ImageError(f"{path.name}: {error}") from error
+
+    if options.format == "keep":
+        extension, target = _EXTENSIONS[kind], "JPEG" if kind == "MPO" else kind
+    else:
+        extension, target = options.format, _TARGETS[options.format]
+    if target in ("JPEG", "BMP") and image.mode == "RGBA":
+        background = Image.new("RGB", image.size, (255, 255, 255))
+        background.paste(image, (0, 0), image)
+        image = background
+    # Metadados (EXIF, GPS) não são copiados; só o perfil de cor.
+    arguments: dict[str, Any] = {"icc_profile": icc} if icc and target != "BMP" else {}
+    if target in ("JPEG", "WEBP"):
+        arguments["quality"] = options.quality
+    if target in ("JPEG", "PNG"):
+        arguments["optimize"] = True
+    image.info.clear()
+    buffer = io.BytesIO()
+    try:
+        image.save(buffer, target, **arguments)
+    except (OSError, ValueError, KeyError) as error:
+        raise ImageError(f"{path.name}: não foi possível gravar em {target}.") from error
+    return f"{path.stem[:100]}_editado.{extension}", buffer.getvalue()
+
+
+def describe(data: bytes) -> tuple[bytes, tuple[int, int]]:
+    """Miniatura em PNG e tamanho real de um resultado, para a prévia."""
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as source:
+        size = source.size
+        image = source.convert("RGBA")
+    image.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE))
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG")
+    return buffer.getvalue(), size
+
+
+@dataclass(frozen=True)
+class BatchResult:
+    path: Path | None  # arquivo gerado dentro de out_dir; None se nada deu certo
+    count: int
+    errors: list[str]
+
+
+def _unique(name: str, used: set[str]) -> str:
+    stem, suffix = Path(name).stem, Path(name).suffix
+    candidate, counter = name, 2
+    while candidate.casefold() in used:
+        candidate = f"{stem} ({counter}){suffix}"
+        counter += 1
+    used.add(candidate.casefold())
+    return candidate
+
+
+def run_batch(
+    paths: Sequence[Path],
+    options: Options,
+    out_dir: Path,
+    progress: Callable[[int, int], None] | None = None,
+) -> BatchResult:
+    """Uma imagem gera um arquivo; várias geram um ZIP. Falhas não interrompem o lote."""
+    options.validate()
+    if not paths:
+        raise ImageError("Adicione pelo menos uma imagem.")
+    if len(paths) > MAX_FILES:
+        raise ImageError(f"Limite de {MAX_FILES} imagens por lote.")
+    logo = load_logo(options.logo) if options.logo else None
+    out_dir = Path(out_dir)
+    if len(paths) == 1:
+        name, data = process(paths[0], options, logo)
+        (out_dir / name).write_bytes(data)
+        return BatchResult(out_dir / name, 1, [])
+    target = out_dir / "imagens-editadas.zip"
+    errors: list[str] = []
+    used: set[str] = set()
+    # As imagens já são comprimidas: o ZIP só as agrupa.
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_STORED) as archive:
+        for index, path in enumerate(paths, 1):
+            try:
+                name, data = process(path, options, logo)
+                archive.writestr(_unique(name, used), data)
+            except ImageError as error:
+                errors.append(str(error))
+            if progress:
+                progress(index, len(paths))
+    if not used:
+        target.unlink()
+        return BatchResult(None, 0, errors)
+    return BatchResult(target, len(used), errors)
