@@ -1,14 +1,25 @@
 """Execução de um comando já aprovado, com saída capturada. Sem Qt. Somente Windows.
 
 Nada aqui decide executar: quem chama é a tela, depois da aprovação do usuário. O texto do
-comando é o de ExecutionPlan.command, sem prefixos nem ajustes:
+comando é o de ExecutionPlan.command, sem ajustes:
 - PowerShell: argumento único de -Command;
-- cmd, uma linha: entre as aspas de "/s /c";
-- cmd, várias linhas: arquivo .cmd temporário com esse conteúdo ("/c" ignoraria as demais linhas).
+- cmd, uma linha: entre as aspas do "/s /c" de um segundo cmd (ver abaixo);
+- cmd, várias linhas: arquivo .cmd temporário em UTF-8 com esse conteúdo ("/c" ignoraria as
+  demais linhas).
+
+Antes dele vai só um preâmbulo fixo que põe em UTF-8 o console oculto do próprio processo filho
+(a página de código do Windows não muda), para acentos não dependerem do idioma do sistema:
+- PowerShell: _POWERSHELL_UTF8, na mesma linha (os números de linha dos erros não mudam). É
+  omitido se o comando começa por "using" ou "param", que o PowerShell exige em primeiro lugar;
+- cmd, várias linhas: "chcp.com 65001 &&", para o arquivo só ser lido se a troca der certo;
+- cmd, uma linha: o cmd não relê a página de código no meio de uma linha, então um cmd externo
+  faz a troca e abre o que roda o comando. O texto vai na variável de ambiente _CMD_VARIABLE,
+  expandida com !…! (/v:on), depois da análise do cmd externo, que assim não o interpreta.
 """
 
 from __future__ import annotations
 
+import codecs
 import ctypes
 import os
 import re
@@ -24,7 +35,14 @@ from pathlib import Path
 from featherbox.tools.snippets import logic
 
 _CMD_LINE_LIMIT = 8_191
+_CMD_VARIABLE = "FEATHERBOX_CMD"
 _POWERSHELL_FLAGS = ("-NoLogo", "-NoProfile", "-NonInteractive", "-Command")
+_POWERSHELL_UTF8 = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
+# Instruções que só valem no começo do script (depois de comentários).
+_POWERSHELL_MUST_BE_FIRST = re.compile(
+    r"(?:\s|<#(?:[^#]|#(?!>))*#>|#[^\n]*(?:\n|\Z))*+(?:using\s|param\b|\[CmdletBinding\b)",
+    re.IGNORECASE,
+)
 _MAX_BUFFER = 200_000
 _FORCE_FLUSH_BYTES = 8_192
 _IDLE_FLUSH_SECONDS = 0.4
@@ -53,44 +71,58 @@ class ExecutionPlan:
         return self.shell == "cmd" and "\n" in self.command
 
     @property
+    def preamble(self) -> str:
+        """Texto fixo que antecede o comando na chamada (ver o início do módulo)."""
+        if self.shell == "powershell":
+            return "" if _POWERSHELL_MUST_BE_FIRST.match(self.command) else _POWERSHELL_UTF8
+        chcp = f'"{_system32("chcp.com")}" 65001>nul'
+        return f"{chcp}&& " if self.uses_script_file else f"{chcp}& "
+
+    def environment(self) -> dict[str, str] | None:
+        """Ambiente do processo; None mantém o do aplicativo."""
+        if self.shell == "cmd" and not self.uses_script_file:
+            return {**os.environ, _CMD_VARIABLE: self.command}
+        return None
+
+    @property
     def invocation(self) -> str:
         """Como o comando será chamado, para mostrar ao usuário."""
         if self.shell == "powershell":
-            return f"{self.executable} {' '.join(_POWERSHELL_FLAGS)} <comando acima>"
+            flags = " ".join(_POWERSHELL_FLAGS)
+            return f"{self.executable} {flags} {self.preamble}<comando acima>"
         if self.uses_script_file:
             return (
-                f"{self.executable} /d /q /s /c <arquivo .cmd temporário com o conteúdo acima> "
+                f"{self.executable} /d /q /s /c {self.preamble}"
+                "<arquivo .cmd temporário com o conteúdo acima> "
                 "(valem as regras de arquivo em lote: em laços for use %%i)"
             )
-        return f'{self.executable} /d /s /c "<comando acima>"'
+        return (
+            f'{self.executable} /d /v:on /s /c "{self.preamble}"{self.executable}" '
+            f'/d /s /c "!{_CMD_VARIABLE}!"" (a variável contém o comando acima)'
+        )
 
     def command_line(self, script: Path | None = None) -> list[str] | str:
         if self.shell == "powershell":
-            return [self.executable, *_POWERSHELL_FLAGS, self.command]
+            return [self.executable, *_POWERSHELL_FLAGS, self.preamble + self.command]
         # String pronta (sem shell=True): o cmd não segue as regras de aspas de uma lista.
         if self.uses_script_file:
             if script is None:
                 raise ValueError("comando de várias linhas exige o arquivo temporário")
-            return f'"{self.executable}" /d /q /s /c ""{script}""'
-        return f'"{self.executable}" /d /s /c "{self.command}"'
+            return f'"{self.executable}" /d /q /s /c "{self.preamble}"{script}""'
+        inner = f'"{self.executable}" /d /s /c "!{_CMD_VARIABLE}!"'
+        return f'"{self.executable}" /d /v:on /s /c "{self.preamble}{inner}"'
 
     def script_bytes(self) -> bytes:
-        return (self.command.replace("\n", "\r\n") + "\r\n").encode("oem")
+        return (self.command.replace("\n", "\r\n") + "\r\n").encode("utf-8")
 
 
 def build_plan(shell: str, text: str, cwd: Path | None = None) -> ExecutionPlan:
     if shell not in logic.SHELLS:
         raise logic.SnippetError("Este snippet é só texto: escolha PowerShell ou cmd para rodar.")
     plan = ExecutionPlan(shell, logic.prepare_command(text), cwd or Path.home())
-    if plan.uses_script_file:
-        try:
-            plan.script_bytes()
-        except UnicodeEncodeError as error:
-            raise logic.SnippetError(
-                "O cmd não consegue representar algum caractere deste comando de várias linhas. "
-                "Remova-o ou use PowerShell."
-            ) from error
-    elif shell == "cmd" and len(plan.command_line()) > _CMD_LINE_LIMIT:
+    single_line = shell == "cmd" and not plan.uses_script_file
+    # O cmd externo expande a variável dentro da própria linha: o limite vale para a soma.
+    if single_line and len(plan.command_line()) + len(plan.command) > _CMD_LINE_LIMIT:
         raise logic.SnippetError("Linha longa demais para o cmd.")
     return plan
 
@@ -111,6 +143,16 @@ def decode_output(data: bytes) -> str:
     text = "".join(_decode_line(line) for line in data.splitlines(keepends=True))
     text = _ANSI.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
     return _CONTROL.sub("", text)
+
+
+def _incomplete_utf8_tail(data: bytes) -> int:
+    """Quantos bytes finais são o começo de um caractere UTF-8 que ainda não chegou inteiro."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    try:
+        decoder.decode(data[data.rfind(b"\n") + 1 :])
+    except UnicodeDecodeError:
+        return 0  # não é UTF-8
+    return len(decoder.getstate()[0])
 
 
 # -- árvore de processos ------------------------------------------------------
@@ -231,6 +273,7 @@ class CommandRun:
                 self.plan.command_line(script),
                 executable=self.plan.executable,
                 cwd=self.plan.cwd,
+                env=self.plan.environment(),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -282,13 +325,15 @@ class CommandRun:
                 complete, self._pending = self._pending[: cut + 1], self._pending[cut + 1 :]
                 self._append(decode_output(complete))
             if len(self._pending) > _FORCE_FLUSH_BYTES:
-                self._flush_pending()
+                self._flush_pending(keep_partial=True)
             self._pending_since = time.monotonic()
 
-    def _flush_pending(self) -> None:
-        if self._pending:
-            self._append(decode_output(self._pending))
-            self._pending = b""
+    def _flush_pending(self, keep_partial: bool = False) -> None:
+        keep = _incomplete_utf8_tail(self._pending) if keep_partial else 0
+        cut = len(self._pending) - keep
+        if cut:
+            self._append(decode_output(self._pending[:cut]))
+            self._pending = self._pending[cut:]
 
     def _append(self, text: str) -> None:
         self._output += text
@@ -299,7 +344,7 @@ class CommandRun:
         """Saída nova desde a última chamada."""
         with self._lock:
             if self._pending and time.monotonic() - self._pending_since > _IDLE_FLUSH_SECONDS:
-                self._flush_pending()
+                self._flush_pending(keep_partial=True)
             text, self._output = self._output, ""
         return text
 
