@@ -24,18 +24,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from featherbox.tools.diff_compare import logic
-from featherbox.ui.api import (
+from featherbox_kit.qt import dialogs
+from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
     SaveButton,
     StatusLabel,
     ToolPage,
     button,
-    dialogs,
     muted,
     row,
 )
+
+from . import logic
 
 MAX_TABLE_ROWS = 3000
 PREVIEW_SIDE = 260
@@ -475,3 +476,11 @@ class DiffPage(ToolPage):
 
 def _stamp() -> str:
     return time.strftime("%Y%m%d-%H%M%S")
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    raise SystemExit(
+        run_page(DiffPage, StandaloneContext("diff_compare"), title="Comparador de diff")
+    )
