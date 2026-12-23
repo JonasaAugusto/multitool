@@ -202,6 +202,7 @@ terceiros, quem converteu só mudou o formato do arquivo.
 | multilingual-e5-small | Liang Wang e outros (intfloat) | MIT | do autor: [intfloat/multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3) @ `614241f6` | busca inteligente |
 | Real-ESRGAN `realesr-general-x4v3` | Xintao Wang ([Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)) | BSD-3-Clause | conversão de terceiro para ONNX: [Heliosoph/realesrgan-onnx](https://huggingface.co/Heliosoph/realesrgan-onnx/tree/488e5dda07333179f229a6205d92135eea4c25e9) @ `488e5dda` | ampliar_imagem |
 | Real-ESRGAN `RealESRGAN_x4plus` | Xintao Wang ([Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)) | BSD-3-Clause | conversão de terceiro para ONNX: [SceneWorks/real-esrgan-onnx](https://huggingface.co/SceneWorks/real-esrgan-onnx/tree/09f741bac80a246b407da3ee902bf5f3291b602f) @ `09f741ba` | ampliar_imagem |
+| DPDFNet `dpdfnet2_48khz_hr` | Ceva: Rika, Sapir e Gus ([DPDFNet](https://github.com/ceva-ip/DPDFNet)) | Apache-2.0 | do autor: [Ceva-IP/DPDFNet](https://huggingface.co/Ceva-IP/DPDFNet/tree/dd6818d00f50c836fed43a6243ebe49116de5964) @ `dd6818d0` | reduzir_ruido |
 
 ## O que não é distribuído
 
