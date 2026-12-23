@@ -18,7 +18,6 @@ NOTICE = (
     "Ao clicar em Extrair tarefas, a mensagem colada sai deste computador e vai para a API da "
     "DeepSeek. Remova senhas, documentos e dados que não possam ser compartilhados."
 )
-NO_KEY = "Informe sua chave da DeepSeek em Configurações (ou DEEPSEEK_API_KEY no .env)."
 _COLUMNS = ("Tarefa", "Prioridade", "Prazo", "Responsável", "Detalhes")
 
 
@@ -77,7 +76,7 @@ class TaskExtractorPage(ToolPage):
         result.body.addLayout(
             row(self.copy_button, self.format, self.export_button, self.save_button)
         )
-        result.body.addWidget(muted("Se não salvar, o arquivo fica na Lixeira até expirar."))
+        result.body.addWidget(muted(ctx.unsaved_note))
         self.body.addWidget(result)
         self.body.addStretch(1)
         self._show(logic.Extraction())
@@ -96,7 +95,7 @@ class TaskExtractorPage(ToolPage):
         try:
             messages = logic.build_messages(self.text.toPlainText())
             client = self.ctx.ai
-            require_key(client, NO_KEY)
+            require_key(client)
         except (logic.TaskError, AIError) as error:
             self.status.show_message(str(error), "error")
             return
