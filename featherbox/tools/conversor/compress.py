@@ -6,6 +6,8 @@ import io
 import zipfile
 from pathlib import Path
 
+from featherbox_kit.images import FORMATS
+
 from .formats import ConversionError
 
 _JPEG = {"alta": 85, "media": 70, "baixa": 45}
@@ -94,7 +96,7 @@ def compress_docx(source: Path, destination: Path, quality: str, max_side: int =
 
 def _shrink_media(pil, data: bytes, suffix: str, quality: str, max_side: int) -> bytes:
     try:
-        image = pil.open(io.BytesIO(data))
+        image = pil.open(io.BytesIO(data), formats=FORMATS)
         image.load()
         exif = image.info.get("exif")
         image = _recompress(image, quality, max_side)

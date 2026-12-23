@@ -8,6 +8,8 @@ from pathlib import Path
 
 from PIL import Image, ImageOps, ImageSequence, UnidentifiedImageError
 
+from featherbox_kit.images import FORMATS
+
 from .formats import ConversionError
 
 _JPEG = {"alta": 92, "media": 80, "baixa": 60}
@@ -16,16 +18,21 @@ _PALETTE = {"media": 256, "baixa": 96}
 _DPI = {"alta": 200, "media": 150, "baixa": 96}
 _A4_LONG_INCHES = 11.69
 MAX_PDF_PAGES = 500
+MAX_ANIMATION_PIXELS = 1_000_000_000  # soma dos quadros já reduzidos: cerca de 4 GB na memória
+_FORMATS = (*FORMATS, "ICO")
 
 
 def _open(path: Path) -> Image.Image:
     try:
-        image = Image.open(path)
+        image = Image.open(path, formats=_FORMATS)
         image.load()
     except Image.DecompressionBombError as error:
         raise ConversionError("A imagem é grande demais para processar com segurança.") from error
     except (UnidentifiedImageError, OSError, SyntaxError, ValueError) as error:
-        raise ConversionError(f"{path.name}: imagem corrompida ou não suportada.") from error
+        raise ConversionError(
+            f"{path.name}: imagem corrompida ou não suportada. "
+            "Use PNG, JPEG, WebP, BMP, GIF, TIFF ou ICO."
+        ) from error
     return image
 
 
@@ -105,6 +112,13 @@ def convert(
 
 
 def _save_animation(image, destination: Path, target: str, quality: str, max_side: int) -> None:
+    width, height = image.size
+    scale = min(1, max_side / max(width, height)) if max_side else 1
+    if width * height * scale**2 * image.n_frames > MAX_ANIMATION_PIXELS:
+        raise ConversionError(
+            f"A animação é grande demais ({image.n_frames} quadros de {width} x {height}). "
+            "Reduza o tamanho dela antes ou limite o lado maior."
+        )
     frames, durations = [], []
     for frame in ImageSequence.Iterator(image):
         durations.append(frame.info.get("duration", 100))
