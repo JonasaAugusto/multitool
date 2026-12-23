@@ -7,15 +7,12 @@ import shutil
 import sys
 import tempfile
 import threading
-from concurrent import futures
 from pathlib import Path
 
 from featherbox_kit import cli
 from featherbox_kit.files import saving_to
 
 from . import logic
-
-_POLL = 0.2  # segundos entre as leituras do andamento
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -44,24 +41,13 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _download(job: logic.Job, folder: Path) -> logic.Outcome:
-    """Baixa numa thread e mostra o andamento a cada etapa ou 10%. Ctrl+C cancela e espera."""
     status, cancel = logic.Status(), threading.Event()
-    shown: tuple = ()
-    with futures.ThreadPoolExecutor(1) as pool:
-        try:
-            future = pool.submit(logic.run, job, folder, cancel=cancel, status=status)
-            while True:
-                finished = futures.wait([future], _POLL).done
-                stage, fraction = status.stage, status.fraction
-                if stage and (stage, int(fraction * 10)) != shown:
-                    shown = (stage, int(fraction * 10))
-                    percent = f" {fraction:.0%}" if fraction else ""
-                    print(f"{stage}{percent}", file=sys.stderr, flush=True)
-                if finished:
-                    return future.result()
-        except BaseException:
-            cancel.set()
-            raise
+    return cli.follow(
+        lambda: logic.run(job, folder, cancel=cancel, status=status),
+        cancel,
+        lambda: (status.stage, status.fraction),
+        show_zero=False,  # nem toda etapa do yt-dlp informa o andamento
+    )
 
 
 def _save(outcome: logic.Outcome, folder: Path) -> Path:
