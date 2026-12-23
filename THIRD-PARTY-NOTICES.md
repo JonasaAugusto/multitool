@@ -26,7 +26,7 @@ Python a partir do lock.
 | [cryptography](https://pypi.org/project/cryptography/50.0.2/) | 50.0.2 | Apache-2.0 OR BSD-3-Clause | sim |
 | [ctranslate2](https://pypi.org/project/ctranslate2/4.9.0/) | 4.9.0 | MIT | sim |
 | [duckdb](https://pypi.org/project/duckdb/2.0.0/) | 2.0.0 | MIT | sim |
-| [filelock](https://pypi.org/project/filelock/4.2.10/) | 4.2.10 | MIT | não |
+| [filelock](https://pypi.org/project/filelock/4.2.10/) | 4.2.10 | MIT | sim |
 | [flatbuffers](https://pypi.org/project/flatbuffers/25.12.19/) | 25.12.19 | Apache-2.0 | não |
 | [fsspec](https://pypi.org/project/fsspec/2026.9.0/) | 2026.9.0 | BSD-3-Clause | não |
 | [google-api-core](https://pypi.org/project/google-api-core/2.44.0/) | 2.44.0 | Apache-2.0 | sim |

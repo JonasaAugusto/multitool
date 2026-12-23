@@ -26,7 +26,7 @@ BUNDLED = ROOT / "build" / "distribuicoes.json"
 
 # No lock, mas fora do executável (nada os importa ou o .spec os exclui).
 NOT_IN_EXECUTABLE = frozenset(
-    "click filelock flatbuffers fsspec hf-xet httpcore2 httpx2 huggingface-hub packaging "
+    "click flatbuffers fsspec hf-xet httpcore2 httpx2 huggingface-hub packaging "
     "proto-plus pycparser six".split()
 )
 # Vai no executável sem estar no lock de execução: bootloader e ganchos do empacotador.
