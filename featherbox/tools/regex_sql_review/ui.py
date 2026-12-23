@@ -17,7 +17,6 @@ NOTICE = (
     "DeepSeek. Remova senhas, tokens e dados pessoais de literais e exemplos."
 )
 CAUTION = "Nada é executado aqui. A IA pode errar: teste a sugestão antes de usar."
-NO_KEY = "Informe sua chave da DeepSeek em Configurações (ou DEEPSEEK_API_KEY no .env)."
 
 
 def _code_edit(placeholder: str, height: int, read_only: bool = False) -> QPlainTextEdit:
@@ -102,7 +101,7 @@ class RegexSqlReviewPage(ToolPage):
                 self.context.toPlainText(),
             )
             client = self.ctx.ai
-            require_key(client, NO_KEY)
+            require_key(client)
         except (logic.ReviewError, AIError) as error:
             self.status.show_message(str(error), "error")
             return
