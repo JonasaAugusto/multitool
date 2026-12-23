@@ -24,6 +24,7 @@ def test_suggested_name():
 
 def test_finding_detail_is_short_and_has_no_control_characters():
     assert Finding("Autor", "Fulana\r\n\x1b[31m\u202eTeste\x00").detail == "Fulana [31m Teste"
+    assert Finding("Bloco a\x1b\nb").name == "Bloco a b"
     long = Finding("Comentário", "a" * 5000).detail
     assert len(long) == MAX_DETAIL and long.endswith("…")
 

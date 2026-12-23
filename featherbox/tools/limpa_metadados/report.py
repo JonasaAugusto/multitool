@@ -26,17 +26,20 @@ class NeedsConsent(CleanError):
 
 @dataclass(frozen=True)
 class Finding:
-    """Um item do arquivo. O detalhe vem do próprio arquivo: é cortado e perde os controles."""
+    """Um item do arquivo. Os textos podem vir do arquivo: são cortados e perdem os controles."""
 
     name: str
     detail: str = ""
 
     def __post_init__(self) -> None:
-        text = self.detail[: MAX_DETAIL * 4]
-        text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
-        if len(text) > MAX_DETAIL:
-            text = text[: MAX_DETAIL - 1] + "…"
-        object.__setattr__(self, "detail", text)
+        object.__setattr__(self, "name", _readable(self.name))
+        object.__setattr__(self, "detail", _readable(self.detail))
+
+
+def _readable(text: str) -> str:
+    text = "".join(c if c.isprintable() else " " for c in text[: MAX_DETAIL * 4])
+    text = " ".join(text.split())
+    return text if len(text) <= MAX_DETAIL else text[: MAX_DETAIL - 1] + "…"
 
 
 @dataclass(frozen=True)
