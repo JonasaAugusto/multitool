@@ -23,8 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from featherbox.tools.qr_batch import logic
-from featherbox.ui.api import (
+from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
     SaveButton,
@@ -34,6 +33,8 @@ from featherbox.ui.api import (
     muted,
     row,
 )
+
+from . import logic
 
 PREVIEW_SIZE = 280
 _TITLES = {"wifi": "Wi-Fi", "vcard": "Contato (vCard)", "pix": "PIX"}
@@ -331,3 +332,11 @@ class QrBatchPage(ToolPage):
         self.drop.setEnabled(not busy)
         self.tabs.setEnabled(not busy)
         self.model_button.setEnabled(not busy)
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    raise SystemExit(
+        run_page(QrBatchPage, StandaloneContext("qr_batch"), title="QR de Wi-Fi, vCard e PIX")
+    )
