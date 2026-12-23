@@ -1,0 +1,1 @@
+# Só a biblioteca padrão: não há dependências a instalar.
