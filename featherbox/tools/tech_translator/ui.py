@@ -7,9 +7,10 @@ from typing import Any
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QComboBox, QLineEdit, QPlainTextEdit
 
-from featherbox.services.deepseek import DeepSeekError, MissingKeyError
-from featherbox.tools.tech_translator import logic
-from featherbox.ui.api import Card, StatusLabel, ToolPage, button, muted, row
+from featherbox_kit.ai import AIError, require_key
+from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
+
+from . import logic
 
 NOTICE = (
     "Ao clicar em Traduzir, o texto e o contexto saem deste computador e vão para a API da "
@@ -76,17 +77,16 @@ class TechTranslatorPage(ToolPage):
             messages = logic.build_messages(
                 self.text.toPlainText(), self.direction.currentData(), self.context.text()
             )
-            client = self.ctx.deepseek
-            if not client.has_key:
-                raise MissingKeyError(NO_KEY)
-        except (logic.TranslationError, DeepSeekError) as error:
+            client = self.ctx.ai
+            require_key(client, NO_KEY)
+        except (logic.TranslationError, AIError) as error:
             self.status.show_message(str(error), "error")
             return
         self.output.clear()
         self._set_busy(True)
         self.status.show_message("Traduzindo com a DeepSeek…", "busy")
         self.task = self.ctx.run_async(
-            logic.translate(client, self.ctx.deepseek_model, messages), self._done, self._failed
+            logic.translate(client, self.ctx.ai_model, messages), self._done, self._failed
         )
 
     def _done(self, translation: logic.Translation) -> None:
@@ -101,7 +101,7 @@ class TechTranslatorPage(ToolPage):
 
     def _failed(self, error: Exception) -> None:
         self._set_busy(False)
-        if isinstance(error, logic.TranslationError | DeepSeekError):
+        if isinstance(error, logic.TranslationError | AIError):
             message = str(error)
         else:
             message = f"Erro inesperado ({type(error).__name__})."
@@ -124,3 +124,12 @@ class TechTranslatorPage(ToolPage):
     def shutdown(self) -> None:
         if self.task is not None and not self.task.done():
             self.task.cancel()
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    from .cli import deepseek_client
+
+    context = StandaloneContext("tech_translator", ai=deepseek_client())
+    raise SystemExit(run_page(TechTranslatorPage, context, title="Tradutor técnico PT↔EN"))
