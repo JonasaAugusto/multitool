@@ -318,3 +318,14 @@ def test_generated_password_is_copied_and_removed(page):
 def test_drop_area_accepts_a_folder(page, tmp_path):
     drop = page.findChild(ui._DropArea)
     assert drop.accepted([tmp_path / "nada", tmp_path, tmp_path]) == [tmp_path]
+
+
+def test_cycle_in_the_app_leaves_nothing_there(qtbot, loop, tool_context, monkeypatch, source, out):
+    ctx = tool_context("cripto_arquivos")
+    page = ctx.app.registry.page_class("cripto_arquivos")(ctx)
+    qtbot.addWidget(page)
+    cycle(loop, page, monkeypatch, source, out)
+    page.shutdown()
+    assert ctx.app.trash.count_pending() == 0
+    for folder in (ctx.app.trash.staging_dir, ctx.app.trash.temp_root):
+        assert not list(folder.rglob("*"))

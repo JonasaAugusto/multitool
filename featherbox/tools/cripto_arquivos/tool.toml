@@ -1,0 +1,9 @@
+id = "cripto_arquivos"
+name = "Criptografar arquivos"
+description = "Proteja arquivos e pastas com senha, no formato aberto age, sem mexer no original."
+category = "Segurança"
+icon = "shield"
+entry = "ui:CryptoFilesPage"
+order = 320
+keywords = ["criptografar", "descriptografar", "cifrar", "decifrar", "senha", "age", "proteger", "arquivo", "pasta", "segurança"]
+output_types = ["arquivo:age"]
