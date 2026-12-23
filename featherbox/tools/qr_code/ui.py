@@ -10,8 +10,9 @@ from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QColorDialog, QComboBox, QFormLayout, QLabel, QPlainTextEdit, QSpinBox
 
-from featherbox.tools.qr_code import logic
-from featherbox.ui.api import Card, SaveButton, StatusLabel, ToolPage, button, muted, row
+from featherbox_kit.qt.widgets import Card, SaveButton, StatusLabel, ToolPage, button, muted, row
+
+from . import logic
 
 PREVIEW_SIZE = 280
 _LEVEL_LABELS = (
@@ -143,3 +144,9 @@ def _with_viewbox(svg: bytes) -> bytes:
     if not (width and height):
         return svg
     return head + b'<svg viewBox="0 0 ' + width + b" " + height + b'" ' + tail
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    raise SystemExit(run_page(QrCodePage, StandaloneContext("qr_code"), title="Gerador de QR Code"))
