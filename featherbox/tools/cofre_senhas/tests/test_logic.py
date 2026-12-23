@@ -516,3 +516,54 @@ def test_lack_of_memory_while_changing(data, vault, monkeypatch):
         with pytest.raises(VaultError, match="memória"):
             vault.change_password(PASSWORD, NEW_PASSWORD)
     assert data.path.read_bytes() == before and vault.is_open
+
+
+# -- cabeçalho trocado por fora -----------------------------------------------------
+def _assert_refused(vault, data, action):
+    before = data.path.read_bytes()
+    with pytest.raises(VaultLocked, match="Nada foi gravado"):
+        action()
+    assert not vault.is_open and data.path.read_bytes() == before
+
+
+@pytest.mark.parametrize("action", ["add", "update", "remove", "change_password"])
+def test_restored_backup_blocks_the_open_vault(data, vault, action):
+    bank = vault.entries()[0]
+    other = MemoryData()
+    new_vault(other)
+    data.set("cofre", other.get("cofre"))  # outro cofre, com a mesma senha-mestra
+    run = {
+        "add": lambda: vault.add(MAIL),
+        "update": lambda: vault.update(bank),
+        "remove": lambda: vault.remove(bank.id),
+        "change_password": lambda: vault.change_password(PASSWORD, NEW_PASSWORD),
+    }[action]
+    _assert_refused(vault, data, run)
+
+
+def test_missing_header_blocks_the_open_vault(data, vault):
+    data.delete("cofre")
+    _assert_refused(vault, data, lambda: vault.add(MAIL))
+
+
+def test_password_changed_in_another_window_blocks_this_one(data, vault):
+    reopened(JsonData(data.path)).change_password(PASSWORD, NEW_PASSWORD)
+    _assert_refused(vault, data, lambda: vault.add(MAIL))
+    vault.unlock(NEW_PASSWORD)
+    vault.add(MAIL)
+    assert len(reopened(data, NEW_PASSWORD).entries()) == 3
+
+
+def test_two_windows_changing_the_password_at_once(data, vault, monkeypatch):
+    """A que termina por último não desfaz a troca da outra."""
+    real = fmt.rewrap
+
+    def slow(*args):
+        monkeypatch.setattr(fmt, "rewrap", real)
+        Vault(JsonData(data.path), params=MINIMUM).change_password(PASSWORD, NEW_PASSWORD)
+        return real(*args)
+
+    monkeypatch.setattr(fmt, "rewrap", slow)
+    with pytest.raises(VaultLocked):
+        vault.change_password(PASSWORD, "terceira senha fictícia")
+    assert len(reopened(data, NEW_PASSWORD).entries()) == 2

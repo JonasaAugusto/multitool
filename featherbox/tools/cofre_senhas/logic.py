@@ -150,6 +150,9 @@ class Vault:
         if not fmt.same_key(fmt.open_header(header, new), key):
             raise VaultError("A conferência da senha nova falhou. Nada foi gravado.")
         with self._guard:
+            self._check_header(stored)
+            if self.is_open:
+                self._check_header(self._header)
             self._data.set(HEADER, header)
             if self.is_open:
                 self._header = header
@@ -172,6 +175,19 @@ class Vault:
                 )
             raise VaultError("Ainda não há um cofre aqui.")
         return header
+
+    def _check_header(self, expected: dict[str, Any] | None) -> None:
+        """Antes de gravar: o cabeçalho guardado ainda é o esperado?
+
+        Um backup restaurado ou outra janela pode tê-lo trocado. Gravar assim misturaria dois
+        cofres ou desfaria a troca da senha.
+        """
+        if self._data.get(HEADER) != expected:
+            self.lock()
+            raise VaultLocked(
+                "O cofre guardado mudou: a senha-mestra foi trocada em outra janela ou uma cópia "
+                "foi restaurada. Nada foi gravado; abra-o de novo."
+            )
 
     def _open(self, header: dict[str, Any], key: bytearray) -> None:
         records = dict(self._data.items(RECORDS))
@@ -219,6 +235,7 @@ class Vault:
         """Guarda um item novo e o devolve com o id e a data. O id recebido é ignorado."""
         with self._guard:
             self._opened()
+            self._check_header(self._header)
             return self._save(replace(entry, id=uuid.uuid4().hex))
 
     def update(self, entry: Entry) -> Entry:
@@ -251,6 +268,7 @@ class Vault:
     def _check_current(self, entry_id: str) -> None:
         """Recusa mexer em um item que outra janela alterou depois de lido aqui."""
         key, _ = self._opened()
+        self._check_header(self._header)
         if entry_id not in self._entries:
             raise VaultError("Este item não está mais no cofre.")
         if self._data.item(RECORDS, entry_id) != self._records[entry_id]:
