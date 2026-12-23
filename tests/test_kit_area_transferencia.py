@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 from PySide6.QtCore import QMimeData, Qt
 from PySide6.QtGui import QAccessible, QGuiApplication
@@ -19,6 +24,29 @@ def field(qtbot):
     result = PasswordField()
     qtbot.addWidget(result)
     return result
+
+
+def test_program_that_ends_with_the_field_visible_has_no_error():
+    script = """
+from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
+from featherbox_kit.qt.password_field import PasswordField
+
+app = QApplication([])
+page = QWidget()
+field = PasswordField()
+QVBoxLayout(page).addWidget(field)
+page.show()
+app.processEvents()
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0 and result.stderr == ""
 
 
 def test_field_starts_hidden_and_button_toggles(field):

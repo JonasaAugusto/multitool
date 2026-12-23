@@ -37,7 +37,9 @@ class PasswordField(QLineEdit):
         self.setText("")
 
     def hideEvent(self, event: QHideEvent) -> None:
-        self._reveal.setChecked(False)
+        # Se o programa termina com a tela aberta, o Qt destrói o botão antes de esconder o campo.
+        if self._reveal in self.actions():
+            self._reveal.setChecked(False)
         super().hideEvent(event)
 
     def _show_text(self, visible: bool) -> None:
