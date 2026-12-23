@@ -12,6 +12,7 @@ import os
 import stat
 import threading
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -135,6 +136,22 @@ def scan(root: Path, progress: Progress, cancel: threading.Event) -> Report:
     contar em dobro. Com ``cancel`` acionado, para logo e devolve o que já somou.
     """
     return _Scan(_checked_root(root), progress, cancel).run()
+
+
+def largest_folders(report: Report, limit: int = 200) -> list[Folder]:
+    """As pastas que mais ocupam, da maior para a menor, sem a raiz.
+
+    Cada uma inclui as subpastas, então a soma da lista passa do total.
+    """
+
+    def walk() -> Iterator[Folder]:
+        pending = [report.root]
+        while pending:
+            folder = pending.pop()
+            yield from folder.folders
+            pending.extend(folder.folders)
+
+    return heapq.nlargest(limit, walk(), key=lambda folder: folder.allocated)
 
 
 # Acesso ao sistema, em pontos que os testes trocam.

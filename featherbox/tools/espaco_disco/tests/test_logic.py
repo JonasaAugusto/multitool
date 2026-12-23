@@ -356,3 +356,12 @@ def test_cancelling_inside_a_huge_folder_stops_early(tmp_path, monkeypatch):
     cancel.set()
     worker.join(1)
     assert not worker.is_alive() and reports[0].cancelled and reports[0].root.file_count > 0
+
+
+def test_largest_folders(tmp_path):
+    write(tmp_path / "x" / "fundo" / "a.bin", 5 * CLUSTER)
+    write(tmp_path / "x" / "b.bin", CLUSTER)
+    write(tmp_path / "y" / "c.bin", 2 * CLUSTER)
+    report = scan(tmp_path)
+    assert [folder.name for folder in logic.largest_folders(report)] == ["x", "fundo", "y"]
+    assert [folder.name for folder in logic.largest_folders(report, 1)] == ["x"]
