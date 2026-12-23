@@ -68,6 +68,7 @@ Python a partir do lock.
 | [pydantic-core](https://pypi.org/project/pydantic-core/2.50.4/) | 2.50.4 | MIT | sim |
 | [pydantic-settings](https://pypi.org/project/pydantic-settings/2.16.2/) | 2.16.2 | MIT | sim |
 | [pyinstaller](https://pypi.org/project/pyinstaller/6.22.3/) | 6.22.3 | GPL-2.0-or-later com exceção que libera o executável gerado | sim |
+| [pyjwt](https://pypi.org/project/pyjwt/2.15.1/) | 2.15.1 | MIT | sim |
 | [pyparsing](https://pypi.org/project/pyparsing/3.3.3/) | 3.3.3 | MIT | sim |
 | [pypdf](https://pypi.org/project/pypdf/7.0.1/) | 7.0.1 | BSD-3-Clause | sim |
 | [pypdfium2](https://pypi.org/project/pypdfium2/5.15.2/) | 5.15.2 | BSD-3-Clause OR Apache-2.0 (o PDFium e suas dependências: ver textos) | sim |
