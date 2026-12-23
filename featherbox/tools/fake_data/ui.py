@@ -16,7 +16,6 @@ NOTICE = (
     "Ao clicar em Enviar, sua mensagem (e os dados gerados antes, nos ajustes) sai deste "
     "computador e vai para a API da DeepSeek. Não cole dados reais, senhas ou chaves."
 )
-NO_KEY = "Informe sua chave da DeepSeek em Configurações (ou DEEPSEEK_API_KEY no .env)."
 
 
 class FakeDataPage(ToolPage):
@@ -61,7 +60,7 @@ class FakeDataPage(ToolPage):
             lambda path: self.status.show_message(f"Salvo em {path}", "ok")
         )
         export.body.addLayout(row(self.format, self.export_button, self.save_button))
-        export.body.addWidget(muted("Se não salvar, o arquivo fica na Lixeira até expirar."))
+        export.body.addWidget(muted(ctx.unsaved_note))
         self.body.addWidget(export)
         self.body.addStretch(1)
 
@@ -80,7 +79,7 @@ class FakeDataPage(ToolPage):
         try:
             messages = logic.build_messages(text, self.conversation)
             client = self.ctx.ai
-            require_key(client, NO_KEY)
+            require_key(client)
         except (logic.FakeDataError, AIError) as error:
             self.status.show_message(str(error), "error")
             return
