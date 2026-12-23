@@ -7,7 +7,7 @@ import pytest
 from PIL import Image, ImageChops, PngImagePlugin
 
 from .. import render
-from ..logic import Arrow, CaptureError, Rect, Redaction, Shape, Text
+from ..logic import Arrow, CaptureError, Rect, Redaction, Shape, Text, physical_rect
 
 AREA = Rect(13, 9, 30, 20)
 FORMATS = ["png", "jpg"]
@@ -64,6 +64,23 @@ def test_file_does_not_depend_on_what_was_covered(fmt):
         image.paste(noise(seed, AREA.width, AREA.height), box(AREA))
         files.add(render.encode(render.render(image, [Redaction(AREA)]), fmt))
     assert len(files) == 1
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.25, 1.5, 1.75, 2.0])
+def test_redaction_chosen_on_a_scaled_screen_covers_the_whole_secret(scale):
+    """O segredo ocupa todo pixel que a área lógica toca, mesmo em parte; nenhum pode sobrar."""
+    secret = (255, 0, 255)
+    side = round(40 * scale)
+    for start in range(1, 12):
+        image = Image.new("RGB", (side, side), "white")
+        for y in range(side):
+            for x in range(side):
+                if all(p + 1 > start * scale and p < (start + 9) * scale for p in (x, y)):
+                    image.putpixel((x, y), secret)
+        area = physical_rect(scale, start, start, start + 9, start + 9, side, side)
+        result = render.render(image, [Redaction(area)])
+        assert colors(image, Rect(0, 0, side, side)) == {WHITE, secret}
+        assert colors(result, Rect(0, 0, side, side)) == {WHITE, (0, 0, 0)}
 
 
 def test_redaction_past_the_border_covers_up_to_it():
