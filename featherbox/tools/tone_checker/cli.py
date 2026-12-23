@@ -24,7 +24,7 @@ def _report(result: logic.Review) -> str:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Diz se uma mensagem soa adequada, agressiva ou confusa e, se pedido, reescreve."
+        description="Diz se uma mensagem soa agressiva ou confusa e, se pedido, reescreve."
     )
     parser.add_argument("arquivo", help='mensagem em UTF-8; "-" lê da entrada padrão')
     parser.add_argument("--contexto", default="", help="para quem é ou qual a situação")
