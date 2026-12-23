@@ -6,14 +6,13 @@
 
 from __future__ import annotations
 
-import multiprocessing
-import queue as queue_module
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .. import processes
 from . import worker
 
 
@@ -92,45 +91,12 @@ def run_process(
     on_message: Callable[[str, Any], None],
     cancel: threading.Event,
 ) -> Any:
-    """Executa target(fila, options) num processo novo e devolve o valor da mensagem "done"."""
-    context = multiprocessing.get_context("spawn")
-    messages = context.Queue()
-    process = context.Process(target=target, args=(messages, options), daemon=True)
-    if cancel.is_set():
-        raise Cancelled("Transcrição cancelada.")
-    process.start()
-    answered = False
+    """``processes.run_process`` com os erros e as mensagens da transcrição."""
     try:
-        ended = False
-        while True:
-            if cancel.is_set():
-                raise Cancelled("Transcrição cancelada.")
-            try:
-                kind, value = messages.get(timeout=0.2)
-            except queue_module.Empty:
-                if ended:
-                    raise TranscriptionError(
-                        f"O processo de transcrição encerrou sem resposta (código "
-                        f"{process.exitcode}). Pode ter faltado memória."
-                    ) from None
-                # Uma última leitura depois do fim: a mensagem pode estar a caminho.
-                ended = not process.is_alive()
-                continue
-            if kind == "done":
-                answered = True
-                return value
-            if kind == "error":
-                answered = True
-                raise TranscriptionError(value)
-            on_message(kind, value)
-    finally:
-        # Sem resposta (cancelamento, Ctrl+C ou erro de quem chamou), não há o que esperar.
-        process.join(timeout=20 if answered else 0)
-        if process.is_alive():
-            process.terminate()
-            process.join(timeout=10)
-        if process.is_alive():
-            process.kill()
-            process.join()
-        messages.close()
-        messages.cancel_join_thread()
+        return processes.run_process(
+            target, options, on_message=on_message, cancel=cancel, name="transcrição"
+        )
+    except processes.ProcessCancelled:
+        raise Cancelled("Transcrição cancelada.") from None
+    except processes.ProcessError as error:
+        raise TranscriptionError(str(error)) from None
