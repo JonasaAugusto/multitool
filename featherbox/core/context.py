@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from weakref import WeakSet
 
 from loguru import logger
 
@@ -121,7 +122,7 @@ class ToolContext:
         self.tool_id = manifest.id
         self.data = ToolData(services.db, services.cipher, manifest.id)
         self.files = ToolFiles(services.trash, manifest.id)
-        self._tasks: set[asyncio.Task] = set()
+        self._coroutines: WeakSet[Coroutine] = WeakSet()  # quais tarefas do app são daqui
         self._released = False
 
     @property
@@ -189,12 +190,10 @@ class ToolContext:
         on_done: Callable[[Any], None] | None = None,
         on_error: Callable[[Exception], None] | None = None,
     ) -> asyncio.Task:
-        task = self.app.run_async(
+        self._coroutines.add(coroutine)
+        return self.app.run_async(
             coroutine, self._unless_released(on_done), self._unless_released(on_error)
         )
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-        return task
 
     def _unless_released(self, callback: Callable[[Any], None] | None):
         if callback is None:
@@ -213,8 +212,9 @@ class ToolContext:
         uma tolerância, para dar tempo de um trabalho em thread soltar os arquivos temporários.
         """
         self._released = True
-        for task in self._tasks:
-            task.get_loop().call_later(_RELEASE_GRACE, task.cancel)
+        for task in self.app.running_tasks():
+            if task.get_coro() in self._coroutines:
+                task.get_loop().call_later(_RELEASE_GRACE, task.cancel)
         if self.app.loaded_service(self.tool_id) is None:
             self.clear_signal()  # quem apagaria o sinal era o retorno que não será chamado
 
@@ -302,6 +302,9 @@ class AppServices:
 
         task.add_done_callback(finished)
         return task
+
+    def running_tasks(self) -> list[asyncio.Task]:
+        return list(self._tasks)
 
     def _on_settings_changed(self, keys: set[str]) -> None:
         for service in list(self._services.values()):
