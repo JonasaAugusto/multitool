@@ -12,7 +12,7 @@ def run(queue: Any, task: dict[str, Any]) -> None:
     except MemoryError:
         queue.put(("error", "Memória insuficiente para este arquivo."))
     except Exception as error:  # o processo precisa sempre explicar por que parou
-        from featherbox.tools.conversor.formats import ConversionError
+        from .formats import ConversionError
 
         if isinstance(error, ConversionError):
             queue.put(("error", str(error)))
@@ -27,7 +27,7 @@ def run(queue: Any, task: dict[str, Any]) -> None:
 
 def convert(task: dict[str, Any]) -> str:
     """Executa uma conversão. Devolve o caminho gerado (a extensão pode virar zip)."""
-    from featherbox.tools.conversor import formats
+    from . import formats
 
     sources = [Path(s) for s in task["sources"]]
     destination = Path(task["destination"])
@@ -38,26 +38,26 @@ def convert(task: dict[str, Any]) -> str:
     category = formats.category_of(ext)
 
     if target == "zip":
-        from featherbox.tools.conversor import compress as packer
+        from . import compress as packer
 
         packer.make_zip([(s, s.name) for s in sources], destination)
     elif category == formats.IMAGE:
-        from featherbox.tools.conversor import images
+        from . import images
 
         if target == "pdf":
             images.to_pdf(sources, destination, quality, max_side)
         else:
             images.convert(source, destination, target, quality, max_side, compress)
     elif ext == "pdf" and target == "pdf":
-        from featherbox.tools.conversor import compress as packer
+        from . import compress as packer
 
         packer.compress_pdf(source, destination, quality, max_side)
     elif ext == "docx" and target == "docx":
-        from featherbox.tools.conversor import compress as packer
+        from . import compress as packer
 
         packer.compress_docx(source, destination, quality, max_side)
     elif ext == "pdf" and target in ("png", "jpg"):
-        from featherbox.tools.conversor import images
+        from . import images
 
         produced = images.pdf_to_images(source, destination, target, quality, max_side)
         if produced != target:
@@ -65,7 +65,7 @@ def convert(task: dict[str, Any]) -> str:
             destination.replace(renamed)
             destination = renamed
     elif category == formats.DOCUMENT:
-        from featherbox.tools.conversor import documents
+        from . import documents
 
         documents.write(documents.read(source), destination, target, ext)
     else:

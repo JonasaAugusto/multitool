@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps, ImageSequence, UnidentifiedImageError
 
-from featherbox.tools.conversor.formats import ConversionError
+from .formats import ConversionError
 
 _JPEG = {"alta": 92, "media": 80, "baixa": 60}
 _WEBP = {"alta": 90, "media": 78, "baixa": 55}

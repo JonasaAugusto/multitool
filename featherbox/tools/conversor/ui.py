@@ -10,7 +10,6 @@ from typing import Any
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QProgressBar
 
-from featherbox.tools.conversor import formats, logic, media
 from featherbox.ui.api import (
     Card,
     FileDropArea,
@@ -21,6 +20,8 @@ from featherbox.ui.api import (
     muted,
     row,
 )
+
+from . import formats, logic, media
 
 _MODES = (("converter", "Converter"), ("compactar", "Compactar (reduzir o tamanho)"))
 _QUALITIES = (("alta", "Alta (arquivo maior)"), ("media", "Média"), ("baixa", "Baixa (menor)"))

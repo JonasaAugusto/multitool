@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from featherbox.tools.conversor.formats import ConversionError
+from .formats import ConversionError
 
 # Caracteres que o XML (e portanto o DOCX) não aceita.
 _FORBIDDEN = [*range(0, 9), 11, 12, *range(14, 32), *range(0xD800, 0xE000), 0xFFFE, 0xFFFF]

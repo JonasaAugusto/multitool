@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from featherbox.tools.conversor.formats import AUDIO_OUT, ConversionError
+from .formats import AUDIO_OUT, ConversionError
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 INSTALL_FFMPEG = "winget install --id Gyan.FFmpeg -e"

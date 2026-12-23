@@ -14,9 +14,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from featherbox.tools.conversor import formats, media, worker
-from featherbox.tools.conversor.formats import ConversionError
-from featherbox.tools.conversor.media import Cancelled
+from . import formats, media, worker
+from .formats import ConversionError
+from .media import Cancelled
 
 
 @dataclass(frozen=True)
@@ -146,7 +146,7 @@ def run(
         if path == job.sources[0]:  # quem recebe o resultado pode movê-lo: nunca o original
             path = Path(shutil.copy2(path, _folder(workdir, 0) / path.name))
         return Outcome(path, name, before, path.stat().st_size, notes)
-    from featherbox.tools.conversor.compress import make_zip
+    from .compress import make_zip
 
     status.stage = "Reunindo os resultados num ZIP…"
     package = workdir / "lote.zip"

@@ -6,7 +6,7 @@ import io
 import zipfile
 from pathlib import Path
 
-from featherbox.tools.conversor.formats import ConversionError
+from .formats import ConversionError
 
 _JPEG = {"alta": 85, "media": 70, "baixa": 45}
 _MAX_SIDE = {"alta": 0, "media": 2000, "baixa": 1280}
