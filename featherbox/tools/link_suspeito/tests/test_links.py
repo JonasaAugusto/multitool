@@ -280,3 +280,12 @@ def test_each_brand_is_usable():
             assert links.imitation_findings(f"www.{domain}") == (), domain
     assert links.brand_in_text("Banco It\u0430\u00fa S.A.").name == "Itaú"
     assert links.brand_in_text("Maria Amazonas") is None
+
+
+def test_only_confirmed_domains_vouch_for_a_brand():
+    """ifood.com é uma página de anúncios de outro dono; serasaexperian.com não tem dono público."""
+    for name in ("ifood.com", "serasaexperian.com"):
+        assert not links.is_official(name)
+    assert links.inspect("https://ifood.com/").findings
+    for name in ("ifood.com.br", "serasaexperian.com.br", "m365.cloud.microsoft"):
+        assert links.inspect(f"https://{name}/").findings == ()

@@ -48,6 +48,8 @@ SHORTENERS = frozenset(
 # formato: palavra | nome | domínios próprios | opções | como aparece no nome do remetente.
 # "comum": a palavra existe no dia a dia e só conta junto de outra, como "login" ou "senha".
 # "mundo": tem domínio próprio em vários países, como google.fr.
+# Conferidos em 2026-12-23 no registro de domínios, no certificado ou no site da empresa. Só entra
+# aqui o que tiver essa confirmação: um domínio de outro dono passaria por oficial.
 _BRAND_TABLE = """
 itau|Itaú|itau.com.br itau.com itaucard.com.br itaupersonnalite.com.br|mundo|itau
 bradesco|Bradesco|bradesco.com.br bradescoseguros.com.br bradescocartoes.com.br||bradesco
@@ -70,7 +72,7 @@ pagbank|PagBank|pagbank.com.br pagbank.com pagseguro.uol.com.br||pagbank
 pagseguro|PagSeguro|pagseguro.com.br pagseguro.uol.com.br pagbank.com.br||pagseguro
 livelo|Livelo|livelo.com.br||livelo
 carrefour|Carrefour|carrefour.com.br carrefour.com|mundo|carrefour
-serasa|Serasa|serasa.com.br serasaexperian.com.br serasaexperian.com||serasa
+serasa|Serasa|serasa.com.br serasaexperian.com.br||serasa
 receitafederal|Receita Federal|||receita federal
 govbr|gov.br|||gov br
 detran|Detran|||detran
@@ -83,7 +85,7 @@ americanas|Americanas|americanas.com.br||
 casasbahia|Casas Bahia|casasbahia.com.br||casas bahia
 shopee|Shopee|shopee.com.br shopee.com|mundo|shopee
 aliexpress|AliExpress|aliexpress.com aliexpress.us|mundo|aliexpress
-ifood|iFood|ifood.com.br ifood.com||ifood
+ifood|iFood|ifood.com.br||ifood
 netflix|Netflix|netflix.com netflix.net||netflix
 amazon|Amazon|amazon.com amazon.com.br amazonaws.com|mundo|amazon
 google|Google|google.com google.com.br withgoogle.com|mundo|google
@@ -104,7 +106,8 @@ tim|TIM|tim.com.br tim.it|comum|tim brasil
 # Terminações que só órgãos públicos, bancos e instituições de ensino conseguem registrar, ou que
 # pertencem à própria marca.
 _RESERVED = tuple(
-    ".gov.br .jus.br .leg.br .mp.br .mil.br .def.br .edu.br .b.br .itau .bradesco .google".split()
+    ".gov.br .jus.br .leg.br .mp.br .mil.br .def.br .edu.br .b.br .itau .bradesco .google "
+    ".microsoft".split()
 )
 # Endereços em que qualquer empresa abre a própria área: a marca antes do ponto é comum ali.
 _PLATFORMS = frozenset(
