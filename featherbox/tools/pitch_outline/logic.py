@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
-from featherbox.services.deepseek import DeepSeekError
+from featherbox_kit.ai import AIClient, AIError, Usage, ask_json
+from featherbox_kit.prompts import Isolation, as_text
 
 MAX_CHARS = 8_000
 MAX_SLIDES = 30
@@ -36,7 +36,7 @@ class InputError(ValueError):
     pass
 
 
-class ResponseError(DeepSeekError):
+class ResponseError(AIError):
     pass
 
 
@@ -58,6 +58,7 @@ class Outline:
     hook: str
     slides: tuple[Slide, ...]
     tips: tuple[str, ...]
+    usage: Usage = Usage()
 
 
 def prepare(description: str, *, audience: str = "", minutes: int = 10) -> Request:
@@ -69,20 +70,23 @@ def prepare(description: str, *, audience: str = "", minutes: int = 10) -> Reque
     if not MIN_MINUTES <= minutes <= MAX_MINUTES:
         raise InputError(f"A duração deve ficar entre {MIN_MINUTES} e {MAX_MINUTES} minutos.")
     audience = " ".join(audience.split())[:200]
-    nonce = secrets.token_hex(8)
-    user = f"<projeto-{nonce}>\n{description}\n</projeto-{nonce}>"
+    isolation = Isolation()
+    user = isolation.wrap("projeto", description)
     if audience:
-        user += f"\n<publico-{nonce}>\n{audience}\n</publico-{nonce}>"
+        user += f"\n{isolation.wrap('publico', audience)}"
     return Request(
         [
-            {"role": "system", "content": _SYSTEM.format(nonce=nonce, minutes=minutes)},
+            {
+                "role": "system",
+                "content": _SYSTEM.format(nonce=isolation.nonce, minutes=minutes),
+            },
             {"role": "user", "content": user},
         ]
     )
 
 
 def _string(value: Any) -> str:
-    return " ".join(value.split()) if isinstance(value, str) else ""
+    return " ".join(as_text(value).split())
 
 
 def _strings(value: Any) -> tuple[str, ...]:
@@ -107,8 +111,10 @@ def parse(data: Any) -> Outline:
     )
 
 
-async def generate(client: Any, model: str, request: Request) -> Outline:
-    return parse(await client.chat_json(request.messages, model=model))
+async def generate(client: AIClient, model: str | None, request: Request) -> Outline:
+    """Envia a descrição à IA. ``model`` None usa o modelo padrão do cliente."""
+    reply = await ask_json(client, request.messages, model=model)
+    return replace(parse(reply.data), usage=reply.usage)
 
 
 def to_markdown(outline: Outline) -> str:
