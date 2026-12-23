@@ -1,8 +1,16 @@
+import errno
 import json
+import os
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
+from featherbox_kit import data as kit_data
 from featherbox_kit.data import JsonData, MemoryData
+from featherbox_kit.files import FileError
 
 from .. import vault_format as fmt
 from ..logic import Entry, KdfParams, Vault, VaultDamaged, VaultError, VaultLocked, WrongPassword
@@ -156,3 +164,253 @@ def test_repr_has_no_secrets(data):
     assert "segredo-de-teste" not in repr(entry) and "anotação-de-teste" not in repr(entry)
     vault = new_vault(data)
     assert PASSWORD not in repr(vault) and bytes(vault._key).hex() not in repr(vault)
+
+
+# -- itens --------------------------------------------------------------------------
+BANK = Entry(
+    "",
+    "Banco Fictício",
+    username="joana.teste",
+    password="segredo-de-teste-1",
+    url="https://banco.exemplo",
+    notes="pergunta: açaí",
+)
+MAIL = Entry("", "e-mail de teste", username="joana@exemplo", password="segredo-de-teste-2")
+
+
+@pytest.fixture
+def vault(data):
+    vault = new_vault(data)
+    vault.add(BANK)
+    vault.add(MAIL)
+    return vault
+
+
+def test_nothing_readable_reaches_the_storage(data, vault):
+    stored = data.path.read_text("utf-8")
+    parsed = json.dumps(json.loads(stored), ensure_ascii=False)
+    for entry in (BANK, MAIL):
+        for secret in (entry.title, entry.username, entry.password, entry.url, entry.notes):
+            assert not secret or (secret not in stored and secret not in parsed)
+    assert PASSWORD not in stored and os.listdir(data.path.parent) == [data.path.name]
+
+
+def test_items_survive_reopening(data, vault):
+    assert [entry.title for entry in vault.entries()] == ["Banco Fictício", "e-mail de teste"]
+    bank = reopened(data).entries()[0]
+    assert bank == vault.entries()[0]
+    assert bank == replace(BANK, id=bank.id, updated_at=bank.updated_at)
+    assert bank.id and bank.updated_at > 0
+
+
+def test_update_and_remove(data, vault):
+    bank, mail = vault.entries()
+    changed = vault.update(replace(bank, password="segredo-de-teste-3", updated_at=0))
+    assert changed.id == bank.id and changed.updated_at >= bank.updated_at
+    vault.remove(mail.id)
+    assert vault.entries() == [changed] == reopened(data).entries()
+    for action in (lambda: vault.remove(mail.id), lambda: vault.update(mail)):
+        with pytest.raises(VaultError, match="não está mais"):
+            action()
+
+
+@pytest.mark.parametrize(
+    ("text", "titles"),
+    [
+        ("", ["Banco Fictício", "e-mail de teste"]),
+        ("FICTICIO", ["Banco Fictício"]),
+        ("joana banco", ["Banco Fictício"]),
+        ("JOANA", ["Banco Fictício", "e-mail de teste"]),
+        ("acai", ["Banco Fictício"]),
+        ("banco.exemplo", ["Banco Fictício"]),
+        ("segredo", []),
+        ("inexistente", []),
+    ],
+)
+def test_search_ignores_accents_and_never_looks_at_passwords(vault, text, titles):
+    assert [entry.title for entry in vault.search(text)] == titles
+
+
+def test_same_item_saved_twice_never_repeats_the_nonce(data, vault):
+    bank = vault.entries()[0]
+    seen = {record["n"] for _, record in data.items("registros")}
+    for _ in range(50):
+        bank = vault.update(bank)
+        seen.add(data.item("registros", bank.id)["n"])
+    assert len(seen) == 52
+
+
+def test_item_without_a_title_or_with_invalid_text(data, vault):
+    before = data.path.read_bytes()
+    with pytest.raises(VaultError, match="título"):
+        vault.add(replace(BANK, title=" "))
+    with pytest.raises(VaultError) as caught:
+        vault.add(replace(BANK, password="segredo\ud800"))
+    assert "segredo" not in str(caught.value)
+    assert data.path.read_bytes() == before and len(vault.entries()) == 2
+
+
+def test_locked_vault_refuses_every_operation(data, vault):
+    bank = vault.entries()[0]
+    before = data.path.read_bytes()
+    vault.lock()
+    for action in (
+        lambda: vault.add(MAIL),
+        lambda: vault.update(bank),
+        lambda: vault.remove(bank.id),
+        lambda: vault.search(""),
+    ):
+        with pytest.raises(VaultLocked):
+            action()
+    assert data.path.read_bytes() == before
+
+
+def test_swapped_and_damaged_items_do_not_hide_the_others(data, vault):
+    third = vault.add(replace(BANK, title="Outro"))
+    first, second = (entry.id for entry in vault.entries()[:2])
+    a, b = data.item("registros", first), data.item("registros", second)
+    data.put("registros", first, b)
+    data.put("registros", second, a)
+    data.put("registros", "f" * 32, "lixo")
+    before = data.path.read_bytes()
+    again = reopened(data)
+    assert again.entries() == [third] and again.unreadable == 3
+    with pytest.raises(VaultError, match="não está mais"):
+        again.remove(first)
+    assert data.path.read_bytes() == before  # nada é apagado sozinho
+
+
+def test_item_from_another_vault_is_refused(data, vault):
+    other = MemoryData()
+    foreign = new_vault(other).add(BANK)
+    data.put("registros", foreign.id, other.item("registros", foreign.id))
+    again = reopened(data)
+    assert len(again.entries()) == 2 and again.unreadable == 1
+
+
+# -- duas janelas -------------------------------------------------------------------
+def test_two_windows_keep_the_items_of_both(data, vault):
+    other = reopened(JsonData(data.path))
+    mine = vault.add(replace(BANK, title="Da primeira"))
+    theirs = other.add(replace(BANK, title="Da segunda"))
+    assert {mine.id, theirs.id} <= {entry.id for entry in reopened(data).entries()}
+
+
+def test_two_windows_editing_the_same_item(data, vault):
+    other = reopened(JsonData(data.path))
+    bank = vault.entries()[0]
+    newer = other.update(replace(bank, password="segredo-de-teste-novo"))
+    with pytest.raises(VaultError, match="outra janela"):
+        vault.update(replace(bank, title="Atrasado"))
+    assert vault.entries()[0] == newer == reopened(data).entries()[0]
+    other.remove(bank.id)
+    with pytest.raises(VaultError, match="outra janela"):
+        vault.remove(bank.id)
+    assert [entry.title for entry in vault.entries()] == ["e-mail de teste"]
+
+
+# -- falhas ao gravar ---------------------------------------------------------------
+STEPS = ("tempfile.mkstemp", "os.fdopen", "os.fsync", "os.replace")
+
+
+class _HalfWritten:
+    """Arquivo que recebe metade do conteúdo antes de o disco encher."""
+
+    def __init__(self, handle, mode):
+        self._file = open(handle, mode)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_error):
+        self._file.close()
+
+    def write(self, content):
+        self._file.write(content[: len(content) // 2])
+        self._file.flush()
+        raise OSError(errno.ENOSPC, "sem espaço")
+
+
+def _break(monkeypatch, step):
+    """O disco enche nesta etapa da gravação do JsonData."""
+    module, name = step.split(".")
+
+    def full(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "sem espaço")
+
+    broken = _HalfWritten if name == "fdopen" else full
+    monkeypatch.setattr(getattr(kit_data, module), name, broken)
+
+
+@pytest.mark.parametrize("step", STEPS)
+@pytest.mark.parametrize("action", ["add", "update", "remove"])
+def test_full_disk_keeps_the_previous_vault(data, vault, monkeypatch, step, action):
+    before, entries = data.path.read_bytes(), vault.entries()
+    run = {
+        "add": lambda: vault.add(MAIL),
+        "update": lambda: vault.update(replace(entries[0], password="nova-de-teste")),
+        "remove": lambda: vault.remove(entries[0].id),
+    }[action]
+    with monkeypatch.context() as patch:
+        _break(patch, step)
+        with pytest.raises(FileError) as caught:
+            run()
+    assert "nova-de-teste" not in str(caught.value) and MAIL.password not in str(caught.value)
+    assert data.path.read_bytes() == before and os.listdir(data.path.parent) == [data.path.name]
+    assert vault.entries() == entries == reopened(data).entries()
+    run()  # com espaço de novo, a mesma operação funciona
+
+
+PACKAGE = __name__.rpartition(".tests")[0]
+ROOT = Path(__file__).parents[PACKAGE.count(".") + 2]
+CRASH = """
+import os, sys
+from importlib import import_module
+from featherbox_kit import data as kit_data
+logic = import_module(sys.argv[1] + ".logic")
+data = kit_data.JsonData(sys.argv[2])
+step, action = sys.argv[3:]
+vault = logic.Vault(data, params=logic.KdfParams(65536, 3, 4))
+vault.unlock("senha-mestra fictícia")
+module, name = step.removesuffix(" depois").split(".")
+module = getattr(kit_data, module)
+real = getattr(module, name)
+def die(*args, **kwargs):
+    if step.endswith(" depois"):
+        real(*args, **kwargs)
+    elif name == "fsync":  # morre com o arquivo parcial pela metade
+        os.ftruncate(args[0], 100)
+    os._exit(77)
+setattr(module, name, die)
+if action == "add":
+    vault.add(logic.Entry("", "Novo", password="segredo-de-teste-9"))
+else:
+    vault.update(logic.Entry(vault.entries()[0].id, "Novo", password="segredo-de-teste-9"))
+"""
+
+
+def _crash(path, step, action):
+    """Outro processo morre de verdade, sem limpar nada, nesta etapa."""
+    done = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", CRASH, PACKAGE, str(path), step, action],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 77, done.stderr
+
+
+@pytest.mark.parametrize("step", [*STEPS, "os.replace depois"])
+@pytest.mark.parametrize("action", ["add", "update"])
+def test_crash_while_saving_keeps_a_vault_that_opens(data, vault, step, action):
+    before, entries = data.path.read_bytes(), vault.entries()
+    _crash(data.path, step, action)
+    after = reopened(data)
+    assert after.unreadable == 0
+    if step.endswith("depois"):
+        assert "Novo" in [entry.title for entry in after.entries()]
+    else:
+        assert data.path.read_bytes() == before and after.entries() == entries
+    for leftover in data.path.parent.iterdir():  # um .part abandonado também só tem texto cifrado
+        assert b"segredo" not in leftover.read_bytes()

@@ -13,7 +13,10 @@ Limites que quem usa precisa conhecer:
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass, field
+import time
+import unicodedata
+import uuid
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from featherbox_kit.data import DataStore
@@ -66,6 +69,12 @@ def _entry(item_id: str, content: dict[str, Any]) -> Entry:
     ):
         raise VaultDamaged("Um item do cofre está danificado.")
     return Entry(id=item_id, **content)
+
+
+def _fold(text: str) -> str:
+    """Forma para comparar: sem acentos e sem diferenciar maiúsculas."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(char for char in decomposed if not unicodedata.combining(char)).casefold()
 
 
 class Vault:
@@ -168,7 +177,70 @@ class Vault:
             raise VaultLocked("O cofre está bloqueado. Digite a senha-mestra.")
         return self._key, self._header["id"]
 
+    # -- itens --------------------------------------------------------------
     def entries(self) -> list[Entry]:
+        """Os itens, em ordem de título."""
         with self._guard:
             self._opened()
-            return list(self._entries.values())
+            return sorted(self._entries.values(), key=lambda entry: _fold(entry.title))
+
+    def search(self, text: str) -> list[Entry]:
+        """Itens com todas as palavras no título, usuário, endereço ou anotações.
+
+        A senha nunca entra na busca: o resultado revelaria parte dela a quem olha a tela.
+        """
+        words = _fold(text).split()
+        return [
+            entry
+            for entry in self.entries()
+            if all(
+                word in _fold("\n".join((entry.title, entry.username, entry.url, entry.notes)))
+                for word in words
+            )
+        ]
+
+    def add(self, entry: Entry) -> Entry:
+        """Guarda um item novo e o devolve com o id e a data. O id recebido é ignorado."""
+        with self._guard:
+            self._opened()
+            return self._save(replace(entry, id=uuid.uuid4().hex))
+
+    def update(self, entry: Entry) -> Entry:
+        """Troca o item de mesmo id e o devolve com a data nova."""
+        with self._guard:
+            self._check_current(entry.id)
+            return self._save(entry)
+
+    def remove(self, entry_id: str) -> None:
+        """Exclui de vez."""
+        with self._guard:
+            self._check_current(entry_id)
+            self._data.remove(RECORDS, entry_id)
+            del self._records[entry_id], self._entries[entry_id]
+
+    def _save(self, entry: Entry) -> Entry:
+        if not entry.title.strip():
+            raise VaultError("Dê um título ao item.")
+        entry = replace(entry, updated_at=time.time())
+        key, vault_id = self._opened()
+        content = asdict(entry)
+        del content["id"]
+        record = fmt.seal(key, vault_id, entry.id, content)
+        if _entry(entry.id, fmt.open_record(key, vault_id, entry.id, record)) != entry:
+            raise VaultError("A conferência do item falhou. Nada foi gravado.")
+        self._data.put(RECORDS, entry.id, record)
+        self._records[entry.id], self._entries[entry.id] = record, entry
+        return entry
+
+    def _check_current(self, entry_id: str) -> None:
+        """Recusa mexer em um item que outra janela alterou depois de lido aqui."""
+        key, _ = self._opened()
+        if entry_id not in self._entries:
+            raise VaultError("Este item não está mais no cofre.")
+        if self._data.item(RECORDS, entry_id) != self._records[entry_id]:
+            assert self._header is not None
+            self._open(self._header, key)
+            raise VaultError(
+                "Este item foi alterado em outra janela. A lista foi atualizada; confira e tente "
+                "de novo."
+            )
