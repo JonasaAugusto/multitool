@@ -1,13 +1,10 @@
 """Conferência da assinatura e ataques conhecidos. As chaves são geradas na hora."""
 
-import builtins
 import hashlib
 import hmac
-import io
 import json
 import logging
 import re
-import socket
 import time
 
 import pytest
@@ -225,14 +222,14 @@ def test_header_never_opens_network_or_file(name, value, monkeypatch):
     def blocked(*args, **options):
         raise AssertionError("o cabeçalho do token não pode abrir nada")
 
-    for owner, attribute in (
-        (builtins, "open"),
-        (io, "open"),
-        (socket, "socket"),
-        (socket, "getaddrinfo"),
-        (socket, "create_connection"),
+    for name_to_block in (
+        "builtins.open",
+        "io.open",
+        "socket.socket",
+        "socket.getaddrinfo",
+        "socket.create_connection",
     ):
-        monkeypatch.setattr(owner, attribute, blocked)
+        monkeypatch.setattr(name_to_block, blocked)
     results = [decode(token), verify(token, "RS256", pem())]
     message = refused(token, "RS256", json.dumps({"keys": [jwk(kid="a"), jwk(kid="b")]}))
     monkeypatch.undo()
