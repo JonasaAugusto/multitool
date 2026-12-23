@@ -619,3 +619,18 @@ def test_format_time_is_read_back(seconds, text):
 def test_format_time_refuses(seconds):
     with pytest.raises(ValueError):
         media.format_time(seconds)
+
+
+# -- espaço -------------------------------------------------------------------
+def test_check_space_keeps_a_margin(tmp_path, monkeypatch):
+    usage = SimpleNamespace(free=1_500_000_000)
+    monkeypatch.setattr(media.shutil, "disk_usage", lambda folder: usage)
+    media.check_space(tmp_path, 1_300_000_000)
+    with pytest.raises(media.MediaError, match="cerca de 1,6 GB e há 1,5 GB livres"):
+        media.check_space(tmp_path, 1_400_000_000)
+
+
+def test_check_space_of_a_missing_folder(tmp_path):
+    with pytest.raises(media.MediaError, match="espaço livre") as error:
+        media.check_space(tmp_path / "secreta", 1)
+    assert "secreta" not in str(error.value)

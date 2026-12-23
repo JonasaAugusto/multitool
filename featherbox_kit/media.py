@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+import shutil
 import threading
 from collections import deque
 from collections.abc import Callable, Sequence
@@ -33,6 +34,7 @@ _QUERY_SECONDS = 60
 MAX_STREAMS = 64
 MAX_SECONDS = 24 * 3600
 MAX_PACKETS = 5_000_000
+SPARE_BYTES = 200_000_000  # folga em disco, além do que o trabalho deve ocupar
 MAX_LOG = 1_000_000  # caracteres guardados do log: os últimos
 MAX_MESSAGES = 64_000_000  # caracteres antes de desistir do arquivo
 
@@ -388,6 +390,21 @@ def _without_paths(line: str, arguments: Sequence[str]) -> str:
     if re.search(r"[\\/]", line) or any(Path(path).name in line for path in paths):
         return ""
     return line[:200].strip()
+
+
+def check_space(folder: Path, needed: int) -> None:
+    """``MediaError`` se ``folder`` não tiver ``needed`` bytes livres e mais uma folga."""
+    try:
+        free = shutil.disk_usage(folder).free
+    except OSError as error:
+        raise MediaError("Não foi possível consultar o espaço livre na pasta.") from error
+    total = needed + SPARE_BYTES
+    if free < total:
+        need, left = (f"{size / 1e9:.1f}".replace(".", ",") for size in (total, free))
+        raise MediaError(
+            f"Não há espaço em disco suficiente: são necessários cerca de {need} GB e há {left} GB "
+            "livres."
+        )
 
 
 # -- tempo em texto -----------------------------------------------------------
