@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
+from featherbox.core import context as core_context
 from featherbox.services.backup import BackupError, BackupManager, WrongPasswordError
 from featherbox_kit.events import Event
 from featherbox_kit.qt.host import StandaloneContext
@@ -75,3 +78,37 @@ def test_project_outside_the_app_can_warn_too(services):
     context.data_restored.emit()
     assert seen == ["novo"]
     context.close()
+
+
+def test_released_page_is_never_called_again(services, monkeypatch):
+    monkeypatch.setattr(core_context, "_RELEASE_GRACE", 0.05)
+    page, other = services.page_context("conversor"), services.tool_context("conversor")
+    calls = []
+
+    async def ok():
+        return "pronto"
+
+    async def fail():
+        raise RuntimeError("falhou")
+
+    async def main():
+        page.set_signal("busy", "Convertendo")
+        page.run_async(ok(), calls.append, calls.append)
+        page.run_async(fail(), calls.append, calls.append)
+        stuck = page.run_async(asyncio.sleep(60), calls.append, calls.append)
+        other.run_async(ok(), lambda value: calls.append(f"outra: {value}"))
+        page.release()
+        assert services.hub.signals == {}
+        await asyncio.wait([stuck], timeout=5)
+        assert stuck.cancelled()
+
+    asyncio.run(main())
+    assert calls == ["outra: pronto"]
+
+
+def test_released_page_keeps_the_signal_of_its_service(services):
+    page = services.page_context("ping")
+    assert page.service() is services.tool_context("ping").service()
+    services.tool_context("ping").set_signal("error", "1 fora do ar")
+    page.release()
+    assert services.hub.signals["ping"].text == "1 fora do ar"

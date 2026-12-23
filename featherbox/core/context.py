@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from featherbox_kit.ai import AIClient
 
 SIGNAL_LEVELS = ("ok", "warn", "error", "busy")
+_RELEASE_GRACE = 5.0  # segundos para a tarefa encerrar sozinha e apagar os temporários
 
 
 @dataclass(frozen=True)
@@ -120,6 +121,8 @@ class ToolContext:
         self.tool_id = manifest.id
         self.data = ToolData(services.db, services.cipher, manifest.id)
         self.files = ToolFiles(services.trash, manifest.id)
+        self._tasks: set[asyncio.Task] = set()
+        self._released = False
 
     @property
     def settings(self) -> AppSettings:
@@ -186,7 +189,34 @@ class ToolContext:
         on_done: Callable[[Any], None] | None = None,
         on_error: Callable[[Exception], None] | None = None,
     ) -> asyncio.Task:
-        return self.app.run_async(coroutine, on_done, on_error)
+        task = self.app.run_async(
+            coroutine, self._unless_released(on_done), self._unless_released(on_error)
+        )
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    def _unless_released(self, callback: Callable[[Any], None] | None):
+        if callback is None:
+            return None
+
+        def deliver(value: Any) -> None:
+            if not self._released:
+                callback(value)
+
+        return deliver
+
+    def release(self) -> None:
+        """O app chama ao descartar a tela, depois do ``shutdown()`` dela.
+
+        Nenhuma tarefa chama mais a tela. As que ignorarem o ``shutdown()`` são canceladas após
+        uma tolerância, para dar tempo de um trabalho em thread soltar os arquivos temporários.
+        """
+        self._released = True
+        for task in self._tasks:
+            task.get_loop().call_later(_RELEASE_GRACE, task.cancel)
+        if self.app.loaded_service(self.tool_id) is None:
+            self.clear_signal()  # quem apagaria o sinal era o retorno que não será chamado
 
 
 class AppServices:
@@ -232,6 +262,10 @@ class AppServices:
         if tool_id not in self._contexts:
             self._contexts[tool_id] = ToolContext(self, self.registry.get(tool_id))
         return self._contexts[tool_id]
+
+    def page_context(self, tool_id: str) -> ToolContext:
+        """Contexto só de uma tela: ``release()`` não afeta o serviço nem outras telas."""
+        return ToolContext(self, self.registry.get(tool_id))
 
     def service(self, tool_id: str) -> ToolService | None:
         if tool_id not in self._services:
