@@ -7,7 +7,7 @@ import string
 import pytest
 
 from featherbox_kit import passwords
-from featherbox_kit.passwords import PasswordError, generate
+from featherbox_kit.passwords import PasswordError, check_new, generate
 
 
 def test_default_password_has_twenty_characters_of_every_kind():
@@ -79,3 +79,37 @@ def test_draw_uses_the_secure_source(monkeypatch):
     )
     generate(16)
     assert len(calls) >= 16
+
+
+@pytest.mark.parametrize(
+    "password",
+    [
+        "doze letras.",
+        "coração de açaí às três",
+        "  espaços nas pontas  ",
+        "senha com emoji 🔐",
+    ],
+)
+def test_new_password_is_accepted(password):
+    check_new(password, password)
+
+
+@pytest.mark.parametrize(
+    ("password", "confirmation", "message"),
+    [
+        ("", "", "pelo menos 12"),
+        ("onze letras", "onze letras", "pelo menos 12"),
+        (" " * 12, " " * 12, "só espaços"),
+        ("\u00a0\u2003" * 6, "\u00a0\u2003" * 6, "só espaços"),
+        ("segredo\tcom tab", "segredo\tcom tab", "controle"),
+        ("segredo com nulo\0", "segredo com nulo\0", "controle"),
+        ("segredo comprido", "segredo compridO", "diferentes"),
+        ("segredo comprido", "segredo comprido ", "diferentes"),
+    ],
+)
+def test_new_password_is_refused_without_being_shown(password, confirmation, message):
+    with pytest.raises(PasswordError, match=message) as caught:
+        check_new(password, confirmation)
+    for secret in filter(str.strip, (password, confirmation)):
+        assert secret not in str(caught.value)
+        assert secret not in repr(caught.value)
