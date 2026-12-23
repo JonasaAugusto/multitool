@@ -2,12 +2,60 @@
 
 from __future__ import annotations
 
+import asyncio
+import socket
+
+import httpcore
+import httpx
 import pytest
 
 from featherbox_kit import net
 
 PUBLIC = "93.184.216.34"
 PUBLIC_V6 = "2606:4700:4700::1111"
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("o teste tentou usar a rede")
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(asyncio.BaseEventLoop, "create_connection", refuse)
+
+
+def resolver_for(table=None):
+    """DNS falso. Uma lista de listas responde uma por consulta, como numa troca de DNS."""
+    answers = {"site.test": [PUBLIC], **(table or {})}
+    calls = []
+
+    async def resolve(host, port):
+        calls.append((host, port))
+        if host not in answers:
+            raise OSError("desconhecido")
+        found = answers[host]
+        return found.pop(0) if found and isinstance(found[0], list) else found
+
+    resolve.calls = calls
+    return resolve
+
+
+def respond(status=200, body=b"", chunk=65536, **headers):
+    async def stream():
+        for start in range(0, len(body), chunk):
+            yield body[start : start + chunk]
+
+    named = {key.replace("_", "-"): value for key, value in headers.items()}
+    return httpx.Response(status, headers=named, content=stream())
+
+
+def get(url, handler, table=None, **options):
+    options = {"max_bytes": 1000, "accept": "text/html", "resolver": resolver_for(table), **options}
+    return asyncio.run(net.fetch(url, transport=httpx.MockTransport(handler), **options))
+
+
+def never(request):
+    raise AssertionError("não deveria conectar")
 
 
 # -- endereço IP ---------------------------------------------------------------
@@ -200,3 +248,263 @@ def test_join_url():
 def test_join_url_applies_the_same_rules(link):
     with pytest.raises(net.NetError):
         net.join_url("https://site.test/", link)
+
+
+# -- conexão -------------------------------------------------------------------
+def test_connects_to_the_checked_ip_with_original_host_and_sni():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return respond(body="olá".encode(), content_type="Text/HTML; charset=utf-8")
+
+    resolver = resolver_for()
+    result = get("https://site.test:8443/a?x=1#z", handler, resolver=resolver, user_agent="Teste")
+    assert result == net.Download(
+        "https://site.test:8443/a?x=1", 200, "text/html", "utf-8", "olá".encode()
+    )
+    assert resolver.calls == [("site.test", 8443)]
+    (request,) = seen
+    assert request.url == f"https://{PUBLIC}:8443/a?x=1"
+    assert request.extensions["sni_hostname"] == "site.test"
+    sent = {name: request.headers[name] for name in ("host", "user-agent", "accept")}
+    assert sent == {"host": "site.test:8443", "user-agent": "Teste", "accept": "text/html"}
+
+
+def test_ipv6_connection():
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.host, request.headers["host"]))
+        return respond()
+
+    get("http://site.test", handler, {"site.test": [PUBLIC_V6]})
+    get(f"http://[{PUBLIC_V6}]:81/", handler)
+    get("http://site.test", handler, {"site.test": ["64:ff9b::808:808"]})
+    assert seen == [
+        (PUBLIC_V6, "site.test"),
+        (PUBLIC_V6, f"[{PUBLIC_V6}]:81"),
+        ("64:ff9b::808:808", "site.test"),
+    ]
+
+
+INTERNAL_IPS = [
+    "127.0.0.1",
+    "169.254.169.254",
+    "192.168.1.1",
+    "::1",
+    "fd00::1",
+    "fe80::1",
+    "::ffff:10.0.0.1",
+    "64:ff9b::7f00:1",
+    "64:ff9b::a9fe:a9fe",
+    "64:ff9b:1::808:808",
+    "2002:7f00:1::",
+]
+
+
+def literal(address):
+    return f"http://[{address}]/" if ":" in address else f"http://{address}/"
+
+
+@pytest.mark.parametrize("address", INTERNAL_IPS)
+def test_internal_ip_is_never_requested(address):
+    with pytest.raises(net.NetError, match="bloqueados"):
+        get(literal(address), never)
+
+
+@pytest.mark.parametrize("address", [*INTERNAL_IPS, "fe80::1%3", "lixo"])
+@pytest.mark.parametrize("position", [0, 1])
+def test_one_internal_dns_answer_blocks_the_name(address, position):
+    answer = [PUBLIC]
+    answer.insert(position, address)
+    with pytest.raises(net.NetError, match="bloqueados"):
+        get("http://site.test", never, {"site.test": answer})
+
+
+def test_dns_failures():
+    with pytest.raises(net.NetError, match="encontrar o servidor outro.test"):
+        get("http://outro.test", never)
+    with pytest.raises(net.NetError, match="encontrar"):
+        get("http://site.test", never, {"site.test": []})
+
+    async def stuck(host, port):
+        await asyncio.sleep(60)
+
+    with pytest.raises(net.NetError, match="encontrar"):
+        get("http://site.test", never, resolver=stuck, request_timeout=0.05)
+
+
+def test_system_resolver_keeps_every_address(monkeypatch):
+    found = [(0, 0, 0, "", (PUBLIC, 80)), (0, 0, 0, "", (PUBLIC, 80)), (0, 0, 0, "", ("::1", 80))]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: found)
+    assert asyncio.run(net.resolve_host("site.test", 80)) == [PUBLIC, "::1"]
+    with pytest.raises(net.NetError, match="bloqueados"):
+        get("http://site.test", never, resolver=net.resolve_host)
+
+
+def test_http_and_connection_errors():
+    with pytest.raises(net.NetError, match="HTTP 404"):
+        get("http://site.test", lambda r: respond(404))
+    assert get("http://site.test", lambda r: respond(204)).status == 204
+
+    for error, message in (
+        (httpx.ConnectError, "conectar a site.test"),
+        (httpx.ReadTimeout, "demorou"),
+        (httpx.ReadError, "comunicação"),
+    ):
+
+        def fail(request, error=error):
+            raise error("x", request=request)
+
+        with pytest.raises(net.NetError, match=message):
+            get("http://site.test", fail)
+
+
+def test_total_time_belongs_to_the_caller():
+    async def stuck(request):
+        await asyncio.sleep(60)
+
+    async def call():
+        async with asyncio.timeout(0.05):
+            await net.fetch(
+                "site.test",
+                max_bytes=1,
+                accept="*/*",
+                resolver=resolver_for(),
+                transport=httpx.MockTransport(stuck),
+            )
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(call())
+
+
+def test_received_size_limit():
+    assert get("http://site.test", lambda r: respond(body=b"x" * 1000)).data == b"x" * 1000
+    with pytest.raises(net.NetError, match="grande demais"):
+        get("http://site.test", lambda r: respond(body=b"x" * 1001))
+    with pytest.raises(net.NetError, match=r"limite de 2 MB"):
+        get(
+            "http://site.test",
+            lambda r: respond(content_length=str(2**21 + 1)),
+            max_bytes=2**21,
+        )
+
+
+# -- redirecionamento ----------------------------------------------------------
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize(
+    ("location", "message"),
+    [
+        *((literal(address), "bloqueados") for address in INTERNAL_IPS),
+        ("http://interno.test/x", "bloqueados"),
+        ("http://nat64.test/x", "bloqueados"),
+        ("//impressora.local/", "bloqueados"),
+        ("http://LOCALHOST./", "bloqueados"),
+        ("http://2130706433/", "inválido"),
+        ("http://u:p@site.test/", "usuário ou senha"),
+        ("file:///c:/x", "http ou https"),
+        ("http://[", "inválido"),
+        ("", "sem informar"),
+    ],
+)
+def test_redirect_is_revalidated(status, location, message):
+    hits = []
+
+    def handler(request):
+        hits.append(request)
+        return respond(status, location=location)
+
+    table = {"interno.test": ["192.168.1.1"], "nat64.test": ["64:ff9b::c0a8:101"]}
+    with pytest.raises(net.NetError, match=message):
+        get("https://site.test", handler, table)
+    assert len(hits) == 1
+
+
+def test_dns_change_between_redirects_is_caught():
+    """O segundo acesso ao mesmo nome é conferido de novo, com a resposta nova."""
+    resolver = resolver_for({"site.test": [[PUBLIC], ["127.0.0.1"]]})
+    hits = []
+
+    def handler(request):
+        hits.append(request.url.host)
+        return respond(302, location="/de-novo")
+
+    with pytest.raises(net.NetError, match="bloqueados"):
+        get("http://site.test", handler, resolver=resolver)
+    assert hits == [PUBLIC]
+
+
+def test_redirect_limit():
+    hits = []
+
+    def handler(request):
+        hits.append(request.url.path)
+        number = len(hits)
+        return respond(302, location=f"/{number}") if number <= limit else respond(body=b"fim")
+
+    limit = net.MAX_REDIRECTS
+    assert get("http://site.test/0", handler).url == "http://site.test/5"
+    hits.clear()
+    limit += 1
+    with pytest.raises(net.NetError, match="demais"):
+        get("http://site.test/0", handler)
+    assert len(hits) == net.MAX_REDIRECTS + 1
+
+
+def test_cookies_are_not_sent_after_a_redirect():
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers)
+        if len(seen) == 1:
+            return respond(302, location="/b", set_cookie="a=1; Path=/")
+        return respond()
+
+    get("http://site.test/a", handler)
+    assert len(seen) == 2 and "cookie" not in seen[1]
+
+
+# -- pilha HTTP de verdade, só com os soquetes trocados ------------------------
+@pytest.fixture
+def wire(monkeypatch):
+    """Registra aonde o httpx conectaria e para qual nome pediria o certificado."""
+    log = []
+    replies = []
+
+    class Stream(httpcore.AsyncMockStream):
+        async def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+            log.append(("tls", server_hostname, ssl_context.check_hostname))
+            return self
+
+    async def connect_tcp(self, host, port, **options):
+        log.append(("tcp", host, port))
+        return Stream([replies.pop(0)])
+
+    monkeypatch.setattr("httpcore._backends.auto.AutoBackend.connect_tcp", connect_tcp)
+    return log, replies
+
+
+def real_get(url, resolver):
+    return asyncio.run(net.fetch(url, max_bytes=1000, accept="*/*", resolver=resolver))
+
+
+def test_dns_change_after_the_check_does_not_change_the_connection(wire, monkeypatch):
+    log, replies = wire
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    replies.append(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+    resolver = resolver_for({"site.test": [[PUBLIC], ["127.0.0.1"]]})
+    assert real_get("https://site.test/", resolver).data == b"ok"
+    assert log == [("tcp", PUBLIC, 443), ("tls", "site.test", True)]
+    assert resolver.calls == [("site.test", 443)]
+
+
+def test_connection_is_not_reused_between_names_of_the_same_ip(wire):
+    log, replies = wire
+    replies += [
+        b"HTTP/1.1 302 Found\r\nLocation: https://outro.test/\r\nContent-Length: 0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    ]
+    assert real_get("https://site.test/", resolver_for({"outro.test": [PUBLIC]})).data == b"ok"
+    assert [entry[1] for entry in log if entry[0] == "tls"] == ["site.test", "outro.test"]

@@ -1,13 +1,24 @@
-"""Download de páginas públicas com proteção contra acesso à rede interna (SSRF)."""
+"""Download de páginas públicas com proteção contra acesso à rede interna (SSRF).
+
+O nome é resolvido uma vez, todos os endereços são conferidos e a conexão vai direto ao IP
+conferido, com Host e certificado do nome original: trocar o DNS depois da checagem não adianta.
+Cada redirecionamento passa pelas mesmas regras. Proxies do ambiente são ignorados, porque
+resolveriam o nome por conta própria.
+"""
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import re
+import socket
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from urllib.parse import urljoin
 
 import httpx
 
+MAX_REDIRECTS = 5
 MAX_URL_CHARS = 2000
 # "esquema:" que não seja "servidor:porta"
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:(?!\d)")
@@ -16,9 +27,20 @@ _BLOCKED = "Endereços locais ou privados são bloqueados."
 _GLOBAL_V6 = ipaddress.ip_network("2000::/3")
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
+Resolver = Callable[[str, int], Awaitable[list[str]]]
+
 
 class NetError(ValueError):
     """Mensagem em português, pronta para mostrar ao usuário."""
+
+
+@dataclass(frozen=True)
+class Download:
+    url: str  # endereço final, depois dos redirecionamentos
+    status: int
+    content_type: str
+    charset: str
+    data: bytes
 
 
 def is_public(address: str) -> bool:
@@ -99,3 +121,114 @@ def join_url(base: str | httpx.URL, link: str) -> httpx.URL:
     except ValueError as error:
         raise NetError("Endereço inválido.") from error
     return _validate(joined)
+
+
+async def resolve_host(host: str, port: int) -> list[str]:
+    """Todos os IPs de um nome, pelo DNS do sistema."""
+    loop = asyncio.get_running_loop()
+    found = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    return list(dict.fromkeys(item[4][0] for item in found))
+
+
+async def _public_addresses(url: httpx.URL, resolver: Resolver, timeout: float) -> list[str]:
+    host = url.raw_host.decode("ascii")
+    if _is_ip(host):
+        found = [host]
+    else:
+        port = url.port or (443 if url.scheme == "https" else 80)
+        try:
+            async with asyncio.timeout(timeout):
+                found = await resolver(host, port)
+        except (OSError, UnicodeError) as error:  # TimeoutError é um OSError
+            raise NetError(f"Não foi possível encontrar o servidor {host}.") from error
+    if not found:
+        raise NetError(f"Não foi possível encontrar o servidor {host}.")
+    # Basta um endereço interno para recusar: o nome pode alternar entre eles.
+    if not all(is_public(address) for address in found):
+        raise NetError(_BLOCKED)
+    return found
+
+
+async def _connect(
+    client: httpx.AsyncClient, url: httpx.URL, addresses: list[str], headers: dict[str, str]
+) -> httpx.Response:
+    host = url.raw_host.decode("ascii")
+    client.cookies.clear()
+    request = client.build_request(
+        "GET",
+        url.copy_with(host=addresses[0]),
+        headers={**headers, "Host": url.netloc.decode("ascii")},
+        extensions={"sni_hostname": host.rstrip(".")},
+    )
+    try:
+        return await client.send(request, stream=True)
+    except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+        raise NetError(f"Não foi possível conectar a {host}.") from error
+
+
+async def _read(response: httpx.Response, limit: int) -> bytes:
+    size = f"{limit / (1024 * 1024):.3g}".replace(".", ",")
+    too_big = NetError(f"Conteúdo grande demais (limite de {size} MB).")
+    declared = response.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        raise too_big
+    if response.headers.get("content-encoding", "").strip().lower() not in ("", "identity"):
+        raise NetError("O servidor usou uma compressão não suportada.")
+    data = bytearray()
+    async for chunk in response.aiter_raw():
+        data += chunk
+        if len(data) > limit:
+            raise too_big
+    return bytes(data)
+
+
+async def fetch(
+    url: str | httpx.URL,
+    *,
+    max_bytes: int,
+    accept: str,
+    user_agent: str = "Featherbox",
+    request_timeout: float = 20,
+    resolver: Resolver = resolve_host,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> Download:
+    """Baixa uma página pública. O tempo total é de quem chama, com ``asyncio.timeout``."""
+    target = parse_url(str(url))
+    headers = {"User-Agent": user_agent, "Accept": accept, "Accept-Encoding": "identity"}
+    try:
+        async with httpx.AsyncClient(
+            transport=transport,
+            timeout=request_timeout,
+            follow_redirects=False,
+            trust_env=False,
+            # Dois nomes podem ter o mesmo IP: reaproveitar a conexão pularia a checagem do
+            # certificado do segundo.
+            limits=httpx.Limits(max_keepalive_connections=0),
+        ) as client:
+            for _ in range(MAX_REDIRECTS + 1):
+                addresses = await _public_addresses(target, resolver, request_timeout)
+                response = await _connect(client, target, addresses, headers)
+                try:
+                    if response.status_code in (301, 302, 303, 307, 308):
+                        location = response.headers.get("location", "")
+                        if not location:
+                            raise NetError("O servidor redirecionou sem informar o destino.")
+                        target = join_url(target, location)
+                        continue
+                    if response.status_code >= 400:
+                        raise NetError(f"O servidor respondeu HTTP {response.status_code}.")
+                    content_type = response.headers.get("content-type", "")
+                    return Download(
+                        str(target),
+                        response.status_code,
+                        content_type.partition(";")[0].strip().lower(),
+                        response.charset_encoding or "",
+                        await _read(response, max_bytes),
+                    )
+                finally:
+                    await response.aclose()
+            raise NetError("Redirecionamentos demais.")
+    except httpx.TimeoutException as error:
+        raise NetError("O servidor demorou demais para responder.") from error
+    except (httpx.HTTPError, httpx.InvalidURL) as error:
+        raise NetError("Falha na comunicação com o servidor.") from error
