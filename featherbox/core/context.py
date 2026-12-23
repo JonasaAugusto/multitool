@@ -49,6 +49,7 @@ class Hub:
         self.signals_changed = Event()  # emit()
         self.notification = Event()  # emit(titulo, mensagem)
         self.config_confirmed = Event()  # emit() -> dispara backup
+        self.data_restored = Event()  # emit(), com dados e configurações já trocados
 
     def set_signal(self, signal: ToolSignal) -> None:
         if self.signals.get(signal.tool_id) != signal:
@@ -151,6 +152,14 @@ class ToolContext:
         from featherbox.services.deepseek import DeepSeekModel
 
         return DeepSeekModel.PRO if self.manifest.ai_model == "pro" else DeepSeekModel.FLASH
+
+    @property
+    def data_restored(self) -> Event:
+        """Avisa, sem argumentos, que um backup trocou os dados e as configurações.
+
+        ``subscribe`` devolve a função que cancela a inscrição: a tela a chama no ``shutdown()``.
+        """
+        return self.app.hub.data_restored
 
     def service(self) -> ToolService | None:
         return self.app.service(self.tool_id)

@@ -153,6 +153,7 @@ class BackupManager:
         self._remember(key, salt, n)
         self.drive.mark_restored(data)
         self.app.settings.reload()
+        self.app.hub.data_restored.emit()
         return len(records)
 
     def _open(self, data: bytes) -> tuple[dict, bytes]:
