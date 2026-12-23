@@ -2,6 +2,8 @@
 
 import multiprocessing
 import os
+import queue
+import signal
 import threading
 import time
 import zipfile
@@ -53,11 +55,11 @@ def image(path: Path, size=(640, 480), mode="RGB", fmt=None, noisy=False):
     return path
 
 
-def sleeping_worker(queue, task):
+def sleeping_worker(messages, task):
     time.sleep(60)
 
 
-def dying_worker(queue, task):
+def dying_worker(messages, task):
     os._exit(7)
 
 
@@ -300,3 +302,18 @@ def test_process_that_dies_is_explained(tmp_path, monkeypatch):
     monkeypatch.setattr(logic.worker, "run", dying_worker)
     with pytest.raises(logic.ConversionError, match=r"processo de conversão .*\(código 7\)"):
         logic.run(logic.Job((source,), "pdf"), tmp_path / "w")
+
+
+def test_worker_leaves_ctrl_c_to_the_main_program(tmp_path):
+    source = tmp_path / "a.txt"
+    source.write_text("texto", "utf-8")
+    task = {"sources": [str(source)], "destination": str(tmp_path / "s.md"), "target": "md"}
+    task |= {"mode": "converter", "quality": "media", "max_side": 0}
+    messages = queue.Queue()
+    before = signal.getsignal(signal.SIGINT)
+    try:
+        logic.worker.run(messages, task)
+        assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert messages.get_nowait() == ("done", str(tmp_path / "s.md"))

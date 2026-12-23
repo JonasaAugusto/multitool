@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import signal
 from pathlib import Path
 from typing import Any
 
 
 def run(queue: Any, task: dict[str, Any]) -> None:
+    # No terminal, o Ctrl+C chega também aqui; quem encerra este processo é o que o abriu.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
         queue.put(("done", convert(task)))
     except MemoryError:
