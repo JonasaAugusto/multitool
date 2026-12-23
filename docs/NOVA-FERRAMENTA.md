@@ -10,7 +10,9 @@ Home, na sidebar, na busca e no build sem editar nenhum arquivo fora da pasta. E
   descreva a necessidade no seu relatório em vez de editar.
 - Não importe outra ferramenta. De fora da pasta, use apenas `featherbox.ui.api`,
   `featherbox.core.tool.ToolService`, `featherbox.core.events.Event`,
-  `featherbox.core.staging` (tipos/erros) e `featherbox.services.deepseek` (modelos/erros).
+  `featherbox.core.staging` (tipos/erros), `featherbox.core.media` (limites de entrada,
+  obrigatórios em toda chamada ao ffmpeg ou ffprobe) e `featherbox.services.deepseek`
+  (modelos/erros).
 - Não edite `pyproject.toml`, `requirements*.txt` da raiz nem o `.spec`: quem integra roda
   `scripts/lock.ps1`.
 - Sem segredos, caminhos locais, e-mail ou dados reais em código, testes e documentação.
