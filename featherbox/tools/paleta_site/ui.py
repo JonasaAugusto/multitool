@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from featherbox.tools.paleta_site import fetch, logic
 from featherbox.ui.api import Card, SaveButton, StatusLabel, ToolPage, button, muted, row
+from featherbox_kit.net import NetError, parse_url
 
 _SWATCH = 18
 
@@ -128,8 +129,8 @@ class PaletaSitePage(ToolPage):
             return
         text = self.url.text()
         try:
-            fetch.normalize_url(text)
-        except fetch.FetchError as error:
+            parse_url(text)
+        except NetError as error:
             self.status.show_message(str(error), "error")
             return
         self._show(None)
@@ -157,7 +158,7 @@ class PaletaSitePage(ToolPage):
     def _failed(self, error: Exception) -> None:
         self._task = None
         self.extract_button.setEnabled(True)
-        if isinstance(error, fetch.FetchError):
+        if isinstance(error, NetError):
             message = str(error)
         elif isinstance(error, asyncio.TimeoutError):
             message = "Tempo esgotado."

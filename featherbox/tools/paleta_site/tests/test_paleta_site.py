@@ -10,6 +10,7 @@ import pytest
 from PySide6.QtGui import QGuiApplication
 
 from featherbox.tools.paleta_site import fetch, logic
+from featherbox_kit.net import NetError, is_public, parse_url, resolve_host
 
 PUBLIC = "93.184.216.34"
 
@@ -76,12 +77,12 @@ def page(body, content_type="text/html", **headers):
     ],
 )
 def test_internal_addresses_are_not_public(address):
-    assert not fetch.is_public_address(address)
+    assert not is_public(address)
 
 
 @pytest.mark.parametrize("address", [PUBLIC, "8.8.8.8", "2606:4700:4700::1111", "::ffff:8.8.8.8"])
 def test_public_addresses(address):
-    assert fetch.is_public_address(address)
+    assert is_public(address)
 
 
 @pytest.mark.parametrize(
@@ -89,24 +90,25 @@ def test_public_addresses(address):
     ["", "ftp://exemplo.test", "file:///etc/passwd", "http://u:p@exemplo.test", "a b", "http://"],
 )
 def test_rejected_urls(url):
-    with pytest.raises(fetch.FetchError):
-        fetch.normalize_url(url)
+    with pytest.raises(NetError):
+        parse_url(url)
 
 
 @pytest.mark.parametrize(
-    "url", ["http://127.0.0.1/", "http://[::1]:8000/", "http://localhost", "http://2130706433/"]
-)
+    "url", ["http://127.0.0.1/", "http://[::1]:8000/", "http://localhost", "http://2130706433/",
+     "http://impressora.local", "http://[64:ff9b::7f00:1]/"],
+)  # fmt: skip
 def test_local_targets_blocked_with_real_resolver(url):
     def handler(request):
         raise AssertionError("não deveria requisitar")
 
-    with pytest.raises(fetch.FetchError):
-        run(url, handler, resolver=fetch.system_resolver)
+    with pytest.raises(NetError):
+        run(url, handler, resolver=resolve_host)
 
 
 def test_any_private_address_blocks_the_name():
     resolver = resolver_for({"misto.test": [PUBLIC, "10.0.0.1"]})
-    with pytest.raises(fetch.FetchError, match="privado"):
+    with pytest.raises(NetError, match="privado"):
         run("misto.test", lambda r: page("x"), resolver=resolver)
 
 
@@ -128,27 +130,28 @@ def test_connects_to_validated_ip_keeping_host_and_sni():
 
 
 @pytest.mark.parametrize(
-    "location", ["http://interno.test/x", "http://127.0.0.1/", "file:///c:/x", "http://["]
-)
+    "location", ["http://interno.test/x", "http://127.0.0.1/", "file:///c:/x", "http://[",
+     "http://impressora.local/", "http://nat64.test/", "http://[64:ff9b::a00:1]/"],
+)  # fmt: skip
 def test_redirect_is_revalidated(location):
-    resolver = resolver_for({"interno.test": ["192.168.1.1"], "127.0.0.1": ["127.0.0.1"]})
+    resolver = resolver_for({"interno.test": ["192.168.1.1"], "nat64.test": ["64:ff9b::a00:1"]})
     hits = []
 
     def handler(request):
         hits.append(request.url)
         return httpx.Response(302, headers={"location": location})
 
-    with pytest.raises(fetch.FetchError):
+    with pytest.raises(NetError):
         run("exemplo.test", handler, resolver=resolver)
     assert len(hits) == 1
 
 
 def test_redirect_loop_and_http_errors():
-    with pytest.raises(fetch.FetchError, match="demais"):
+    with pytest.raises(NetError, match="demais"):
         run("exemplo.test", lambda r: httpx.Response(301, headers={"location": "/de-novo"}))
-    with pytest.raises(fetch.FetchError, match="404"):
+    with pytest.raises(NetError, match="404"):
         run("exemplo.test", lambda r: httpx.Response(404))
-    with pytest.raises(fetch.FetchError, match="image/png"):
+    with pytest.raises(NetError, match="image/png"):
         run("exemplo.test", lambda r: page(b"x", "image/png"))
 
 
@@ -156,22 +159,57 @@ def test_connection_failure():
     def handler(request):
         raise httpx.ConnectError("x", request=request)
 
-    with pytest.raises(fetch.FetchError, match="conectar"):
+    with pytest.raises(NetError, match="conectar"):
         run("exemplo.test", handler)
 
 
 def test_size_limits():
     big = b"a" * (fetch.MAX_HTML_BYTES + 1)
-    with pytest.raises(fetch.FetchError, match="limite"):
+    with pytest.raises(NetError, match="limite"):
         run("exemplo.test", lambda r: page(big))
     bomb = gzip.compress(b"a" * (50 * 1024 * 1024))
-    with pytest.raises(fetch.FetchError, match="limite"):
+    with pytest.raises(NetError, match="limite"):
         run("exemplo.test", lambda r: page(bomb, **{"content-encoding": "gzip"}))
-    with pytest.raises(fetch.FetchError, match="compress"):
+    with pytest.raises(NetError, match="compress"):
         run("exemplo.test", lambda r: page(b"x", **{"content-encoding": "br"}))
     small = gzip.compress(b"<style>a{color:#123456}</style>")
     result = run("exemplo.test", lambda r: page(small, **{"content-encoding": "gzip"}))
     assert result.colors[0].value == "#123456"
+
+
+def test_total_size_is_shared_by_the_stylesheets(monkeypatch):
+    monkeypatch.setattr(fetch, "MAX_TOTAL_BYTES", 3 * 1024 * 1024)
+    css = "a{color:red}".ljust(1024 * 1024)
+    links = "".join(f'<link rel=stylesheet href="{i}.css">' for i in range(5))
+    requested = []
+
+    def handler(request):
+        requested.append(request.url.path)
+        return page(links) if request.url.path == "/" else page(css, "text/css")
+
+    result = run("exemplo.test", handler)
+    # Duas folhas inteiras; as outras não cabem no que sobra depois do HTML.
+    assert result.stylesheets == 2 and len(result.warnings) == 3
+    assert all("grande demais" in warning for warning in result.warnings)
+
+    monkeypatch.setattr(fetch, "MAX_TOTAL_BYTES", len(links))
+    requested.clear()
+    result = run("exemplo.test", handler)
+    assert requested == ["/"] and "Limite total" in result.warnings[0]
+
+
+def test_blocked_stylesheets_are_reported():
+    html = """<link rel=stylesheet href="http://impressora.local/a.css">
+    <link rel=stylesheet href="data:text/css,a{}"><style>a{color:red}</style>"""
+    hits = []
+
+    def handler(request):
+        hits.append(request)
+        return page(html)
+
+    result = run("exemplo.test", handler)
+    assert len(hits) == 1 and result.colors[0].value == "#ff0000"
+    assert len(result.warnings) == 1 and "privado" in result.warnings[0]
 
 
 def test_total_timeout_and_partial_result():
@@ -188,7 +226,7 @@ def test_total_timeout_and_partial_result():
         await asyncio.sleep(5)
 
     started = time.monotonic()
-    with pytest.raises(fetch.FetchError, match="Tempo"):
+    with pytest.raises(NetError, match="Tempo"):
         run("exemplo.test", stuck, total_timeout=0.3)
     assert time.monotonic() - started < 4
 
@@ -326,7 +364,7 @@ def test_page(qtbot, tool_context, monkeypatch):
 
     async def fake_extract(text):
         if "falha" in text:
-            raise fetch.FetchError("Endereço local ou privado bloqueado.")
+            raise NetError("Endereço local ou privado bloqueado.")
         return logic.analyze(["a{color:#123456;font-family:'<b>F</b>'} :root{--c:#654321}"])
 
     monkeypatch.setattr(fetch, "extract", fake_extract)
