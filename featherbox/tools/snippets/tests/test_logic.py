@@ -4,6 +4,7 @@ import json
 import pytest
 
 from featherbox_kit.ai import AIConnectionError, ChatResult, MissingKeyError, Usage
+from featherbox_kit.data import MemoryData
 
 from .. import logic
 
@@ -61,6 +62,22 @@ def test_prepare_command_rejects_hidden_and_oversized(text):
 def test_prepare_command_keeps_text():
     command = 'if ($a) {\r\n\t"é ç" | Out-Host\r\n}\r\n\r\n'
     assert logic.prepare_command(command) == 'if ($a) {\n\t"é ç" | Out-Host\n}'
+
+
+def test_stored_snippets_and_lookup():
+    data = MemoryData()
+    for value in ({"title": "Um", "content": "a", "kind": "cmd"}, "lixo", {"title": "só título"}):
+        data.add("snippets", value)
+    twin = data.add("snippets", {"title": "UM", "content": "b"})
+    data.add("snippets", {"title": "Dois", "content": "c"})
+    items = logic.stored_snippets(data)
+    assert [snippet.content for _, snippet in items] == ["a", "b", "c"]
+    assert logic.find_one(items, twin).content == "b"
+    assert logic.find_one(items, " dois ").content == "c"
+    with pytest.raises(logic.SnippetError, match="mais de um"):
+        logic.find_one(items, "um")
+    with pytest.raises(logic.SnippetError, match="Nenhum"):
+        logic.find_one(items, twin[:5])
 
 
 # -- revisão ------------------------------------------------------------------

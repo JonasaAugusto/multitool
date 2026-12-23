@@ -9,7 +9,9 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from featherbox_kit.ai import AIClient, AIError, AIResponseError, Usage, ask_json
+from featherbox_kit.data import DataStore
 
+COLLECTION = "snippets"  # nome da coleção em ctx.data
 SHELLS = ("powershell", "cmd")
 TEXT = "texto"
 KINDS = (*SHELLS, TEXT)
@@ -93,6 +95,12 @@ def snippet_from_dict(value: Any) -> Snippet | None:
     )
 
 
+def stored_snippets(data: DataStore) -> list[tuple[str, Snippet]]:
+    """Os snippets salvos, sem os registros estranhos."""
+    loaded = ((item_id, snippet_from_dict(value)) for item_id, value in data.items(COLLECTION))
+    return [(item_id, snippet) for item_id, snippet in loaded if snippet is not None]
+
+
 def _fold(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text.casefold())
     return "".join(c for c in decomposed if not unicodedata.combining(c))
@@ -123,6 +131,18 @@ def search(items: Iterable[tuple[str, Snippet]], query: str) -> list[tuple[str, 
             ranked.append((-points, fields[0][0], index, entry))
     ranked.sort(key=lambda r: r[:3])
     return [entry for *_, entry in ranked]
+
+
+def find_one(items: Iterable[tuple[str, Snippet]], key: str) -> Snippet:
+    """O snippet com esse id ou título (sem diferenciar maiúsculas). Recusa se houver dúvida."""
+    items = list(items)
+    found = [s for item_id, s in items if item_id == key]
+    found = found or [s for _, s in items if s.title.casefold() == key.strip().casefold()]
+    if not found:
+        raise SnippetError("Nenhum snippet tem esse id ou título. Use a busca para ver os ids.")
+    if len(found) > 1:
+        raise SnippetError("Há mais de um snippet com esse título. Informe o id.")
+    return found[0]
 
 
 # -- preparo do comando -------------------------------------------------------

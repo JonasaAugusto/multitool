@@ -28,7 +28,7 @@ from featherbox.tools.snippets.approval import ApprovalDialog
 from featherbox.tools.snippets.terminal import TerminalPanel
 from featherbox.ui.api import Card, StatusLabel, ToolPage, button, dialogs, muted, row
 
-_COLLECTION = "snippets"
+_COLLECTION = logic.COLLECTION
 _ID_ROLE = Qt.ItemDataRole.UserRole
 
 
@@ -139,11 +139,7 @@ class SnippetsPage(ToolPage):
 
     # -- biblioteca ---------------------------------------------------------
     def snippets(self) -> list[tuple[str, logic.Snippet]]:
-        loaded = (
-            (item_id, logic.snippet_from_dict(value))
-            for item_id, value in self.ctx.data.items(_COLLECTION)
-        )
-        return [(item_id, snippet) for item_id, snippet in loaded if snippet is not None]
+        return logic.stored_snippets(self.ctx.data)
 
     def refresh(self) -> None:
         everything = self.snippets()
