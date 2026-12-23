@@ -11,9 +11,15 @@ from typing import Any
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QComboBox, QFormLayout, QPlainTextEdit, QProgressBar
 
-from featherbox.core.staging import StagingError
-from featherbox.tools.transcricao import audio, cuda, logic, model, system
-from featherbox.ui.api import (
+from featherbox_kit.download import (
+    DownloadCancelled,
+    Progress,
+    downloaded_bytes,
+    format_bytes,
+    total_size,
+)
+from featherbox_kit.files import FileError
+from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
     SaveButton,
@@ -24,6 +30,9 @@ from featherbox.ui.api import (
     muted,
     row,
 )
+from featherbox_kit.transcription import audio, cuda, model, system
+
+from . import logic
 
 _POLL_MS = 300
 _DEVICES = (("auto", "Automático"), ("cuda", "GPU NVIDIA"), ("cpu", "CPU"))
@@ -56,7 +65,7 @@ class TranscriptionPage(ToolPage):
         self._cancel = threading.Event()
         self._download_cancel = threading.Event()
         self._status = logic.Status()
-        self._progress = model.Progress()
+        self._progress = Progress()
         self._shown_segments = 0
         self._probed = False
         self._gpu: system.Gpu | None = None
@@ -68,7 +77,7 @@ class TranscriptionPage(ToolPage):
         self.environment = muted("")
         card.body.addWidget(self.model_status)
         card.body.addWidget(self.environment)
-        size = model.format_bytes(model.total_size())
+        size = format_bytes(total_size(model.FILES))
         self.download_button = button(f"Baixar modelo ({size})", "primary", "cloud")
         self.download_button.clicked.connect(self.start_download)
         self.stop_download_button = button("Interromper download")
@@ -100,7 +109,7 @@ class TranscriptionPage(ToolPage):
         self.gpu_card = Card("Aceleração por GPU NVIDIA (opcional)")
         self.gpu_status = StatusLabel()
         self.gpu_card.body.addWidget(self.gpu_status)
-        size = model.format_bytes(cuda.WHEEL.size)
+        size = format_bytes(cuda.WHEEL.size)
         self.install_gpu_button = button(f"Instalar bibliotecas NVIDIA ({size})", icon="cloud")
         self.install_gpu_button.clicked.connect(self.install_gpu)
         self.remove_gpu_button = button("Remover bibliotecas NVIDIA", "danger")
@@ -201,11 +210,11 @@ class TranscriptionPage(ToolPage):
             where = "no app" if found[1] == "app" else "no cache do Hugging Face deste computador"
             self.model_status.show_message(f"Modelo pronto ({where}).", "ok")
             return
-        partial = model.downloaded_bytes(self.ctx.models_dir / model.FOLDER)
+        partial = downloaded_bytes(self.ctx.models_dir / model.FOLDER, model.FILES)
         if partial:
             text = (
-                f"Download incompleto: {model.format_bytes(partial)} de "
-                f"{model.format_bytes(model.total_size())}. Clique em baixar para continuar."
+                f"Download incompleto: {format_bytes(partial)} de "
+                f"{format_bytes(total_size(model.FILES))}. Clique em baixar para continuar."
             )
         else:
             text = "Modelo ainda não baixado."
@@ -243,7 +252,7 @@ class TranscriptionPage(ToolPage):
             lines.append(f"GPU: {gpu.name}, {gpu.free_mb} MB livres de {gpu.total_mb} MB")
         else:
             lines.append("GPU NVIDIA não detectada: a transcrição usará a CPU.")
-        lines.append(f"Espaço livre em disco: {model.format_bytes(free)}")
+        lines.append(f"Espaço livre em disco: {format_bytes(free)}")
         lines.append(
             "ffmpeg: encontrado"
             if ffmpeg
@@ -256,14 +265,14 @@ class TranscriptionPage(ToolPage):
 
     def start_download(self) -> None:
         folder = self.ctx.models_dir / model.FOLDER
-        self._start_download("modelo", model.download, folder, model.total_size())
+        self._start_download("modelo", model.download, folder, total_size(model.FILES))
 
     def install_gpu(self) -> None:
         if not dialogs.confirm(
             self,
             "Bibliotecas NVIDIA (opcional)",
             f"Será baixado o pacote oficial {cuda.PACKAGE} {cuda.VERSION} "
-            f"({model.format_bytes(cuda.WHEEL.size)}) de files.pythonhosted.org.\n\n"
+            f"({format_bytes(cuda.WHEEL.size)}) de files.pythonhosted.org.\n\n"
             "É um software proprietário da NVIDIA, sob a licença dela, e não faz parte do "
             f"Featherbox. A licença acompanha o pacote: {cuda.LICENSE_PAGE}\n\n"
             "Ao instalar, você aceita essa licença.",
@@ -284,7 +293,7 @@ class TranscriptionPage(ToolPage):
             return
         self._downloading = kind
         self._download_cancel = threading.Event()
-        self._progress = model.Progress(total=size)
+        self._progress = Progress(total=size)
         bar, message = self._download_widgets()
         bar.setValue(0)
         bar.show()
@@ -311,7 +320,7 @@ class TranscriptionPage(ToolPage):
             done = "Bibliotecas NVIDIA instaladas." if gpu else "Modelo baixado e verificado."
             message.show_message(done, "ok")
             self.ctx.notify("Transcrição", done)
-        elif isinstance(error, model.DownloadCancelled):
+        elif isinstance(error, DownloadCancelled):
             message.show_message(
                 "Download interrompido. A parte baixada foi mantida para continuar depois."
             )
@@ -368,7 +377,7 @@ class TranscriptionPage(ToolPage):
         self.remove_gpu_button.setVisible(own_libraries and not downloading)
         self.remove_gpu_button.setEnabled(not busy)
         found = model.locate(self.ctx.models_dir)
-        own_files = model.downloaded_bytes(self.ctx.models_dir / model.FOLDER) > 0
+        own_files = downloaded_bytes(self.ctx.models_dir / model.FOLDER, model.FILES) > 0
         self.download_button.setVisible(not found and not downloading)
         self.stop_download_button.setVisible(downloading and self._downloading != "gpu")
         self.remove_button.setVisible(own_files and not downloading)
@@ -454,8 +463,8 @@ class TranscriptionPage(ToolPage):
             bar.setValue(int(self._progress.fraction * 1000))
             message.show_message(
                 f"{self._progress.stage or 'Conectando…'} "
-                f"{model.format_bytes(self._progress.done)} de "
-                f"{model.format_bytes(self._progress.total)}",
+                f"{format_bytes(self._progress.done)} de "
+                f"{format_bytes(self._progress.total)}",
                 "busy",
             )
         if self._busy() and not self._cancel.is_set():
@@ -524,7 +533,7 @@ class TranscriptionPage(ToolPage):
         try:
             if self.ctx.files.get(previous.id).is_pending:
                 self.ctx.files.discard(previous.id)
-        except StagingError:
+        except FileError:
             pass  # já removido pela Lixeira
         self.save_button.set_artifact(None)
 

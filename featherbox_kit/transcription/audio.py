@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
-from featherbox.tools.transcricao.system import NO_WINDOW
+from featherbox_kit.programs import run_program
 
 SAMPLE_RATE = 16000
 EXTENSIONS = (
@@ -68,10 +67,9 @@ def decode(ffmpeg: str, source: Path):
 
     if not source.is_file():
         raise AudioError("O arquivo não existe mais.")
-    result = subprocess.run(command(ffmpeg, source), capture_output=True, creationflags=NO_WINDOW)
+    result = run_program(command(ffmpeg, source))
     if result.returncode != 0:
-        detail = result.stderr.decode("utf-8", "replace")
-        if "matches no streams" in detail:
+        if "matches no streams" in result.stderr:
             raise AudioError("O arquivo não tem faixa de áudio.")
         raise AudioError("O ffmpeg não conseguiu ler o arquivo. Ele pode estar corrompido.")
     samples = np.frombuffer(result.stdout, dtype=np.float32)

@@ -103,7 +103,7 @@ def _probe_whisper(queue, options) -> None:
         import ctranslate2
         import tokenizers
 
-        from featherbox.tools.transcricao import engine
+        from featherbox_kit.transcription import engine
 
         engine.mel_filters(128)
         kinds = sorted(ctranslate2.get_supported_compute_types("cpu"))
@@ -199,8 +199,9 @@ def _documents(work: Path) -> str:
 
 def _transcription(work: Path) -> str:
     from featherbox.tools.transcricao import logic
+    from featherbox_kit.transcription import runner
 
-    detail = logic.run_process(_probe_whisper, {}, lambda *_: None, threading.Event())
+    detail = runner.run_process(_probe_whisper, {}, lambda *_: None, threading.Event())
     model = os.environ.get("FEATHERBOX_TEST_WHISPER_MODEL")
     audio = os.environ.get("FEATHERBOX_TEST_WHISPER_AUDIO")
     if not (model and audio):

@@ -4,33 +4,17 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import shutil
-import subprocess
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+from featherbox_kit.programs import ProgramError, find_program, run_program
+
 INSTALL_FFMPEG = "winget install --id Gyan.FFmpeg -e"
 CUBLAS = "cublas64_12.dll"
 # Memória livre aproximada que o large-v3 precisa na GPU, em MB.
 VRAM_MINIMUM = 3600
 VRAM_FULL = 6000
-
-
-def find_program(name: str, env: Mapping[str, str] | None = None) -> str | None:
-    """Procura no PATH e no atalho do winget (o PATH do app pode ser anterior à instalação)."""
-    env = os.environ if env is None else env
-    # No Windows, which(nome) também olha a pasta atual: aqui só valem entradas absolutas do PATH.
-    for folder in env.get("PATH", "").split(os.pathsep):
-        if Path(folder).is_absolute() and (found := shutil.which(os.path.join(folder, name))):
-            return found
-    local = env.get("LOCALAPPDATA")
-    if local:
-        link = Path(local) / "Microsoft" / "WinGet" / "Links" / f"{name}.exe"
-        if link.is_file():
-            return str(link)
-    return None
 
 
 @dataclass(frozen=True)
@@ -53,16 +37,13 @@ def detect_gpu() -> Gpu | None:
     if not program:
         return None
     try:
-        result = subprocess.run(
+        result = run_program(
             [program, "--query-gpu=name,memory.total,memory.free", "--format=csv,noheader,nounits"],
-            capture_output=True,
-            text=True,
             timeout=15,
-            creationflags=NO_WINDOW,
         )
-    except (OSError, subprocess.SubprocessError):
+    except ProgramError:
         return None
-    return parse_gpu(result.stdout) if result.returncode == 0 else None
+    return parse_gpu(result.stdout.decode("utf-8", "replace")) if result.returncode == 0 else None
 
 
 def library_dirs(extra: Iterable[Path] = ()) -> list[Path]:

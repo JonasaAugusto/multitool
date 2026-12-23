@@ -5,11 +5,14 @@ Só envia mensagens (tipo, valor) pela fila. Não acessa o banco nem grava arqui
 
 from __future__ import annotations
 
+import signal
 from pathlib import Path
 from typing import Any
 
 
 def run(queue: Any, options: dict[str, Any]) -> None:
+    # Num terminal, o Ctrl+C chega também aqui; quem encerra este processo é o principal.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
         queue.put(("done", _transcribe(queue, options)))
     except MemoryError:
@@ -19,13 +22,13 @@ def run(queue: Any, options: dict[str, Any]) -> None:
 
 
 def _transcribe(queue: Any, options: dict[str, Any]) -> dict[str, Any]:
-    from featherbox.tools.transcricao import audio, system
+    from . import audio, system
 
     queue.put(("stage", "Lendo o áudio…"))
     samples = audio.decode(options["ffmpeg"], Path(options["source"]))
 
     system.register_cuda_libraries(Path(d) for d in options.get("cuda_dirs", ()))
-    from featherbox.tools.transcricao import engine
+    from . import engine
 
     attempts = [(options["device"], options["compute_type"])]
     if options.get("cpu_fallback") and options["device"] == "cuda":

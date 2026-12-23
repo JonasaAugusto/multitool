@@ -11,7 +11,14 @@ import threading
 import zipfile
 from pathlib import Path
 
-from featherbox.tools.transcricao import model
+from featherbox_kit.download import (
+    DownloadCancelled,
+    ModelError,
+    ModelFile,
+    Progress,
+    check_space,
+    fetch,
+)
 
 PACKAGE = "nvidia-cublas-cu12"
 VERSION = "12.9.2.10"
@@ -23,7 +30,7 @@ URL = (
     "fc9a0e985249d873150276d5afb02e39a66817fedbf1a385724393e505ed/"
     "nvidia_cublas_cu12-12.9.2.10-py3-none-win_amd64.whl"
 )
-WHEEL = model.ModelFile(
+WHEEL = ModelFile(
     "nvidia_cublas_cu12-12.9.2.10-py3-none-win_amd64.whl",
     553162896,
     "623f43027d40d44ceadf0043f002bd25cf353e8f13ce90b9a87057019f560661",
@@ -46,14 +53,14 @@ def remove(models_dir: Path) -> None:
 
 def install(
     destination: Path,
-    progress: model.Progress,
+    progress: Progress,
     cancel: threading.Event,
     *,
     url: str = URL,
-    wheel: model.ModelFile = WHEEL,
+    wheel: ModelFile = WHEEL,
 ) -> Path:
     """Baixa o pacote, extrai as DLLs e a licença e apaga o pacote. Bloqueia."""
-    model.fetch(destination, [(url, wheel)], progress, cancel)
+    fetch(destination, [(url, wheel)], progress, cancel)
     package = destination / wheel.name
     progress.stage = "Extraindo as bibliotecas…"
     try:
@@ -66,18 +73,18 @@ def install(
                     wanted[name] = info
             missing = [n for n in LIBRARIES if n not in wanted]
             if missing:
-                raise model.ModelError(f"O pacote não contém {', '.join(missing)}.")
-            model.check_space(destination, sum(i.file_size for i in wanted.values()))
+                raise ModelError(f"O pacote não contém {', '.join(missing)}.")
+            check_space(destination, sum(i.file_size for i in wanted.values()))
             for name, info in wanted.items():
                 partial = destination / f"{name}.part"
                 with archive.open(info) as source, partial.open("wb") as target:
                     while block := source.read(1024 * 1024):
                         if cancel.is_set():
-                            raise model.DownloadCancelled("Instalação interrompida.")
+                            raise DownloadCancelled("Instalação interrompida.")
                         target.write(block)
                 partial.replace(destination / name)
     except (zipfile.BadZipFile, OSError) as error:
-        raise model.ModelError(f"Não foi possível extrair o pacote: {error}") from error
+        raise ModelError(f"Não foi possível extrair o pacote: {error}") from error
     finally:
         for leftover in destination.glob("*.dll.part"):
             leftover.unlink(missing_ok=True)
