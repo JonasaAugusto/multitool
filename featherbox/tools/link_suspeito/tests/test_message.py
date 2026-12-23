@@ -1,5 +1,7 @@
 """Mensagens inventadas, montadas aqui mesmo. Marcas aparecem só como texto de comparação."""
 
+import base64
+import quopri
 import socket
 import time
 
@@ -154,3 +156,148 @@ def test_worst_accepted_size_ends_in_seconds():
     start = time.perf_counter()
     message.inspect(nested(19, b"--x\r\n" * 900_000))
     assert time.perf_counter() - start < 20
+
+
+# --- links do corpo
+
+
+def page(body: str, **headers) -> bytes:
+    return mail(body, "text/html; charset=utf-8", **headers)
+
+
+@pytest.mark.parametrize(
+    ("body", "code", "level"),
+    [
+        ('<a href="https://exemplo.xyz/a">www.banco.com.br</a>', "text_mismatch", 3),
+        (
+            "<A HREF=https://exemplo.xyz>Acesse <b>https://banco.com.br/x</b></A>",
+            "text_mismatch",
+            3,
+        ),
+        ('<a href="https://exemplo.xyz"><img alt="www.banco.com.br"></a>', "text_mismatch", 3),
+        ('<a href="https://exemplo.xyz">www.ban\u200bco.com.br</a>', "text_mismatch", 3),
+        ('<a title="a>b" href="https://exemplo.xyz">banco.com.br</a>', "text_mismatch", 3),
+        ('<a href="&#104;ttps://exemplo.xyz">banco.com.br', "text_mismatch", 3),
+        ('<base href="https://exemplo.xyz/"><a href="a">banco.com.br</a>', "text_mismatch", 3),
+        ('<!--><a href="https://exemplo.xyz">banco.com.br</a>-->', "text_mismatch", 3),
+        ('<a href="javascript:x()">abrir</a>', "dangerous_scheme", 3),
+        ('<map><area href="http://127.1/"></map>', "hidden_ip", 3),
+        ('<meta http-equiv="refresh" content="0; url=http://127.1/">', "hidden_ip", 3),
+        ('<form action="https://exemplo.xyz"><input name=x></form>', "form", 2),
+        ('<form><input type="Password"></form>', "form", 3),
+        ("<script>location='https://exemplo.xyz'</script>", "script", 2),
+        ('<a href="https://exemplo.xyz" x="' + "a" * 9000 + '">oi</a>', "huge_tag", 2),
+    ],
+)
+def test_html_body(body, code, level):
+    assert levels(page(body))[code] == level
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<a href="https://click.exemplo.com.br/r?id=1">www.exemplo.com.br</a>',
+        '<a href="https://www.exemplo.com.br/">Ver ofertas</a><a href="#topo">topo</a>',
+        '<a href="mailto:oi@exemplo.com.br">oi@exemplo.com.br</a>',
+        '<a href="https://exemplo.com.br/nota">nota.pdf</a>',
+        '<img src="http://127.1/pixel.gif"><style>a{background:url(http://127.1)}</style>',
+        '<!-- <a href="http://127.1">x</a> --><title><a href="http://127.1">x</a></title>',
+        '<script type="application/ld+json">{"@type":"Order"}</script>',
+        '<img src="data:image/png;base64,' + "A" * 50_000 + '">',
+        "2 < 3 & 5 > 4",
+    ],
+)
+def test_ordinary_html_has_no_finding(body):
+    assert levels(page(body)) == {}
+
+
+def test_tracked_link_of_a_newsletter_is_light():
+    body = '<a href="https://u1.ct.sendgrid.net/ls/click?upn=x">www.exemplo.com.br</a>'
+    assert levels(page(body)) == {"text_mismatch": 1}
+    assert levels(page(body.replace("exemplo", "banco")))["text_mismatch"] == 3
+
+
+@pytest.mark.parametrize(
+    "charset", ["latin-1", "utf-8", "nao-existe", "punycode", "zlib", "utf-16"]
+)
+@pytest.mark.parametrize("encoding", ["8bit", "base64", "quoted-printable", "x-uuencode", "outra"])
+def test_encodings_do_not_break(charset, encoding):
+    text = "Acesse já http://127.1/ação e pronto"
+    raw = text.encode("latin-1" if charset == "latin-1" else "utf-8")
+    if encoding == "base64":
+        raw = base64.encodebytes(raw)
+    elif encoding == "quoted-printable":
+        raw = quopri.encodestring(raw)
+    kind = f"text/plain; charset={charset}"
+    report = message.inspect(mail(raw, kind, Content_Transfer_Encoding=encoding))
+    if encoding in ("8bit", "base64", "quoted-printable") and charset != "utf-16":
+        assert [item.code for item in report.findings] == ["hidden_ip", "internal", "not_encrypted"]
+        assert report.links == ("http://127.1/ação",)
+    if charset in ("nao-existe", "punycode", "zlib"):
+        assert any("codificação" in item for item in report.warnings)
+
+
+def test_links_inside_nested_parts():
+    inner = "Content-Type: multipart/alternative; boundary=c\r\n\r\n--c\r\n\r\nvazio\r\n--c\r\n"
+    link = base64.b64encode(b'<a href="https://exemplo.xyz">www.banco.com.br</a>').decode()
+    inner += f"Content-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n\r\n{link}\r\n--c--"
+    forwarded = f"Content-Type: message/rfc822\r\n\r\nFrom: b@exemplo.com\r\n{inner}"
+    data = mail(f"--b\r\n{forwarded}\r\n--b--", "multipart/mixed; boundary=b")
+    assert levels(data)["text_mismatch"] == 3
+
+
+def test_link_limit():
+    body = "\n".join(f"https://exemplo.com/{index}" for index in range(2000))
+    report = message.inspect(mail(body))
+    assert len(report.links) == message.MAX_LINKS
+    assert any("500 links" in item for item in report.warnings)
+
+
+HOSTILE = [
+    "<a ",
+    "<!--",
+    "<![CDATA[",
+    "<!",
+    "<?",
+    "</a",
+    "<a href='",
+    '<a href="x">',
+    "<script>",
+    "&",
+    "&#",
+    "<",
+    "<a b=",
+    "<style></",
+    "<!--->",
+    "<title>",
+    "<a/",
+    "<a x='y' ",
+    '"',
+    '="',
+    "<a>",
+    "<a href=x ",
+    "www.",
+    "http://",
+    "a.",
+    "&#9999999",
+    "\u202e",
+    "<form>",
+    "=?",
+    "<a href=http://",
+    " ",
+    "www.a@",
+]
+
+
+@pytest.mark.parametrize("piece", HOSTILE)
+def test_hostile_html_ends_quickly(piece):
+    text = piece * (message.MAX_TEXT // len(piece))
+    links.inspect("exemplo.com")
+    for data in (page(text), page(f"<a href='https://exemplo.xyz'>{text}</a>"), mail(text)):
+        start = time.perf_counter()
+        message.inspect(data)
+        assert time.perf_counter() - start < 6
+
+
+def test_giant_character_code():
+    message.inspect(page("&#" + "9" * 10_000 + ";<a href='&#" + "9" * 5000 + ";'>x</a>"))

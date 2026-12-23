@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import email.header
 import email.utils
+import html
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.feedparser import BytesFeedParser
 from email.message import Message
 from email.policy import Compat32
+from html.parser import HTMLParser
+from urllib.parse import urljoin
 
 from . import links
 from .findings import Finding, InputError, drop_hidden, has_bidi, merge, visible
@@ -23,6 +26,10 @@ MAX_LINES = 1_000_000
 MAX_PARTS = 300
 MAX_DEPTH = 20
 MAX_HEADER = 4000
+MAX_LINKS = 500
+MAX_TEXT = 2_000_000  # caracteres do corpo, somando as partes
+MAX_TAG = 8000
+MAX_TAGS = 20_000
 
 # Servem a qualquer pessoa: o domínio não diz nada sobre quem escreve.
 FREE_MAIL = frozenset(
@@ -308,6 +315,322 @@ def _auth_findings(main: Message) -> tuple[list[Finding], list[str]]:
     return [Finding("auth_fail", level, title, _AUTH_NOTE, ", ".join(sorted(failed)))], []
 
 
+# --- corpo
+
+
+@dataclass
+class _Body:
+    """O que interessa do corpo: texto, links com o que a pessoa lê neles e formulários."""
+
+    text: list[str] = field(default_factory=list)
+    links: dict[tuple[str, str], None] = field(
+        default_factory=dict
+    )  # (destino, texto), sem repetir
+    form: bool = False
+    password: bool = False
+    script: bool = False
+    huge_tag: str = ""
+    warnings: list[str] = field(default_factory=list)
+
+    def add_link(self, target: str, text: str = "") -> None:
+        target = target.strip()
+        if target and not target.startswith("#"):
+            self.links.setdefault((target, " ".join(text.split())[:500]))
+
+
+class _Tag(HTMLParser):
+    """Nome e atributos de uma única marcação."""
+
+    name = ""
+
+    def __init__(self, source: str):
+        super().__init__(convert_charrefs=True)
+        self.attributes: dict[str, str] = {}
+        self.feed(source)
+
+    def handle_starttag(self, tag, attrs):
+        self.name = tag
+        for key, value in attrs:
+            self.attributes.setdefault(key, value or "")
+
+
+_TAG_NAME = re.compile(r"<(/?)([a-z][a-z0-9:-]{0,40})", re.IGNORECASE)
+_TAG_STOP = re.compile("[\"'>]")
+_COMMENT_END = re.compile(r"--!?>")
+_RAW_END = {
+    name: re.compile(rf"</{name}\b", re.IGNORECASE)
+    for name in ("script", "style", "title", "textarea", "xmp", "noembed", "noframes")
+}
+_WANTED = frozenset("a area form input button script iframe meta base img".split())
+
+
+def _tag_end(source: str, start: int) -> int:
+    """Posição depois do ">" que fecha a marcação, sem contar os que estão entre aspas; ou -1."""
+    position = start
+    while match := _TAG_STOP.search(source, position):
+        if match[0] == ">":
+            return match.end()
+        position = match.end()
+        if source[max(start, match.start() - 40) : match.start()].rstrip().endswith("="):
+            position = source.find(match[0], position) + 1
+            if not position:
+                return -1
+    return -1
+
+
+def _unescape(text: str) -> str:
+    try:
+        return html.unescape(text)
+    except ValueError:  # código numérico com milhares de dígitos
+        return text
+
+
+def read_html(source: str, body: _Body) -> None:
+    """Acha links, textos e formulários.
+
+    O ``html.parser`` leva minutos com milhares de "<a " sem fechamento. Por isso o texto é dividido
+    aqui, em uma passada, e ele só recebe uma marcação completa e curta por vez.
+    """
+    anchor: str | None = None
+    label: list[str] = []
+    base = ""
+    position = wanted = 0
+
+    def close_anchor() -> None:
+        nonlocal anchor
+        if anchor is not None:
+            body.add_link(anchor, "".join(label))
+        anchor = None
+        label.clear()
+
+    def add_text(text: str) -> None:
+        text = _unescape(text)
+        body.text.append(text)
+        if anchor is not None:
+            label.append(text)
+
+    while (start := source.find("<", position)) >= 0:
+        add_text(source[position:start])
+        if source.startswith("<!--", start):
+            end = _COMMENT_END.search(source, start + 2)
+            position = end.end() if end else len(source)
+            continue
+        match = _TAG_NAME.match(source, start)
+        if not match and source[start + 1 : start + 2] not in ("!", "?", "/"):
+            add_text("<")
+            position = start + 1
+            continue
+        end = _tag_end(source, match.end()) if match else source.find(">", start) + 1
+        if end <= 0:
+            body.warnings.append("O HTML termina no meio de uma marcação; o resto foi ignorado.")
+            position = len(source)
+            break
+        position = end
+        if not match:
+            continue
+        closing, name = match[1], match[2].lower()
+        if closing:
+            if name == "a":
+                close_anchor()
+            elif name in ("p", "div", "td", "tr", "li", "table"):
+                add_text(" ")
+            continue
+        if name in ("br", "p", "div", "td", "li"):
+            add_text(" ")
+        if name in _WANTED:
+            wanted += 1
+            if wanted > MAX_TAGS:
+                body.huge_tag = f"mais de {MAX_TAGS} links e campos"
+                body.warnings.append("O HTML tem marcações demais; só o começo foi analisado.")
+                position = len(source)
+                break
+            if end - start > MAX_TAG:
+                if name not in ("img", "script"):  # imagem embutida passa disso normalmente
+                    body.huge_tag = f"marcação {name} enorme"
+                if name == "a":
+                    close_anchor()
+                continue
+            tag = _read_tag(source[start:end])
+            get = tag.attributes.get if tag else {}.get
+            if name == "base" and not base:
+                base = get("href", "")
+            elif name in ("a", "area"):
+                close_anchor()
+                target = get("href", "")
+                if name == "a":
+                    anchor = _resolve(base, target)
+                    label.append("")
+                else:
+                    body.add_link(_resolve(base, target), get("alt", ""))
+            elif name == "form":
+                body.form = True
+                body.add_link(_resolve(base, get("action", "")))
+            elif name in ("input", "button"):
+                body.password |= get("type", "").strip().lower() == "password"
+                body.add_link(_resolve(base, get("formaction", "")))
+            elif name == "script":
+                body.script |= "ld+json" not in get("type", "").lower()  # dados, e não programa
+            elif name == "iframe":
+                body.add_link(_resolve(base, get("src", "")))
+            elif name == "meta" and get("http-equiv", "").strip().lower() == "refresh":
+                body.add_link(get("content", "").partition("=")[2].strip("'\" "))
+            elif name == "img" and anchor is not None:
+                label.append(f" {get('alt', '')} ")
+        if name in _RAW_END:
+            found = _RAW_END[name].search(source, position)
+            position = found.start() if found else len(source)
+    add_text(source[position:])
+    close_anchor()
+
+
+def _read_tag(source: str) -> _Tag | None:
+    try:
+        return _Tag(source)
+    except (ValueError, AssertionError):
+        return None
+
+
+def _resolve(base: str, target: str) -> str:
+    """Um link relativo só leva a algum lugar se o e-mail definir o endereço de base."""
+    target = target.strip()
+    if base and target and not re.match(r"[a-z][a-z0-9+.\-]*:|#", target, re.IGNORECASE):
+        try:
+            return urljoin(base, target)
+        except ValueError:
+            return target
+    return target
+
+
+_PLAIN_LINK = re.compile(
+    r"\b(?:https?|hxxps?|ftp):[/\\]{2}[^\s<>\"]{1,8000}|\bwww\.[^\s<>\"]{3,8000}", re.IGNORECASE
+)
+
+
+def read_plain(text: str, body: _Body) -> None:
+    body.text.append(text)
+    for match in _PLAIN_LINK.finditer(text):
+        if len(body.links) > MAX_LINKS:
+            break
+        body.add_link(match[0].rstrip(".,;:!?)]}'*_"))
+
+
+def _is_attachment(part: Message) -> bool:
+    disposition = _header(part, "Content-Disposition").lower()
+    return disposition.startswith("attachment") or not part.get_content_type().startswith("text/")
+
+
+def read_body(parts: list[_Part]) -> _Body:
+    body = _Body()
+    room = MAX_TEXT
+    for part in parts:
+        if part.is_multipart() or _is_attachment(part):
+            continue
+        try:
+            raw = part.get_payload(decode=True) or b""
+        except (ValueError, LookupError, AssertionError):
+            body.warnings.append("Uma parte do texto não pôde ser decodificada.")
+            continue
+        charset = part.get_param("charset")
+        text, known = decode_bytes(raw, charset if isinstance(charset, str) else None)
+        if not known:
+            body.warnings.append("O e-mail usa uma codificação de texto desconhecida.")
+        if len(text) > room:
+            body.warnings.append("O texto é longo demais; só o começo foi analisado.")
+        text, room = text[:room], max(0, room - len(text))
+        if part.get_content_type() == "text/html":
+            read_html(text, body)
+        else:
+            read_plain(text, body)
+    body.warnings = list(dict.fromkeys(body.warnings))
+    return body
+
+
+_SHOWN_SITE = re.compile(
+    r"(?:https?:[/\\]{2})?((?:[\w-]{1,63}\.){1,8}[^\W\d_]{2,24})(?![\w@])(?::\d+)?(?:[/?#]\S*)?",
+    re.IGNORECASE,
+)
+
+
+def _shown_domain(text: str) -> str:
+    """Domínio que a pessoa lê no link; vazio se o texto não for um endereço."""
+    text = drop_hidden(text).strip(" .,;:!()[]<>\"'")
+    match = _SHOWN_SITE.fullmatch(text) or re.search(
+        r"(?<![\w@.])(?:https?:[/\\]{2}|(?=www\.))((?:[\w-]{1,63}\.){1,8}[^\W\d_]{2,24})",
+        text,
+        re.I,
+    )
+    if not match:
+        return ""
+    domain = links.split_domain(links.normalize_host(match[1]))
+    return domain.registered if domain.suffix else ""
+
+
+def _mismatch(text: str, report: links.Report, sender: str) -> Finding | None:
+    shown = _shown_domain(text)
+    if not shown or not report.domain or shown == report.domain:
+        return None
+    tracked = report.domain in MAILERS and shown == sender
+    return Finding(
+        "text_mismatch",
+        1 if tracked else 3,
+        "O texto do link mostra um site e leva a outro",
+        "É o truque mais usado em e-mail falso: a pessoa lê um endereço conhecido e abre outro."
+        + (" Aqui o destino é uma empresa de envio de boletins, o que é comum." if tracked else ""),
+        f"mostra {visible(shown)}, leva a {visible(report.domain)}",
+    )
+
+
+def _body_findings(body: _Body, sender: str) -> tuple[list[Finding], list[str]]:
+    found, shown = [], []
+    if len(body.links) > MAX_LINKS:
+        body.warnings.append(f"Só os primeiros {MAX_LINKS} links foram analisados.")
+    for target, text in list(body.links)[:MAX_LINKS]:
+        try:
+            report = links.inspect(target)
+        except InputError:  # link relativo ou texto solto: não leva a lugar nenhum
+            continue
+        if not report.domain and not report.findings:
+            continue
+        shown.append(report.subject)
+        found += report.findings
+        mismatch = _mismatch(text, report, sender)
+        if mismatch:
+            found.append(mismatch)
+    if body.form:
+        found.append(
+            Finding(
+                "form",
+                3 if body.password else 2,
+                "Formulário para preencher dentro do e-mail",
+                "O que for digitado vai direto para quem enviou. Empresas pedem que você entre no "
+                "site ou no aplicativo.",
+                "com campo de senha" if body.password else "formulário no HTML",
+            )
+        )
+    if body.script:
+        found.append(
+            Finding(
+                "script",
+                2,
+                "Programa embutido no e-mail",
+                "Mensagens comuns não trazem código; os leitores de e-mail o bloqueiam. Ele não "
+                "foi executado aqui.",
+                "marcação script no HTML",
+            )
+        )
+    if body.huge_tag:
+        found.append(
+            Finding(
+                "huge_tag",
+                2,
+                "HTML exagerado",
+                "Parte dele não pôde ser conferida, e isso pode servir para esconder um link.",
+                body.huge_tag,
+            )
+        )
+    return found, shown
+
+
 def inspect(data: bytes) -> Report:
     """Indícios de uma mensagem. ``InputError`` se não for um e-mail ou passar dos limites."""
     parts, findings, warnings = parse(data)
@@ -317,11 +640,15 @@ def inspect(data: bytes) -> Report:
     failures, notes = _auth_findings(main)
     findings += failures
     warnings += notes
+    body = read_body(parts)
+    more, addresses = _body_findings(body, _domain(address))
+    findings += more
+    warnings += body.warnings
     sender = f"{shown} <{address}>" if shown else address
     return Report(
         visible(decode_words(_header(main, "Subject"))),
         visible(sender),
         merge(findings),
-        (),
+        tuple(dict.fromkeys(addresses)),
         tuple(warnings),
     )
