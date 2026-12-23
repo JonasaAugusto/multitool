@@ -158,6 +158,11 @@ class ToolContext:
         return DeepSeekModel.PRO if self.manifest.ai_model == "pro" else DeepSeekModel.FLASH
 
     @property
+    def unsaved_note(self) -> str:
+        """O que a tela diz sobre o arquivo que o usuário não salvar."""
+        return "Se não salvar, o arquivo fica na Lixeira até expirar."
+
+    @property
     def data_restored(self) -> Event:
         """Avisa, sem argumentos, que um backup trocou os dados e as configurações.
 

@@ -214,6 +214,12 @@ def test_app_only_members_do_nothing(context):
     assert context.confirm_change() is None
 
 
+def test_unsaved_note_says_what_happens_in_each_place(context, tool_context):
+    assert context.unsaved_note == "Se não salvar, o arquivo é apagado ao fechar a janela."
+    app = tool_context("qr_code").unsaved_note
+    assert app == "Se não salvar, o arquivo fica na Lixeira até expirar."
+
+
 def test_models_folder_is_created_on_access(tmp_path, monkeypatch):
     monkeypatch.setattr(host, "_local_data_dir", lambda: tmp_path)
     context = StandaloneContext("exemplo")

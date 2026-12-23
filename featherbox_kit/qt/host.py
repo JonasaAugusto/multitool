@@ -228,6 +228,8 @@ class StandaloneContext:
         self.data: DataStore = MemoryData() if data is None else data
         self.settings = SimpleNamespace(**(settings or {}))
         self.data_restored = Event()  # emit()
+        # O que acontece com o arquivo que o usuário não salvar; no Featherbox, o texto é outro.
+        self.unsaved_note = "Se não salvar, o arquivo é apagado ao fechar a janela."
         self.ai_model = ai_model
         self.signal: tuple[str, str] | None = None
         self.on_notify: Callable[[str, str], None] | None = None
