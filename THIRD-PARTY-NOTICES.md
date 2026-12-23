@@ -169,6 +169,8 @@ terceiros, quem converteu só mudou o formato do arquivo.
 |---|---|---|---|---|
 | Whisper large-v3 | OpenAI | MIT no [repositório do autor](https://github.com/openai/whisper); a página da OpenAI no Hugging Face indica Apache-2.0 | conversão de terceiro para CTranslate2: [Systran/faster-whisper-large-v3](https://huggingface.co/Systran/faster-whisper-large-v3/tree/edaa852ec7e145841d8ffdb056a99866b5f0a478) @ `edaa852e` | transcricao |
 | multilingual-e5-small | Liang Wang e outros (intfloat) | MIT | do autor: [intfloat/multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3) @ `614241f6` | busca inteligente |
+| Real-ESRGAN `realesr-general-x4v3` | Xintao Wang ([Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)) | BSD-3-Clause | conversão de terceiro para ONNX: [Heliosoph/realesrgan-onnx](https://huggingface.co/Heliosoph/realesrgan-onnx/tree/488e5dda07333179f229a6205d92135eea4c25e9) @ `488e5dda` | ampliar_imagem |
+| Real-ESRGAN `RealESRGAN_x4plus` | Xintao Wang ([Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)) | BSD-3-Clause | conversão de terceiro para ONNX: [SceneWorks/real-esrgan-onnx](https://huggingface.co/SceneWorks/real-esrgan-onnx/tree/09f741bac80a246b407da3ee902bf5f3291b602f) @ `09f741ba` | ampliar_imagem |
 
 ## O que não é distribuído
 
