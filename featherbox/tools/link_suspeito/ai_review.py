@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import re
 
-from .findings import unlink, visible
+from featherbox_kit.sensitive import find_sensitive
+
+from .findings import InputError, drop_hidden, unlink, visible
 from .logic import Analysis
 
 MAX_BODY = 4000
+MAX_OUTGOING = 20_000
 MAX_ITEMS = 20  # links e anexos citados
 
 _WEB_START = r"[a-z][a-z0-9+.\-]{0,20}:[/\\]+"
@@ -117,3 +120,24 @@ def prepare(analysis: Analysis, message_text: str = "") -> str:
         body = body[: MAX_BODY - 1] + "…"
     body = "\n".join(visible(line, MAX_BODY) for line in body.splitlines())
     return f"{head}\n\nMensagem:\n{body}"
+
+
+class SecretFound(InputError):
+    """O texto parece conter senha ou chave. A mensagem diz onde, sem mostrar o valor."""
+
+
+def check_outgoing(text: str) -> None:
+    """Recusa o texto final se houver segredo reconhecido. Não reconhece todos."""
+    if not text.strip():
+        raise InputError("O texto está vazio.")
+    if len(text) > MAX_OUTGOING:
+        raise InputError(f"O texto passa do limite de {MAX_OUTGOING} caracteres.")
+    # Um caractere invisível no meio de "senha" enganaria o detector, mas não quem lê.
+    found = {(item.line, item.kind) for item in find_sensitive(text)}
+    found |= {(item.line, item.kind) for item in find_sensitive(drop_hidden(text))}
+    if found:
+        places = "; ".join(f"linha {line}: {kind}" for line, kind in sorted(found)[:5])
+        raise SecretFound(
+            f"Nada foi enviado: o texto parece ter senha ou chave ({places}). Apague e tente de "
+            "novo."
+        )

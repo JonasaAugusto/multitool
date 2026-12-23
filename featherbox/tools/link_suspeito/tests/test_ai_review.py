@@ -91,3 +91,35 @@ def test_hostile_text_does_not_take_long(piece):
     started = time.perf_counter()
     ai_review.mask(piece * (20_000 // len(piece)))
     assert time.perf_counter() - started < 2
+
+
+SECRETS = [
+    ("oi\nsenha: Abc12345", "linha 2: senha ou token", "Abc12345"),
+    ("sen\u200bha: Abc12345", "linha 1: senha ou token", "Abc12345"),
+    ("x eyJhbGciOi.eyJzdWIiOi.c2VjcmV0", "linha 1: token JWT", "eyJzdWIiOi"),
+]
+
+
+@pytest.mark.parametrize(("text", "place", "secret"), SECRETS)
+def test_secret_is_refused_without_being_shown(text, place, secret):
+    with pytest.raises(ai_review.SecretFound) as stop:
+        ai_review.check_outgoing(text)
+    assert place in str(stop.value) and secret not in str(stop.value)
+
+
+def test_secret_in_an_email_survives_the_preparation_and_is_refused():
+    text = ai_review.prepare(email("Sua sen\u200bha: Abc12345"))
+    with pytest.raises(ai_review.SecretFound):
+        ai_review.check_outgoing(text)
+
+
+def test_prepared_text_without_secrets_is_accepted():
+    link = "https://a.com/?senha=Abc12345&token=Zk93jfkA"
+    ai_review.check_outgoing(ai_review.prepare(logic.analyze_link(link)))
+    ai_review.check_outgoing(ai_review.prepare(email(f"Entre em {link} e troque sua senha.")))
+
+
+@pytest.mark.parametrize("text", ["", " \n", "a" * (ai_review.MAX_OUTGOING + 1)])
+def test_empty_or_huge_text_is_refused(text):
+    with pytest.raises(logic.InputError):
+        ai_review.check_outgoing(text)
