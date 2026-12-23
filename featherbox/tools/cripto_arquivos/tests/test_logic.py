@@ -188,3 +188,129 @@ def test_replacing_keeps_the_old_file_until_the_end(source, out, monkeypatch):
 def test_folder_is_not_a_file(tmp_path):
     with pytest.raises(logic.CryptoFileError, match="arquivo comum"):
         encrypt(tmp_path, tmp_path / "a.age")
+
+
+# -- decifrar -----------------------------------------------------------------------
+@pytest.fixture
+def sealed(tmp_path):
+    """Um .age pronto; no fim, o teste confere que ele não mudou."""
+    folder = tmp_path / "cifrado"
+    folder.mkdir()
+    path = folder / "foto.png.age"
+    with open(path, "wb") as file, age.encrypting(file, PASSWORD, log_n=LOG_N) as writer:
+        writer.write(LARGE)
+    before = path.read_bytes()
+    yield path
+    assert [p.name for p in folder.iterdir()] == [path.name] and path.read_bytes() == before
+
+
+def rewritten(tmp_path, data):
+    path = tmp_path / "outro.age"
+    path.write_bytes(data)
+    return path
+
+
+@pytest.mark.parametrize("content", [b"", b"x", os.urandom(5 << 20)], ids=["0", "1", "5 MB"])
+def test_round_trip(tmp_path, content):
+    (tmp_path / "a.bin").write_bytes(content)
+    encrypt(tmp_path / "a.bin", tmp_path / "a.age")
+    logic.save_decrypted(tmp_path / "a.age", tmp_path / "b.bin", PASSWORD)
+    assert (tmp_path / "b.bin").read_bytes() == content
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.age", "a.bin", "b.bin"]
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("foto.png.age", "foto.png"),
+        ("FOTO.AGE", "FOTO"),
+        ("foto.png", "foto-decifrado.png"),
+        ("foto", "foto-decifrado"),
+        ("foto..age", "foto"),
+        (" .age", "decifrado"),
+    ],
+)
+def test_suggested_name_when_decrypting(name, expected):
+    assert logic.decrypted_name(name) == expected
+
+
+def test_wrong_password_leaves_nothing(sealed, out):
+    with pytest.raises(age.WrongPassword) as caught:
+        logic.save_decrypted(sealed, out / "foto.png", "outra senha fictícia")
+    assert "fictícia" not in str(caught.value) and not list(out.iterdir())
+
+
+@pytest.mark.parametrize("size", [10, 170, 200, 70_000, 65_536 * 2 + 200, -1])
+def test_cut_file_leaves_nothing(sealed, out, tmp_path, size):
+    cut = rewritten(tmp_path, sealed.read_bytes()[:size])
+    with pytest.raises(age.AgeError):
+        logic.save_decrypted(cut, out / "foto.png", PASSWORD)
+    assert not list(out.iterdir())
+
+
+def test_file_cut_between_blocks_leaves_nothing(sealed, out, tmp_path):
+    """Todos os blocos presentes são autênticos: só falta o final."""
+    data = sealed.read_bytes()
+    header = data.index(b"\n", data.index(b"\n---") + 1) + 1
+    cut = rewritten(tmp_path, data[: header + 16 + 2 * (65_536 + 16)])
+    with pytest.raises(age.PayloadError):
+        logic.save_decrypted(cut, out / "foto.png", PASSWORD)
+    assert not list(out.iterdir())
+
+
+@pytest.mark.parametrize("position", [1000, 150_000, -1])
+def test_altered_block_leaves_nothing(sealed, out, tmp_path, position):
+    data = bytearray(sealed.read_bytes())
+    data[position] ^= 1
+    with pytest.raises(age.PayloadError):
+        logic.save_decrypted(rewritten(tmp_path, data), out / "foto.png", PASSWORD)
+    assert not list(out.iterdir())
+
+
+def test_data_after_the_end_leaves_nothing(sealed, out, tmp_path):
+    longer = rewritten(tmp_path, sealed.read_bytes() + b"x")
+    with pytest.raises(age.PayloadError):
+        logic.save_decrypted(longer, out / "foto.png", PASSWORD)
+    assert not list(out.iterdir())
+
+
+@pytest.mark.parametrize("fault", [{"limit": 10}, {"limit": 150_000}, {"flush": True}])
+def test_full_disk_while_decrypting_leaves_nothing(sealed, out, monkeypatch, fault):
+    break_writes(monkeypatch, **fault)
+    with pytest.raises(OSError):
+        logic.save_decrypted(sealed, out / "foto.png", PASSWORD)
+    assert not list(out.iterdir())
+
+
+def test_decrypted_file_damaged_on_disk_is_not_delivered(sealed, out, monkeypatch):
+    flush = logic.flush_to_disk
+
+    def damage(file):
+        flush(file)
+        with open(file.name, "r+b") as other:
+            other.write(b"!")
+
+    monkeypatch.setattr(logic, "flush_to_disk", damage)
+    with pytest.raises(logic.CryptoFileError, match="não confere"):
+        logic.save_decrypted(sealed, out / "foto.png", PASSWORD)
+    assert not list(out.iterdir())
+
+
+def test_decrypting_does_not_overwrite(sealed, out, monkeypatch):
+    monkeypatch.setattr(age, "_wrap_key", lambda *_: pytest.fail("derivou a chave"))
+    (out / "foto.png").write_bytes(b"antigo")
+    with pytest.raises(FileExistsError):
+        logic.save_decrypted(sealed, out / "foto.png", PASSWORD)
+    with pytest.raises(logic.CryptoFileError, match="próprio original"):
+        logic.save_decrypted(sealed, sealed, PASSWORD, replace=True)
+    assert (out / "foto.png").read_bytes() == b"antigo"
+
+
+def test_high_cost_is_refused_until_accepted(sealed, out, tmp_path, monkeypatch):
+    costly = rewritten(tmp_path, sealed.read_bytes().replace(b" 10\n", b" 21\n", 1))
+    with pytest.raises(age.HighCost, match="2 GiB"):
+        logic.save_decrypted(costly, out / "foto.png", PASSWORD)
+    monkeypatch.setattr(age, "_wrap_key", lambda *_: bytes(32))  # sem gastar 2 GiB
+    with pytest.raises(age.WrongPassword):
+        logic.save_decrypted(costly, out / "foto.png", PASSWORD, allow_high_cost=True)
+    assert not list(out.iterdir())

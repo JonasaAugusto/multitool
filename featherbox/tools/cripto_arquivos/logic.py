@@ -5,14 +5,14 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import BinaryIO
 
 from featherbox_kit.files import same_file, saving_to
 
-from .age_format import CHUNK, DEFAULT_LOG_N, AgeError, Writer, decrypting, encrypting
+from .age_format import CHUNK, DEFAULT_LOG_N, AgeError, Reader, Writer, decrypting, encrypting
 
 SUFFIX = ".age"
 Saving = Callable[..., AbstractContextManager[Path]]  # saving_to, do kit ou de ctx.files
@@ -47,6 +47,13 @@ def encrypted_name(source: Path) -> str:
     return f"{Path(source).name}{SUFFIX}"
 
 
+def decrypted_name(source: Path) -> str:
+    source = Path(source)
+    if source.suffix.lower() == SUFFIX:
+        return source.stem.rstrip(" .") or "decifrado"
+    return f"{source.stem}-decifrado{source.suffix}"
+
+
 def save_encrypted(
     source: Path,
     destination: Path,
@@ -62,6 +69,21 @@ def save_encrypted(
         encrypt_file(source, partial, password, log_n=log_n)
 
 
+def save_decrypted(
+    source: Path,
+    destination: Path,
+    password: str,
+    *,
+    replace: bool = False,
+    saving: Saving = saving_to,
+    allow_high_cost: bool = False,
+) -> None:
+    """Decifra ``source`` em ``destination``, que só passa a existir se ele estiver inteiro."""
+    refuse_same(source, destination)
+    with saving(destination, replace=replace) as partial:
+        decrypt_file(source, partial, password, allow_high_cost=allow_high_cost)
+
+
 def encrypt_file(source: Path, partial: Path, password: str, *, log_n: int = DEFAULT_LOG_N) -> None:
     """Cifra ``source`` em ``partial``, um arquivo novo que quem chama apaga em caso de erro."""
     with open_source(source) as original:
@@ -74,6 +96,21 @@ def encrypt_file(source: Path, partial: Path, password: str, *, log_n: int = DEF
             check_unchanged(source, before, os.fstat(original.fileno()), sink.size)
 
         seal(partial, password, copy, log_n=log_n)
+
+
+def decrypt_file(
+    source: Path, partial: Path, password: str, *, allow_high_cost: bool = False
+) -> None:
+    """Decifra ``source`` em ``partial``, um arquivo novo que quem chama apaga em caso de erro."""
+    with open_source(source) as sealed:
+        reader = decrypting(sealed, password, allow_high_cost=allow_high_cost)
+        write_checked(partial, _blocks(reader))
+        reader.finish()  # sem ele, um arquivo cortado poderia passar por inteiro
+
+
+def _blocks(reader: Reader) -> Iterator[bytes]:
+    while data := reader.read(CHUNK):
+        yield data
 
 
 def seal(
@@ -131,3 +168,22 @@ def check_unchanged(
 def flush_to_disk(out: BinaryIO) -> None:
     out.flush()
     os.fsync(out.fileno())
+
+
+def write_checked(path: Path, blocks: Iterable[bytes]) -> int:
+    """Grava num arquivo novo, força a gravação no disco e relê para conferir."""
+    digest, size = hashlib.sha256(), 0
+    with open(path, "xb") as out:
+        for data in blocks:
+            out.write(data)
+            digest.update(data)
+            size += len(data)
+        flush_to_disk(out)
+    with open(path, "rb") as written:
+        same = hashlib.file_digest(written, "sha256").digest() == digest.digest()
+    if not same:
+        raise CryptoFileError(
+            "O que foi gravado não confere com o que foi lido e foi descartado. O disco pode estar "
+            "com defeito."
+        )
+    return size
