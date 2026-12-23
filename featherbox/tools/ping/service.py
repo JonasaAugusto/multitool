@@ -1,4 +1,9 @@
-"""Serviço em segundo plano do ping: continua rodando com a janela fechada na bandeja."""
+"""Serviço em segundo plano do ping: continua rodando com a janela fechada na bandeja.
+
+Sem Qt: ``ctx`` é o contexto do Featherbox, o ``StandaloneContext`` do kit ou qualquer objeto com
+``data``, ``settings``, ``data_restored``, ``confirm_change``, ``notify``, ``set_signal`` e
+``clear_signal``. Ligar exige um laço asyncio em execução.
+"""
 
 from __future__ import annotations
 
@@ -8,9 +13,10 @@ from datetime import datetime
 import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from featherbox.core.events import Event
-from featherbox.core.tool import ToolService
-from featherbox.tools.ping import logic
+from featherbox_kit.events import Event
+from featherbox_kit.service import ToolService
+
+from . import logic
 
 _TARGETS = "alvos"
 _JOB = "ping"
@@ -89,7 +95,8 @@ class PingService(ToolService):
 
     @property
     def interval_minutes(self) -> int:
-        return self.ctx.settings.ping_interval_minutes
+        # Fora do Featherbox a preferência pode faltar.
+        return getattr(self.ctx.settings, "ping_interval_minutes", logic.DEFAULT_INTERVAL_MINUTES)
 
     def next_run(self) -> datetime | None:
         if self._scheduler is None:
