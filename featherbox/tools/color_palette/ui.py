@@ -11,8 +11,7 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QApplication, QComboBox, QGridLayout, QLabel, QSpinBox, QWidget
 
-from featherbox.tools.color_palette import logic
-from featherbox.ui.api import (
+from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
     SaveButton,
@@ -22,6 +21,8 @@ from featherbox.ui.api import (
     muted,
     row,
 )
+
+from . import logic
 
 SWATCH_COLUMNS = 4
 PREVIEW_SIDE = 320
@@ -194,3 +195,11 @@ class PalettePage(ToolPage):
         name = f"paleta-{time.strftime('%Y%m%d-%H%M%S')}.{fmt}"
         self.save.set_artifact(self.ctx.files.create(name, data))
         self.status.show_message("Arquivo gerado (ainda não salvo).")
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    raise SystemExit(
+        run_page(PalettePage, StandaloneContext("color_palette"), title="Paleta de cores")
+    )
