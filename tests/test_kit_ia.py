@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import logging
@@ -16,6 +17,7 @@ from loguru import logger as loguru_logger
 
 import featherbox_kit.deepseek as kit_deepseek
 from featherbox.core.log import setup_logging
+from featherbox_kit import cli, cli_ai
 from featherbox_kit.ai import (
     AIConnectionError,
     AIError,
@@ -247,3 +249,70 @@ def test_require_key():
         require_key(DeepSeekClient(lambda: ""), "Configure a chave.")
     require_key(DeepSeekClient(lambda: KEY), "x")
     require_key(FakeAI("{}"), "x")  # outro fornecedor não precisa ter has_key
+
+
+@pytest.fixture
+def no_key(monkeypatch):
+    monkeypatch.delenv(cli_ai.KEY_VARIABLE, raising=False)
+    monkeypatch.delenv(cli_ai.URL_VARIABLE, raising=False)
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    """Endereço e chave de cada envio; nenhum chega à rede."""
+    calls = []
+
+    async def refuse(self, *_args, **_options):
+        calls.append((self.base_url, self._api_key()))
+        raise AuthError("Chave da DeepSeek inválida.")
+
+    monkeypatch.setattr(DeepSeekClient, "chat", refuse)
+    return calls
+
+
+def ask(client=None):
+    return cli.run(lambda: asyncio.run(cli_ai.client_or_env(client).chat(MESSAGES)), AIError)
+
+
+@pytest.mark.parametrize("value", [None, "", "  "])
+def test_without_key_nothing_is_sent(no_key, sent, monkeypatch, capsys, value):
+    if value is not None:
+        monkeypatch.setenv(cli_ai.KEY_VARIABLE, value)
+    assert ask() == 1
+    assert capsys.readouterr() == ("", "Erro: defina a variável de ambiente DEEPSEEK_API_KEY.\n")
+    assert not sent
+
+
+def test_client_of_the_environment_never_shows_the_key(no_key, sent, monkeypatch, capsys):
+    monkeypatch.setenv(cli_ai.KEY_VARIABLE, f" {KEY}\n")
+    assert ask() == 1
+    monkeypatch.setenv(cli_ai.URL_VARIABLE, "http://127.0.0.1:9/")
+    assert ask() == 1
+    monkeypatch.setenv(cli_ai.URL_VARIABLE, "http://exemplo.com")
+    assert ask() == 1
+    parser = argparse.ArgumentParser()
+    cli_ai.add_ai(parser)
+    parser.print_help()
+    assert sent == [("https://api.deepseek.com", KEY), ("http://127.0.0.1:9", KEY)]
+    out, err = capsys.readouterr()
+    assert "inválida" in err and "HTTPS" in err and KEY not in out + err
+
+
+def test_received_client_is_used_without_looking_for_the_key(no_key):
+    fake = FakeAI("{}")
+    assert cli_ai.client_or_env(fake) is fake
+
+
+def test_ai_options_and_notice():
+    parser = argparse.ArgumentParser(epilog="Exemplo.")
+    cli_ai.add_ai(parser, "o texto e o objetivo")
+    args = parser.parse_args(["--modelo", "outro", "--uso"])
+    assert (args.modelo, args.uso) == ("outro", True)
+    text = " ".join(parser.format_help().split())
+    assert "Exemplo. Privacidade: o texto e o objetivo são enviados à DeepSeek" in text
+    assert cli_ai.KEY_VARIABLE in text
+
+
+def test_usage_goes_to_stderr(capsys):
+    cli_ai.show_usage(Usage(10, 5, 15))
+    assert capsys.readouterr() == ("", "Tokens: entrada 10, saída 5, total 15\n")
