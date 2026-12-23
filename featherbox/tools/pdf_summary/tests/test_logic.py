@@ -4,7 +4,6 @@ import json
 
 import pytest
 from pypdf import PdfWriter
-from pypdf.errors import DependencyError
 
 from featherbox_kit.ai import AIResponseError, ChatResult, Usage
 from featherbox_kit.net import Download
@@ -141,22 +140,21 @@ def test_run_reads_the_file_and_renders(tmp_path):
     assert "documento de teste" in client.calls[0][0][1]["content"]
 
 
-def test_pdf_with_password():
+def encrypted_pdf(password: str, algorithm: str) -> bytes:
     writer = PdfWriter(clone_from=io.BytesIO(make_pdf()))
-    writer.encrypt("segredo", algorithm="RC4-128")  # AES exige o pacote cryptography
+    writer.encrypt(password, owner_password="dono", algorithm=algorithm)
     data = io.BytesIO()
     writer.write(data)
+    return data.getvalue()
+
+
+# AES depende do pacote cryptography, que o pypdf não instala sozinho.
+@pytest.mark.parametrize("algorithm", ["RC4-128", "AES-128", "AES-256"])
+def test_encrypted_pdf(algorithm):
+    document = logic.extract_pdf(encrypted_pdf("", algorithm), "a.pdf")
+    assert "documento de teste" in document.text
     with pytest.raises(logic.SummaryError, match="protegido por senha"):
-        logic.extract_pdf(data.getvalue(), "a.pdf")
-
-
-def test_encrypted_pdf_without_the_cryptography_package(monkeypatch):
-    def missing(*args, **options):
-        raise DependencyError("cryptography>=3.1 is required for AES algorithm")
-
-    monkeypatch.setattr("pypdf.PdfReader", missing)
-    with pytest.raises(logic.SummaryError, match="instale o pacote cryptography"):
-        logic.extract_pdf(make_pdf(), "a.pdf")
+        logic.extract_pdf(encrypted_pdf("segredo", algorithm), "a.pdf")
 
 
 def test_pdf_without_text():

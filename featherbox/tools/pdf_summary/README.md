@@ -13,8 +13,8 @@ pontos principais, prazos e datas, requisitos, pontos de atenção) feito pela D
   é cortado, com aviso); 5 redirecionamentos; 60 s de download.
 - **Não faz:** OCR de PDF digitalizado, PDF com senha, páginas que dependem de JavaScript ou login.
   Alguns sites recusam clientes automáticos (HTTP 403); nesse caso, salve a página em PDF.
-- **Dependências:** `pypdf` (BSD-3-Clause), importado só ao ler um PDF, e `httpx` (BSD). Fora do
-  Featherbox, PDF cifrado com AES que abre sem senha exige também o pacote `cryptography`.
+- **Dependências:** `pypdf` (BSD-3-Clause), importado só ao ler um PDF; `cryptography` (Apache-2.0
+  ou BSD-3-Clause), que o pypdf usa em PDF cifrado com AES; e `httpx` (BSD).
 - **Parâmetros pré-configuráveis:** `url`, `foco` (só preenchem a tela).
 
 ## Proteções no acesso a links (`featherbox_kit.net`)
