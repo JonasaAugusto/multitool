@@ -7,6 +7,7 @@ import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from featherbox_kit.media import input_arguments
 from featherbox_kit.programs import (
     ProgramCancelled,
     ProgramError,
@@ -150,11 +151,7 @@ def command(
         "error",
         "-nostats",
         "-y",
-        # Só arquivos locais: uma lista de reprodução disfarçada não acessa a rede.
-        "-protocol_whitelist",
-        "file,pipe",
-        "-i",
-        str(source.resolve()),
+        *input_arguments(source),
         *output_arguments(target, quality, max_side),
         "-progress",
         "pipe:2",
@@ -172,13 +169,11 @@ def duration(ffmpeg: str, source: Path, cancel: threading.Event | None = None) -
         program,
         "-v",
         "error",
-        "-protocol_whitelist",
-        "file,pipe",
         "-show_entries",
         "format=duration",
         "-of",
         "csv=p=0",
-        str(source.resolve()),
+        *input_arguments(source),
     ]
     try:
         result = _execute(args, cancel, timeout=60)
@@ -221,7 +216,9 @@ def _explain(log: str) -> str:
         return "O arquivo não tem a faixa de áudio ou vídeo necessária para este formato."
     if "Unknown encoder" in log:
         return "O ffmpeg instalado não tem o codificador necessário (use a versão completa)."
-    if "Invalid data found" in log or "moov atom not found" in log:
+    if any(
+        text in log for text in ("Invalid data found", "moov atom not found", "not on whitelist")
+    ):
         return "O arquivo está corrompido ou não é do tipo indicado pela extensão."
     if "No space left" in log:
         return "Não há espaço em disco suficiente."
