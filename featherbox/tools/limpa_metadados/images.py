@@ -1,0 +1,264 @@
+"""Limpeza de imagens por blocos, sem recodificar: os dados da imagem são copiados como estão.
+
+Vale a lista do que fica. Um bloco que não está nela sai, mesmo desconhecido.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .report import CleanError, Finding, Report
+
+MAX_BYTES = 500 * 1024 * 1024
+MAX_BLOCKS = 100_000
+MAX_FINDINGS = 200
+
+VISIBLE = (
+    "O que aparece na foto não muda: rostos, placas, textos e lugares visíveis continuam nela."
+)
+COLOR_KEPT = "O perfil de cor foi mantido, para as cores não mudarem."
+COLOR_LOST = "O perfil de cor estava inválido e foi removido; as cores podem mudar um pouco."
+MOTION = "Havia um vídeo junto da foto (foto em movimento); ele foi removido."
+SECOND_IMAGE = "Havia uma segunda imagem dentro do arquivo; ela foi removida."
+HDR = "O mapa de brilho HDR foi removido; em telas HDR a foto pode parecer menos brilhante."
+
+_CUT = "O arquivo está cortado ou corrompido. Nada foi salvo."
+Check = Callable[[], None]
+Piece = bytes | memoryview
+
+
+@dataclass
+class _Draft:
+    """O que vai para a cópia e o que ficou de fora dela."""
+
+    pieces: list[Piece] = field(default_factory=list)
+    removed: list[Finding] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+    def drop(self, name: str, detail: str = "") -> None:
+        self.removed.append(Finding(name, detail))
+
+
+def detect(head: bytes) -> str | None:
+    """Tipo da imagem pelos primeiros 12 bytes: ``jpeg`` ou ``None``."""
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    return None
+
+
+def clean_image(source: Path, partial: Path, check: Check = lambda: None) -> Report:
+    """Grava em ``partial``, que não pode existir, a cópia limpa de ``source``."""
+    with source.open("rb") as stream:
+        data = stream.read(MAX_BYTES + 1)
+    kind, draft = _clean(data, check)
+    with partial.open("xb") as stream:
+        for piece in draft.pieces:
+            stream.write(piece)
+        stream.flush()
+        os.fsync(stream.fileno())
+    return _report(kind, draft)
+
+
+def _clean(data: bytes, check: Check) -> tuple[str, _Draft]:
+    if len(data) > MAX_BYTES:
+        raise CleanError("A imagem passa do limite de 500 MB. Nada foi salvo.")
+    kind = detect(data[:12])
+    if kind is None:
+        raise CleanError("O conteúdo não é uma imagem JPEG. Nada foi salvo.")
+    return kind, _CLEANERS[kind](data, check)
+
+
+def _report(kind: str, draft: _Draft) -> Report:
+    warnings = dict.fromkeys([*draft.warnings, VISIBLE])
+    return Report(kind, _tidy(draft.removed), (), tuple(warnings))
+
+
+def _tidy(findings: Iterable[Finding]) -> tuple[Finding, ...]:
+    """Sem repetição e com um teto, para um arquivo hostil não gerar uma lista sem fim."""
+    unique = list(dict.fromkeys(findings))
+    if len(unique) > MAX_FINDINGS:
+        extra = len(unique) - MAX_FINDINGS
+        unique[MAX_FINDINGS:] = [Finding("Outros itens", f"mais {extra}")]
+    return tuple(unique)
+
+
+def _size(count: int) -> str:
+    return f"{count} byte" if count == 1 else f"{count} bytes"
+
+
+def _drop_tail(draft: _Draft, data: bytes, start: int) -> None:
+    """Relata o que vinha depois do fim da imagem, que nunca é copiado."""
+    size = len(data) - start
+    if size <= 0:
+        return
+    name = "Dados depois do fim da imagem"
+    if data.find(b"ftyp", start) >= 0:
+        name = "Vídeo depois do fim da imagem"
+        draft.warnings.append(MOTION)
+    elif data.find(b"\xff\xd8\xff", start) >= 0:
+        name = "Outra imagem depois do fim da principal"
+        draft.warnings.append(SECOND_IMAGE)
+    elif data.count(0, start) == size:
+        name = "Bytes vazios depois do fim da imagem"
+    draft.drop(name, _size(size))
+
+
+def _drop_xmp(draft: _Draft, payload: bytes, name: str = "XMP") -> None:
+    draft.drop(name, _size(len(payload)))
+    if b"hdrgm:" in payload or b"HDRGainMap" in payload:
+        draft.warnings.append(HDR)
+
+
+# -- perfil de cor -----------------------------------------------------------
+def _valid_profile(profile: bytes) -> bool:
+    """Se é mesmo um perfil ICC, sem nada escondido depois do tamanho que ele declara."""
+    if len(profile) < 132 or profile[36:40] != b"acsp":
+        return False
+    declared = int.from_bytes(profile[:4], "big")
+    return 132 <= declared <= len(profile) and not profile[declared:].strip(b"\0")
+
+
+# -- JPEG --------------------------------------------------------------------
+_SOI, _EOI, _SOS, _APP0, _APP2, _APP14 = 0xD8, 0xD9, 0xDA, 0xE0, 0xE2, 0xEE
+_ICC = b"ICC_PROFILE\0"
+_FRAMES = {*range(0xC0, 0xD0)} - {0xC4, 0xC8, 0xCC}
+_TABLES = {0xC4, 0xCC, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF}  # DHT, DAC, DQT, DNL, DRI, DHP e EXP
+_FILL = re.compile(rb"\xff+")
+# Dentro da varredura, FF 00 é o byte FF, FF D0-D7 são reinícios e FF FF é preenchimento.
+_SCAN_END = re.compile(rb"\xff[\x01-\xcf\xd8-\xfe]")
+_APP_NAMES = (
+    (b"http://ns.adobe.com/xap/1.0/\0", "XMP"),
+    (b"http://ns.adobe.com/xmp/extension/\0", "XMP (continuação)"),
+    (b"Photoshop 3.0\0", "IPTC e dados do Photoshop"),
+    (b"MPF\0", "Índice de imagens extras (MPF)"),
+    (b"JFXX\0", "Miniatura (JFXX)"),
+    (b"urn:iso:std:iso:ts:21496", "Mapa de brilho HDR"),
+)
+
+
+def _jpeg_segments(data: bytes, check: Check) -> Iterator[tuple[int, int, int]]:
+    """(marcador, início, fim) de cada segmento até o EOI. O do SOS inclui a varredura."""
+    position, frame, scan = 2, False, False
+    for count in range(MAX_BLOCKS + 1):
+        if count % 1000 == 0:
+            check()
+        fill = _FILL.match(data, position)
+        if fill is None or fill.end() >= len(data):
+            raise CleanError(_CUT)
+        start, marker = fill.end() - 1, data[fill.end()]
+        if marker == _EOI:
+            if not scan:
+                raise CleanError(_CUT)
+            yield marker, start, start + 2
+            return
+        length = int.from_bytes(data[start + 2 : start + 4], "big")
+        end = start + 2 + length
+        if marker < 0xC0 or 0xD0 <= marker <= _SOI or length < 2 or end > len(data):
+            raise CleanError(_CUT)
+        if marker == _SOS:
+            check()
+            found = _SCAN_END.search(data, end)
+            if not frame or found is None:
+                raise CleanError(_CUT)
+            end, scan = found.start(), True
+        frame = frame or marker in _FRAMES
+        yield marker, start, end
+        position = end
+    raise CleanError("A imagem tem blocos demais. Nada foi salvo.")
+
+
+def _clean_jpeg(data: bytes, check: Check) -> _Draft:
+    draft, view = _Draft(), memoryview(data)
+    segments = list(_jpeg_segments(data, check))
+    keep_profile = _valid_profile(_jpeg_profile(data, segments))
+    draft.pieces.append(b"\xff\xd8")
+    jfif = False
+    for marker, start, end in segments:
+        payload = b"" if marker == _SOS else data[start + 4 : end]
+        if marker in (_SOS, _EOI) or marker in _FRAMES or marker in _TABLES:
+            if marker not in (_SOS, _EOI) and not _regular(marker, payload):
+                raise CleanError(_CUT)
+            draft.pieces.append(view[start:end])
+        elif marker == _APP0 and payload.startswith(b"JFIF\0") and len(payload) >= 14 and not jfif:
+            jfif = True
+            draft.pieces.append(b"\xff\xe0\x00\x10" + payload[:12] + b"\0\0")
+            if len(payload) > 14 or payload[12:14] != b"\0\0":
+                draft.drop("Miniatura (JFIF)", _size(len(payload) - 14))
+        elif marker == _APP14 and payload.startswith(b"Adobe") and len(payload) >= 12:
+            draft.pieces.append(b"\xff\xee\x00\x0e" + payload[:12])
+            if len(payload) > 12:
+                draft.drop("Dados extras da Adobe", _size(len(payload) - 12))
+        elif marker == _APP2 and payload.startswith(_ICC) and keep_profile:
+            draft.pieces.append(view[start:end])
+        else:
+            _drop_segment(draft, marker, payload)
+    if keep_profile:
+        draft.warnings.append(COLOR_KEPT)
+    _drop_tail(draft, data, segments[-1][2])
+    return draft
+
+
+def _jpeg_profile(data: bytes, segments: Iterable[tuple[int, int, int]]) -> bytes:
+    """Junta as partes do perfil de cor; vazio se faltar, sobrar ou repetir alguma."""
+    parts: dict[int, bytes] = {}
+    totals, count = set(), 0
+    for marker, start, end in segments:
+        payload = data[start + 4 : end] if marker == _APP2 else b""
+        if payload.startswith(_ICC) and len(payload) > 14:
+            parts[payload[12]] = payload[14:]
+            totals.add(payload[13])
+            count += 1
+    if totals != {count} or sorted(parts) != list(range(1, count + 1)):
+        return b""
+    return b"".join(parts[number] for number in sorted(parts))
+
+
+def _regular(marker: int, payload: bytes) -> bool:
+    """Se o segmento tem o tamanho exato do que declara, sem sobra que esconda dados."""
+    size = len(payload)
+    if marker in _FRAMES or marker == 0xDE:
+        return size >= 6 and size == 6 + 3 * payload[5]
+    if marker in (0xDC, 0xDD):
+        return size == 2
+    if marker == 0xDF:
+        return size == 1
+    if marker == 0xCC:
+        return size % 2 == 0
+    position = 0
+    while position < size:
+        if marker == 0xDB:
+            position += 129 if payload[position] >> 4 else 65
+        else:
+            position += 17 + sum(payload[position + 1 : position + 17])
+    return position == size
+
+
+def _drop_segment(draft: _Draft, marker: int, payload: bytes) -> None:
+    if marker == 0xFE:
+        draft.drop("Comentário", payload.decode("utf-8", "replace"))
+        return
+    if payload.startswith((b"Exif\0\0", b"Exif\0\xff")):
+        draft.drop("EXIF", _size(len(payload)))
+        return
+    if marker == _APP2 and payload.startswith(_ICC):
+        draft.drop("Perfil de cor inválido")
+        draft.warnings.append(COLOR_LOST)
+        return
+    for prefix, name in _APP_NAMES:
+        if payload.startswith(prefix):
+            _drop_xmp(draft, payload, name)
+            if name == "Mapa de brilho HDR":
+                draft.warnings.append(HDR)
+            return
+    if marker == 0xEB and b"jumb" in payload[:32]:
+        draft.drop("Credenciais de conteúdo (C2PA)", _size(len(payload)))
+        return
+    label = f"APP{marker - 0xE0}" if 0xE0 <= marker <= 0xEF else f"{marker:02X}"
+    draft.drop(f"Bloco {label}", _size(len(payload)))
+
+
+_CLEANERS: dict[str, Callable[[bytes, Check], _Draft]] = {"jpeg": _clean_jpeg}
