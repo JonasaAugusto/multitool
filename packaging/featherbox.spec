@@ -35,6 +35,9 @@ datas += collect_data_files("qt_material")
 datas += copy_metadata("apscheduler")
 # OCR: as configurações e os modelos PP-OCR ficam dentro do pacote.
 datas += collect_data_files("rapidocr")
+# Análise de links: a lista de sufixos (.tld_set_snapshot) e as tabelas do Unicode.
+datas += collect_data_files("tldextract")
+datas += collect_data_files("confusable_homoglyphs")
 
 hiddenimports = collect_submodules("featherbox", filter=lambda name: ".tests" not in name)
 # Os apelidos em featherbox/ui e a carga sob demanda escondem o kit da análise.
