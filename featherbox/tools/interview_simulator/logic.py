@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
-from featherbox.services.deepseek import DeepSeekError
+from featherbox_kit.ai import AIClient, AIError, Usage, parse_json
 
 MAX_THEME_CHARS = 200
 MAX_CONTEXT_CHARS = 4_000
@@ -33,7 +33,7 @@ class InputError(ValueError):
     pass
 
 
-class ResponseError(DeepSeekError):
+class ResponseError(AIError):
     pass
 
 
@@ -41,6 +41,7 @@ class ResponseError(DeepSeekError):
 class Turn:
     feedback: str
     question: str
+    usage: Usage = Usage()
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,7 @@ class Summary:
     overview: str
     strengths: tuple[str, ...]
     improvements: tuple[str, ...]
+    usage: Usage = Usage()
 
 
 def _string(value: Any) -> str:
@@ -78,7 +80,10 @@ def parse_summary(data: Any) -> Summary:
 
 
 class Interview:
-    """Histórico em memória. Um turno só entra no histórico se a chamada der certo."""
+    """Histórico em memória. Um turno só entra no histórico se a chamada der certo.
+
+    Cada chamada recebe o cliente de IA; ``model`` None usa o modelo padrão dele.
+    """
 
     def __init__(self, theme: str, context: str = "") -> None:
         theme, context = theme.strip(), context.strip()
@@ -109,11 +114,12 @@ class Interview:
             {"role": "assistant", "content": json.dumps(reply, ensure_ascii=False)},
         ]
 
-    async def start(self, client: Any, model: str) -> Turn:
+    async def start(self, client: AIClient, model: str | None) -> Turn:
         if self.started:
             raise InputError("A entrevista já começou.")
         messages = list(self.history)
-        turn = parse_turn(await client.chat_json(messages, model=model), first=True)
+        reply = await client.chat(messages, model=model, json_mode=True)
+        turn = replace(parse_turn(parse_json(reply), first=True), usage=reply.usage)
         self._commit(messages, {"feedback": "", "pergunta": turn.question})
         self.started = True
         return turn
@@ -131,21 +137,23 @@ class Interview:
             raise InputError("Limite de perguntas atingido. Clique em “Encerrar e avaliar”.")
         return answer
 
-    async def answer(self, client: Any, model: str, answer: str) -> Turn:
+    async def answer(self, client: AIClient, model: str | None, answer: str) -> Turn:
         answer = self.check_answer(answer)
         content = f"{self._wrap('resposta', answer)}\nDê o feedback e a próxima pergunta, em JSON."
         messages = [*self.history, {"role": "user", "content": content}]
-        turn = parse_turn(await client.chat_json(messages, model=model), first=False)
+        reply = await client.chat(messages, model=model, json_mode=True)
+        turn = replace(parse_turn(parse_json(reply), first=False), usage=reply.usage)
         self._commit(messages, {"feedback": turn.feedback, "pergunta": turn.question})
         self.answers += 1
         return turn
 
-    async def finish(self, client: Any, model: str) -> Summary:
+    async def finish(self, client: AIClient, model: str | None) -> Summary:
         if not self.answers or self.finished:
             raise InputError("Responda ao menos uma pergunta antes de encerrar.")
         content = "Encerramento: avalie a entrevista inteira e responda com o JSON final."
         messages = [*self.history, {"role": "user", "content": content}]
-        summary = parse_summary(await client.chat_json(messages, model=model))
+        reply = await client.chat(messages, model=model, json_mode=True)
+        summary = replace(parse_summary(parse_json(reply)), usage=reply.usage)
         self.finished = True
         return summary
 

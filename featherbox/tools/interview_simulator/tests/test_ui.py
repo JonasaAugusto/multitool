@@ -3,11 +3,7 @@ import json
 
 import pytest
 
-from featherbox.tools.interview_simulator import logic
-
-FIRST = {"feedback": "", "pergunta": "Fale sobre você."}
-NEXT = {"feedback": "Seja mais concreto.", "pergunta": "Cite um projeto."}
-FINAL = {"resumo": "Bom começo.", "pontos_fortes": ["clareza"], "melhorias": ["exemplos"]}
+from .test_logic import FINAL, FIRST, NEXT
 
 
 @pytest.fixture
@@ -25,23 +21,6 @@ def make_page(qtbot, make_services, fake, key="chave-de-teste"):
     page = ctx.app.registry.page_class("interview_simulator")(ctx)
     qtbot.addWidget(page)
     return page
-
-
-@pytest.mark.parametrize("theme,context", [("", ""), ("x" * 201, ""), ("a", "y" * 4001)])
-def test_setup_rejects(theme, context):
-    with pytest.raises(logic.InputError):
-        logic.Interview(theme, context)
-
-
-@pytest.mark.parametrize("data", [None, {}, {"pergunta": " "}, {"pergunta": "?"}])
-def test_turn_rejects(data):
-    with pytest.raises(logic.ResponseError):
-        logic.parse_turn(data, first=False)
-
-
-def test_summary_rejects():
-    with pytest.raises(logic.ResponseError):
-        logic.parse_summary({"pontos_fortes": []})
 
 
 def test_full_conversation(qtbot, make_services, fake_deepseek, wait):
