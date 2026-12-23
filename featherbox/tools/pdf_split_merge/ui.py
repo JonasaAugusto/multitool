@@ -22,8 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from featherbox.tools.pdf_split_merge import logic
-from featherbox.ui.api import (
+from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
     SaveButton,
@@ -33,6 +32,8 @@ from featherbox.ui.api import (
     muted,
     row,
 )
+
+from . import logic
 
 _MODES = (
     ("paginas", "Uma página por arquivo"),
@@ -256,3 +257,11 @@ class PdfPage(ToolPage):
             status.show_message(message, "error")
 
         self.task = self.ctx.run_async(asyncio.to_thread(work), done, failed)
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    raise SystemExit(
+        run_page(PdfPage, StandaloneContext("pdf_split_merge"), title="Dividir e juntar PDF")
+    )
