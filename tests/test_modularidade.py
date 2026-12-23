@@ -5,6 +5,7 @@ A prova completa é ``python scripts/portao_exportacao.py``.
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import os
 import subprocess
@@ -63,6 +64,61 @@ assert not loaded, loaded
         [sys.executable, "-c", code], cwd=export.ROOT, env=env, capture_output=True, timeout=60
     )
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+
+
+# Nome no kit → onde pode ser definido. O segundo run_process só traduz os erros do primeiro.
+SINGLE_IMPLEMENTATION = {
+    "find_program": {"featherbox_kit/programs.py"},
+    "run_program": {"featherbox_kit/programs.py"},
+    "run_process": {"featherbox_kit/processes.py", "featherbox_kit/transcription/runner.py"},
+    "is_public": {"featherbox_kit/net.py"},
+    "same_file": {"featherbox_kit/files.py"},
+}
+# Cada forma de abrir um programa ou de decidir se um endereço é público, e quem pode usá-la.
+RUNS_PROGRAMS = {"featherbox_kit/programs.py", "featherbox/tools/snippets/runner.py"}
+ONLY_IN = {
+    "subprocess": RUNS_PROGRAMS,
+    "create_subprocess_exec": set(),
+    "create_subprocess_shell": set(),
+    "QProcess": set(),
+    "Popen": RUNS_PROGRAMS,
+    "os.system": set(),
+    "startfile": set(),
+    "get_context": {"featherbox_kit/processes.py"},
+    "is_global": {"featherbox_kit/net.py"},
+    "is_private": set(),
+    "getaddrinfo": {"featherbox_kit/net.py"},
+}
+
+
+def test_programs_processes_and_network_have_a_single_implementation():
+    """MOD-15: a ferramenta usa o kit, em vez de ter a própria cópia."""
+    defined = {name: set() for name in SINGLE_IMPLEMENTATION}
+    used = {name: set() for name in ONLY_IN}
+    for folder in (export.ROOT / "featherbox" / "tools", export.ROOT / export.KIT):
+        for file in folder.rglob("*.py"):
+            if "tests" in file.parts:
+                continue
+            place = file.relative_to(export.ROOT).as_posix()
+            for node in ast.walk(ast.parse(file.read_text("utf-8"))):
+                if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                    # "_same_file" também é cópia
+                    defined.get(node.name.lstrip("_"), set()).add(place)
+                for name in _used_names(node):
+                    used.get(name, set()).add(place)
+    assert defined == SINGLE_IMPLEMENTATION
+    extra = {name: used[name] - allowed for name, allowed in ONLY_IN.items()}
+    assert not {name: places for name, places in extra.items() if places}
+
+
+def _used_names(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    if isinstance(node, ast.ImportFrom):
+        return [node.module or "", *(alias.name for alias in node.names)]
+    if isinstance(node, ast.Attribute):
+        return [node.attr, ast.unparse(node)]  # "system" sozinho é nome comum; "os.system", não
+    return []
 
 
 def test_logic_requirements_never_bring_pyside():
