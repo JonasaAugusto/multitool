@@ -8,9 +8,10 @@ from typing import Any
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QComboBox, QFormLayout, QPlainTextEdit, QSpinBox
 
-from featherbox.services.deepseek import DeepSeekError
-from featherbox.tools.pitch_outline import logic
-from featherbox.ui.api import Card, StatusLabel, ToolPage, button, muted, row
+from featherbox_kit.ai import AIError
+from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
+
+from . import logic
 
 PRIVACY = (
     "Ao clicar em “Gerar estrutura”, a descrição e o público são enviados à API da DeepSeek e "
@@ -90,7 +91,7 @@ class PitchOutlinePage(ToolPage):
         return self.ctx.run_async(self._request(request), self._show, self._failed)
 
     async def _request(self, request: logic.Request) -> logic.Outline:
-        return await logic.generate(self.ctx.deepseek, self.ctx.deepseek_model, request)
+        return await logic.generate(self.ctx.ai, self.ctx.ai_model, request)
 
     def _show(self, outline: logic.Outline) -> None:
         self.run_button.setEnabled(True)
@@ -100,5 +101,14 @@ class PitchOutlinePage(ToolPage):
 
     def _failed(self, error: Exception) -> None:
         self.run_button.setEnabled(True)
-        message = str(error) if isinstance(error, DeepSeekError) else "Não foi possível concluir."
+        message = str(error) if isinstance(error, AIError) else "Não foi possível concluir."
         self.status.show_message(message, "error")
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    from .cli import deepseek_client
+
+    context = StandaloneContext("pitch_outline", ai=deepseek_client())
+    raise SystemExit(run_page(PitchOutlinePage, context, title="Estrutura de pitch"))
