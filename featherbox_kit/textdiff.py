@@ -12,6 +12,14 @@ from typing import Literal
 _WORD = re.compile(r"\d+(?:[.,]\d+)*|[\w\u0300-\u036f]+|\s+|[^\w\s]")
 _MAX_WORDS = 10_000  # trechos maiores são comparados só por linha
 
+# O tempo cresce com o quadrado do tamanho: sem teto, um texto grande travaria a ferramenta.
+MAX_CHARS = 100_000
+MAX_LINES = 5_000
+
+
+class TextTooLargeError(ValueError):
+    """Um dos textos passa do limite. A mensagem pode ser mostrada ao usuário."""
+
 
 @dataclass(frozen=True)
 class Edit:
@@ -25,9 +33,12 @@ class Edit:
 
 
 def diff(before: str, after: str) -> list[Edit]:
-    """Compara por linha e, dentro das linhas alteradas, por palavra. A ordem é a do texto."""
+    """Compara por linha e, dentro das linhas alteradas, por palavra. A ordem é a do texto.
+
+    Levanta ``TextTooLargeError`` se um dos textos passar de ``MAX_CHARS`` ou ``MAX_LINES``.
+    """
     edits = []
-    old, new = before.splitlines(keepends=True), after.splitlines(keepends=True)
+    old, new = _lines(before), _lines(after)
     for lines in _compare(old, new, 0):
         old_words, new_words = _WORD.findall(lines.before), _WORD.findall(lines.after)
         if lines.kind == "replace" and max(len(old_words), len(new_words)) <= _MAX_WORDS:
@@ -35,6 +46,17 @@ def diff(before: str, after: str) -> list[Edit]:
         else:
             edits.append(lines)
     return edits
+
+
+def _lines(text: str) -> list[str]:
+    lines = text.splitlines(keepends=True) if len(text) <= MAX_CHARS else None
+    if lines is None or len(lines) > MAX_LINES:
+        chars, count = (f"{limit:,}".replace(",", ".") for limit in (MAX_CHARS, MAX_LINES))
+        raise TextTooLargeError(
+            f"O texto é grande demais para comparar: o limite é de {chars} caracteres e "
+            f"{count} linhas."
+        )
+    return lines
 
 
 def apply(before: str, edits: Iterable[Edit]) -> str:

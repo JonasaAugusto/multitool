@@ -10,7 +10,7 @@ import pytest
 
 from featherbox_kit.chunks import split_text
 from featherbox_kit.sensitive import Finding, find_sensitive
-from featherbox_kit.textdiff import Edit, apply, diff
+from featherbox_kit.textdiff import MAX_CHARS, MAX_LINES, Edit, TextTooLargeError, apply, diff
 
 ADVERSE_SIZE = 200_000
 
@@ -167,6 +167,19 @@ def test_diff_of_long_texts_is_fast():
     begin = time.perf_counter()
     assert apply(before, diff(before, after)) == after
     assert time.perf_counter() - begin < 5
+
+
+@pytest.mark.parametrize("huge", ["a" * (MAX_CHARS + 1), "a\n" * (MAX_LINES + 1)])
+def test_diff_refuses_texts_over_the_limit(huge):
+    for texts in ((huge, "a"), ("a", huge)):
+        with pytest.raises(TextTooLargeError, match="100.000 caracteres e 5.000 linhas"):
+            diff(*texts)
+
+
+@pytest.mark.parametrize("text", ["a" * MAX_CHARS, "a\n" * MAX_LINES])
+def test_diff_accepts_texts_at_the_limit(text):
+    after = text[:-2] + "b\n"
+    assert apply(text, diff(text, after)) == after
 
 
 # -- segredos ------------------------------------------------------------------
