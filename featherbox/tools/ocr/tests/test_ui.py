@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from .. import logic, ui
 from .test_logic import draw
 
 
@@ -84,6 +85,29 @@ def test_page_shows_error(qtbot, tool_context, tmp_path, loop):
     _finish(loop, page.task)
     assert "corrompida" in page.status.text()
     assert ctx.app.trash.count_pending() == 0 and page.run_button.isEnabled()
+
+
+def test_page_reads_and_saves_outside_the_app(qtbot, tmp_path, monkeypatch, loop):
+    from featherbox_kit.qt import dialogs
+    from featherbox_kit.qt.host import StandaloneContext
+
+    ctx = StandaloneContext("ocr")
+    page = ui.OcrPage(ctx)
+    qtbot.addWidget(page)
+    draw(tmp_path / "nota.png")
+    page.set_sources([tmp_path / "nota.png"])
+    page.start()
+    _finish(loop, page.task)
+    assert "manutenção" in page.text.toPlainText(), page.status.text()
+    target = tmp_path / "nota.txt"
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: str(target))
+    assert page.save_button.save() == target
+    assert target.read_text("utf-8") == logic.to_text(page.documents)
+    assert ctx.signal is None
+    page.shutdown()
+    folder = ctx.files.folder
+    ctx.close()
+    assert not folder.exists()
 
 
 def test_opening_the_page_does_not_import_heavy_libraries():

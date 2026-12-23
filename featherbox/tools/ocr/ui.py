@@ -12,9 +12,8 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QPlainTextEdit, QProgressBar
 
-from featherbox.core.staging import StagingError
-from featherbox.tools.ocr import logic
-from featherbox.ui.api import (
+from featherbox_kit.files import FileError
+from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
     SaveButton,
@@ -24,6 +23,8 @@ from featherbox.ui.api import (
     muted,
     row,
 )
+
+from . import logic
 
 _LAYOUTS = (("linhas", "Manter as linhas da imagem"), ("paragrafos", "Unir em parágrafos"))
 _FORMATS = (("txt", "Texto (.txt)"), ("json", "JSON com posições (.json)"))
@@ -300,7 +301,7 @@ class OcrPage(ToolPage):
         try:
             if self.ctx.files.get(previous.id).is_pending:
                 self.ctx.files.discard(previous.id)
-        except StagingError:
+        except FileError:
             pass  # já removido pela Lixeira
         self.save_button.set_artifact(None)
 
@@ -314,3 +315,9 @@ class OcrPage(ToolPage):
     def shutdown(self) -> None:
         self._cancel.set()
         self._timer.stop()
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    raise SystemExit(run_page(OcrPage, StandaloneContext("ocr"), title="Extrator de texto (OCR)"))
