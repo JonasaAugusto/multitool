@@ -139,6 +139,20 @@ O autoteste (`python -m featherbox --autoteste <pasta>`) também exercita modelo
 nada, se você definir `FEATHERBOX_TESTE_MODELO` (pasta do modelo da busca) e
 `FEATHERBOX_TEST_WHISPER_MODEL` com `FEATHERBOX_TEST_WHISPER_AUDIO`.
 
+## Levar uma ferramenta para outro projeto
+
+```powershell
+.\.venv\Scripts\python.exe -m featherbox exportar qr_code C:\destino\pasta-nova
+```
+
+A pasta criada funciona sem o Featherbox: traz a ferramenta, só as partes usadas do
+`featherbox_kit`, os requisitos, as licenças e um README com exemplo. A lógica e a linha de comando
+dispensam o PySide6, a tela é opcional e, nas ferramentas com IA, dá para usar outro fornecedor.
+
+Por enquanto, estão nesse formato `qr_code`, `proofreader` e `transcricao`; as demais serão
+convertidas. O comando roda pelo repositório, não pelo executável. Com o projeto instalado no
+ambiente, `featherbox` faz o mesmo no console, e `featherbox-app` abre o app sem console.
+
 ## Arquitetura
 
 ```
@@ -146,8 +160,9 @@ featherbox/
   app.py            ciclo de vida: janela, bandeja, instância única, saída com backup
   core/             sem Qt: banco, criptografia, configurações, staging, registro, contexto
   services/         DeepSeek, Google Drive e backup (importados sob demanda)
-  ui/               casca e componentes; ferramentas só enxergam ui/api.py
+  ui/               casca do app e ui/api.py, usada pelas ferramentas ainda não convertidas
   tools/<id>/       uma pasta por ferramenta: tool.toml, tela, lógica, testes, README
+featherbox_kit/     base independente do app: IA, programas externos, download, transcrição e telas
 ```
 
 ### Memória mínima por carregamento preguiçoso

@@ -213,7 +213,8 @@ def test_code_never_disables_verification():
     )
     offenders = [
         str(path.relative_to(ROOT))
-        for path in (ROOT / "featherbox").rglob("*.py")
+        for folder in ("featherbox", "featherbox_kit")
+        for path in (ROOT / folder).rglob("*.py")
         if forbidden.search(path.read_text("utf-8"))
     ]
     assert not offenders, offenders
