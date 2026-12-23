@@ -386,3 +386,14 @@ def test_ordinary_messages_stay_light():
     )
     assert max(levels(legitimate).values()) == 1
     assert len(levels(legitimate)) < 3
+
+
+def test_text_is_what_the_person_reads():
+    html = "<p>Ol\u00e1,\u00a0se<b>n</b>ha:\u200b x</p>\r\n\r\n"
+    html += "<style>a{}</style><p>tch\u202eau\x1b</p>"
+    report = message.inspect(
+        b"From: a@b.com\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + html.encode()
+    )
+    assert report.text == "Ol\u00e1, senha: x\ntchau"
+    long = b"From: a@b.com\r\n\r\n" + b"palavra " * 100_000
+    assert len(message.inspect(long).text) == message.MAX_SHOWN_TEXT
