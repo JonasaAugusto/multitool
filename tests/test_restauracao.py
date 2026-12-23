@@ -3,11 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
+import threading
 
 import pytest
+import shiboken6
+from PySide6.QtCore import QCoreApplication, QEvent
+from PySide6.QtWidgets import QPlainTextEdit
 
 from featherbox.core import context as core_context
-from featherbox.services.backup import BackupError, BackupManager, WrongPasswordError
+from featherbox.services.backup import (
+    AutoBackup,
+    BackupError,
+    BackupManager,
+    WrongPasswordError,
+)
+from featherbox.ui import dialogs
+from featherbox.ui.main_window import MainWindow
 from featherbox_kit.events import Event
 from featherbox_kit.qt.host import StandaloneContext
 
@@ -112,3 +124,100 @@ def test_released_page_keeps_the_signal_of_its_service(services):
     services.tool_context("ping").set_signal("error", "1 fora do ar")
     page.release()
     assert services.hub.signals["ping"].text == "1 fora do ar"
+
+
+@pytest.fixture
+def window(qtbot, services):
+    result = MainWindow(services, AutoBackup(BackupManager(services)))
+    result.allow_close = True
+    qtbot.addWidget(result)
+    yield result
+    result.shutdown()
+
+
+def _delete_dropped_pages() -> None:
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def _texts(page) -> list[str]:
+    return [field.toPlainText() for field in page.findChildren(QPlainTextEdit)]
+
+
+def test_restoring_reopens_the_tool_with_new_data(qtbot, services, window, backup, monkeypatch):
+    services.tool_context("tone_checker").data.set("estilo", "Estilo antigo")
+    old = window.open_tool("tone_checker")
+    assert "Estilo antigo" in _texts(old)
+    closed = []
+    monkeypatch.setattr(old, "shutdown", lambda: closed.append(shiboken6.isValid(old)))
+    settings = window.open_settings()
+    monkeypatch.setattr(dialogs, "ask_password", lambda *a, **k: PASSWORD)
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: True)
+    settings.restore_data(backup)
+    qtbot.waitUntil(lambda: "tool:tone_checker" not in window.pages)
+    _delete_dropped_pages()
+    assert closed == [True] and not shiboken6.isValid(old)
+    shown = _texts(window.open_tool("tone_checker"))
+    assert "Estilo do backup" in shown and "Estilo antigo" not in shown
+
+
+def test_page_that_fails_to_close_does_not_keep_the_others(window, monkeypatch):
+    closed = []
+
+    def broken() -> None:
+        raise RuntimeError("falhou")
+
+    monkeypatch.setattr(window.open_tool("qr_code"), "shutdown", broken)
+    monkeypatch.setattr(window.open_tool("proofreader"), "shutdown", lambda: closed.append(1))
+    window.open_settings()
+    window.reload_pages()
+    assert closed == [1]
+    assert list(window.pages) == ["settings"]
+
+
+@pytest.mark.parametrize(("tool_id", "work"), [("transcricao", "transcribe"), ("conversor", "run")])
+def test_running_work_is_cancelled_without_calling_the_page(
+    services, window, tmp_path, monkeypatch, tool_id, work
+):
+    ui = importlib.import_module(f"featherbox.tools.{tool_id}.ui")
+    started, cancelled = threading.Event(), threading.Event()
+
+    def slow(*args, cancel, **kwargs):
+        started.set()
+        if cancel.wait(20):
+            cancelled.set()
+        raise ui.logic.Cancelled("cancelado")
+
+    monkeypatch.setattr(ui.logic, work, slow)
+    source = tmp_path / "arquivo.png"
+    source.write_bytes(b"x")
+    if tool_id == "transcricao":
+        monkeypatch.setattr(ui.model, "locate", lambda *a: (tmp_path, "app"))
+        monkeypatch.setattr(ui.system, "find_program", lambda name: "ffmpeg")
+        monkeypatch.setattr(ui.system, "detect_gpu", lambda: None)
+    problems = []
+
+    async def main():
+        asyncio.get_running_loop().set_exception_handler(lambda _, info: problems.append(info))
+        page = window.open_tool(tool_id)
+        if tool_id == "transcricao":
+            page.set_source(source)
+        else:
+            page.set_sources([source])
+        page.start()
+        task = page.task
+        assert await asyncio.to_thread(started.wait, 20)
+        assert services.hub.signals[tool_id].level == "busy"
+        window.open_settings()
+        window.reload_pages()
+        _delete_dropped_pages()
+        assert not shiboken6.isValid(page)
+        assert services.hub.signals == {}
+        await asyncio.wait([task], timeout=20)
+        await asyncio.sleep(0)
+        assert task.done() and not services._tasks
+
+    asyncio.run(main())
+    assert cancelled.is_set()
+    assert problems == []
+    assert list(services.paths.temp.iterdir()) == []
+    assert services.trash.count_pending() == 0

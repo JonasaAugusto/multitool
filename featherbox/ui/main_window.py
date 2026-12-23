@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from featherbox import APP_NAME
-from featherbox.core.context import AppServices
+from featherbox.core.context import AppServices, ToolContext
 from featherbox.services.backup import AutoBackup
 from featherbox.ui.api import EmptyState, StatusLabel, heading
 from featherbox.ui.branding import app_icon
@@ -46,6 +46,7 @@ class MainWindow(QMainWindow):
         self.auto = auto
         self.allow_close = False
         self.pages: dict[str, QWidget] = {}  # chave -> área rolável
+        self._contexts: dict[str, ToolContext] = {}  # chave -> contexto da tela de ferramenta
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(app_icon())
         self.resize(1080, 720)
@@ -168,7 +169,14 @@ class MainWindow(QMainWindow):
 
     def _create_tool(self, tool_id: str) -> QWidget:
         page_class = self.app.registry.page_class(tool_id)
-        return page_class(self.app.tool_context(tool_id))
+        context = self.app.page_context(tool_id)
+        try:
+            page = page_class(context)
+        except Exception:
+            context.release()
+            raise
+        self._contexts[f"tool:{tool_id}"] = context
+        return page
 
     def _show_error(self, tool_id: str, error: Exception) -> QWidget:
         page = QWidget()
@@ -215,9 +223,11 @@ class MainWindow(QMainWindow):
     def reload_pages(self) -> None:
         """Depois de restaurar um backup: nenhuma tela pode mostrar dados antigos."""
         self.app.search.release()
-        if "home" in self.pages:
-            self.pages["home"].widget().shutdown()
         for key in [k for k in self.pages if k != "settings"]:
+            self._shutdown_page(key)
+            context = self._contexts.pop(key, None)
+            if context is not None:
+                context.release()
             self._drop(key)
         self.sidebar.set_expanded(self.app.settings.values.sidebar_expanded)
 
@@ -235,10 +245,13 @@ class MainWindow(QMainWindow):
     def shutdown(self) -> None:
         for unsubscribe in self._unsubscribe:
             unsubscribe()
-        for area in self.pages.values():
-            page = area.widget()
-            if hasattr(page, "shutdown"):
-                try:
-                    page.shutdown()
-                except Exception:
-                    logger.exception("Falha ao encerrar uma tela")
+        for key in self.pages:
+            self._shutdown_page(key)
+
+    def _shutdown_page(self, key: str) -> None:
+        page = self.pages[key].widget()
+        if hasattr(page, "shutdown"):
+            try:
+                page.shutdown()
+            except Exception:
+                logger.exception("Falha ao encerrar uma tela")
