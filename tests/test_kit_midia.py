@@ -209,13 +209,19 @@ def test_packets_do_not_follow_a_disguised_list(tools, clip, disguised):
 
 
 # -- entrada hostil -----------------------------------------------------------
-@pytest.fixture(params=["ffconcat", "hls"])
+@pytest.fixture(params=["ffconcat", "hls", "dash"])
 def disguised(request, tmp_path) -> Path:
     """Lista com nome de vídeo que aponta para outro arquivo do disco."""
     ffmpeg(*tone(), "-c:a", "aac", tmp_path / "segredo.ts")
+    ffmpeg(*tone(), "-c:a", "aac", tmp_path / "segredo.m4a")
+    address = (tmp_path / "segredo.m4a").as_posix()
     text = {
         "ffconcat": "ffconcat version 1.0\nfile segredo.ts\n",
         "hls": "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nsegredo.ts\n#EXT-X-ENDLIST\n",
+        "dash": '<?xml version="1.0"?>\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" '
+        'mediaPresentationDuration="PT1S" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">'
+        '<Period><AdaptationSet mimeType="audio/mp4"><Representation id="0" bandwidth="1000">'
+        f"<BaseURL>{address}</BaseURL></Representation></AdaptationSet></Period></MPD>",
     }
     path = tmp_path / "video.mp4"
     path.write_text(text[request.param], "utf-8", newline="\n")
@@ -229,7 +235,7 @@ def test_disguised_list_is_refused(tools, disguised):
 
 
 @needs_ffmpeg
-@pytest.mark.parametrize("disguised", ["ffconcat"], indirect=True)
+@pytest.mark.parametrize("disguised", ["ffconcat", "dash"], indirect=True)
 def test_protocol_limit_alone_would_open_the_other_file(tools, disguised):
     """Prova de que o limite de formatos é necessário: sem ele, a lista é seguida."""
     args = [tools.ffprobe, "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0"]
@@ -238,7 +244,7 @@ def test_protocol_limit_alone_would_open_the_other_file(tools, disguised):
         name: subprocess.run([*args, *limit, "-i", disguised], capture_output=True).stdout.strip()
         for name, limit in limits.items()
     }
-    assert seen == {"protocolo": b"aac", "os dois": b""}
+    assert b"aac" in seen["protocolo"] and seen["os dois"] == b""
 
 
 @needs_ffmpeg

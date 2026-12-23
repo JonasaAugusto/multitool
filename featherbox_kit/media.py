@@ -42,7 +42,8 @@ MAX_MESSAGES = 64_000_000  # caracteres antes de desistir do arquivo
 # dash, image2): um texto "ffconcat" com nome de vídeo passaria só pelo limite de protocolos.
 _FORMATS = (
     "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,asf,flv,"
-    "wav,mp3,flac,ogg,aac,aiff,amr,w64"
+    "wav,mp3,flac,ogg,aac,aiff,amr,w64,caf,"
+    "loas,ac3,eac3,dts,mpegvideo,m4v,h264,hevc"  # faixas gravadas sem contêiner
 )
 _SAFE = ("-protocol_whitelist", "file", "-format_whitelist", _FORMATS)
 _DETAILS = (
