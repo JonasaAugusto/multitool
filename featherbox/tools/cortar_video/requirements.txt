@@ -1,0 +1,2 @@
+# Só a biblioteca padrão: não há dependências Python a instalar.
+# O ffmpeg é um programa à parte, que o usuário instala.
