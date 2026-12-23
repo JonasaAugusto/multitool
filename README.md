@@ -20,7 +20,7 @@ Projeto pessoal e de portfólio, sob licença MIT.
 - Configurações guardadas no DuckDB; temas Fluent e Material, claro e escuro.
 - Backup cifrado no Google Drive ou em arquivo.
 
-### Ferramentas (28)
+### Ferramentas (29)
 
 "Precisa de" lista o que não vem com o app. **DeepSeek** significa chave própria, internet e envio
 do conteúdo à DeepSeek, sempre por clique. Cada pasta em `featherbox/tools/` tem o seu README com
@@ -32,6 +32,7 @@ formatos, limites e privacidade.
 |---|---|---|
 | Transcrição de áudio | texto, SRT e VTT de áudio ou vídeo com Whisper large-v3 local | ffmpeg; modelo de ~2,9 GB baixado por botão; GPU NVIDIA opcional |
 | Conversor e compactador | áudio, vídeo, imagens e documentos | ffmpeg (só áudio e vídeo) |
+| Baixar do YouTube | vídeo (MP4) ou só o áudio (MP3) a partir do link | internet; ffmpeg; Deno ou Node.js |
 | Extrator de texto (OCR) | texto de fotos, prints e digitalizações, sem internet | nada |
 | Extrator de metadados | EXIF de fotos, metadados de PDF e áudio | nada |
 | Paleta de cores | cores principais de uma imagem, em hexadecimal | nada |

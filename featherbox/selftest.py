@@ -8,6 +8,7 @@ local e grava relatorio.json e capturas de tela na pasta indicada.
 
 Modelos reais (opcionais, nada é baixado): FEATHERBOX_TESTE_MODELO (pasta do modelo da busca) e
 FEATHERBOX_TEST_WHISPER_MODEL com FEATHERBOX_TEST_WHISPER_AUDIO (transcrição na CPU).
+FEATHERBOX_TESTE_YOUTUBE (link de um vídeo) baixa o áudio de verdade, pela internet.
 """
 
 from __future__ import annotations
@@ -54,6 +55,7 @@ HEAVY_MODULES = (
     "omegaconf",
     "ctranslate2",
     "tokenizers",
+    "yt_dlp",
 )
 
 
@@ -217,6 +219,23 @@ def _transcription(work: Path) -> str:
     mp3 = converter.run(converter.Job((Path(audio),), "mp3"), converted).path
     assert mp3.stat().st_size > 0
     return f"{detail}; large-v3 na CPU: {text[:160]!r}; ffmpeg gerou mp3"
+
+
+def _youtube(work: Path) -> str:
+    import yt_dlp
+    from yt_dlp_ejs.yt import solver
+
+    assert solver.core() and solver.lib(), "scripts do yt-dlp-ejs ausentes"
+    with yt_dlp.YoutubeDL({"quiet": True, "cachedir": False}) as client:
+        assert client.get_info_extractor("Youtube")
+    detail = f"yt-dlp {yt_dlp.version.__version__}"
+    url = os.environ.get("FEATHERBOX_TESTE_YOUTUBE")
+    if not url:
+        return f"{detail}; download real não testado"
+    from featherbox.tools.youtube import logic
+
+    outcome = logic.run(logic.Job(url, logic.AUDIO), work)
+    return f"{detail}; baixou {outcome.name} ({outcome.path.stat().st_size // 1024} KB)"
 
 
 def run(output: str = "") -> int:
@@ -492,6 +511,7 @@ async def _steps(shell, out: Path, report: dict) -> None:
         ("certificados", certificates),
         ("imagens_e_documentos", local(images_and_documents)),
         ("transcricao", local(_transcription)),
+        ("youtube", local(_youtube)),
         ("busca_semantica", semantic),
     ):
         await step(name, action)

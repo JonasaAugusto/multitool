@@ -1,0 +1,271 @@
+"""Tela do download do YouTube."""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QStandardPaths, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QComboBox,
+    QFormLayout,
+    QLabel,
+    QLineEdit,
+    QProgressBar,
+    QRadioButton,
+)
+
+from featherbox.core.staging import StagingError
+from featherbox.tools.youtube import logic
+from featherbox.ui.api import (
+    Card,
+    SaveButton,
+    StatusLabel,
+    ToolPage,
+    button,
+    dialogs,
+    muted,
+    row,
+)
+
+_QUALITIES = (
+    ("melhor", "Melhor disponível"),
+    ("1080", "Até 1080p"),
+    ("720", "Até 720p"),
+    ("480", "Até 480p (menor)"),
+)
+
+
+def _downloads() -> Path:
+    location = QStandardPaths.StandardLocation.DownloadLocation
+    return Path(QStandardPaths.writableLocation(location) or Path.home())
+
+
+class YoutubePage(ToolPage):
+    def __init__(self, ctx, parent=None) -> None:
+        super().__init__(ctx, parent)
+        self.task: asyncio.Task | None = None
+        self._cancel = threading.Event()
+        self._status = logic.Status()
+        self._saved_in = Path()
+
+        card = Card("Vídeo")
+        self.url = QLineEdit()
+        self.url.setPlaceholderText("Cole o link aqui: https://www.youtube.com/watch?v=...")
+        self.url.setClearButtonEnabled(True)
+        self.url.textChanged.connect(lambda _: self._update())
+        self.url.returnPressed.connect(self.start)
+        card.body.addWidget(self.url)
+
+        self.video = QRadioButton("Vídeo (MP4)")
+        self.audio = QRadioButton("Só o áudio (MP3)")
+        self.video.setChecked(True)
+        group = QButtonGroup(self)
+        group.addButton(self.video)
+        group.addButton(self.audio)
+        self.video.toggled.connect(lambda _: self._update())
+        card.body.addLayout(row(self.video, self.audio))
+
+        self.form = QFormLayout()
+        self.quality = QComboBox()
+        for value, label in _QUALITIES:
+            self.quality.addItem(label, value)
+        self.form.addRow("Qualidade do vídeo", self.quality)
+        card.body.addLayout(self.form)
+
+        saved = ctx.data.get("pasta")
+        self.folder = Path(saved) if saved and Path(saved).is_dir() else _downloads()
+        self.folder_label = QLabel()
+        self.folder_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.folder_label.setWordWrap(True)
+        self.folder_button = button("Trocar pasta", icon="folder")
+        self.folder_button.clicked.connect(self.choose_folder)
+        card.body.addWidget(self.folder_label)
+        card.body.addLayout(row(self.folder_button))
+
+        self.hint = muted("")
+        card.body.addWidget(self.hint)
+        self.run_button = button("Baixar", "primary", "video")
+        self.run_button.clicked.connect(self.start)
+        self.cancel_button = button("Cancelar", icon="stop")
+        self.cancel_button.clicked.connect(self.cancel)
+        card.body.addLayout(row(self.run_button, self.cancel_button))
+        self.bar = QProgressBar()
+        self.bar.hide()
+        card.body.addWidget(self.bar)
+        self.status = StatusLabel()
+        card.body.addWidget(self.status)
+        self.body.addWidget(card)
+
+        output = Card("Resultado")
+        self.result_label = muted("Nada baixado ainda.")
+        output.body.addWidget(self.result_label)
+        self.save_button = SaveButton(ctx)
+        self.save_button.saved.connect(
+            lambda path: self.status.show_message(f"Salvo em {path}", "ok")
+        )
+        self.open_button = button("Abrir pasta", icon="folder")
+        self.open_button.clicked.connect(self.open_folder)
+        output.body.addLayout(row(self.save_button, self.open_button))
+        self.save_button.hide()
+        self.open_button.hide()
+        self.body.addWidget(output)
+        self.body.addWidget(muted("Baixe apenas o que é seu ou o que você tem permissão de usar."))
+        self.body.addStretch(1)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(200)
+        self._timer.timeout.connect(self._poll)
+        self.on_show()
+
+    def on_show(self) -> None:
+        hints = []
+        if not logic.find_program("ffmpeg"):
+            hints.append(f"Falta o ffmpeg. Instale no terminal: {logic.INSTALL_FFMPEG}")
+        if not logic.js_runtimes():
+            hints.append(
+                "Sem o Deno ou o Node.js, alguns vídeos falham ou vêm em qualidade baixa. "
+                f"Instale no terminal: {logic.INSTALL_DENO}"
+            )
+        self.hint.setText("\n".join(hints))
+        self.hint.setVisible(bool(hints))
+        self._update()
+
+    def apply_params(self, params: dict[str, Any]) -> None:
+        """Só preenche os campos; o download começa no clique."""
+        if self._busy():
+            return
+        if params.get("url"):
+            self.url.setText(str(params["url"]))
+        if params.get("modo") in (logic.VIDEO, logic.AUDIO):
+            (self.audio if params["modo"] == logic.AUDIO else self.video).setChecked(True)
+        index = self.quality.findData(params.get("qualidade"))
+        if index >= 0:
+            self.quality.setCurrentIndex(index)
+
+    def choose_folder(self) -> None:
+        chosen = dialogs.ask_directory(self, str(self.folder))
+        if chosen:
+            self.folder = Path(chosen)
+            self.ctx.data.set("pasta", chosen)
+            self._update()
+
+    def open_folder(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._saved_in)))
+
+        # -- estado da tela -------------------------------------------------------
+
+    def _busy(self) -> bool:
+        return self.task is not None and not self.task.done()
+
+    def _update(self) -> None:
+        busy = self._busy()
+        self.run_button.setEnabled(bool(self.url.text().strip()) and not busy)
+        self.cancel_button.setVisible(busy)
+        self.folder_label.setText(f"Salvar em: {self.folder}")
+        for widget in (self.url, self.video, self.audio, self.folder_button):
+            widget.setEnabled(not busy)
+        self.quality.setEnabled(not busy)
+        self.form.setRowVisible(self.quality, self.video.isChecked())
+
+    # -- execução -------------------------------------------------------------
+    def start(self) -> None:
+        if self._busy():
+            return
+        job = logic.Job(
+            self.url.text(),
+            logic.AUDIO if self.audio.isChecked() else logic.VIDEO,
+            self.quality.currentData(),
+        )
+        try:
+            logic.parse_url(job.url)
+        except logic.DownloadError as error:
+            self.status.show_message(str(error), "error")
+            return
+        self._cancel = threading.Event()
+        self._status = logic.Status("Consultando o vídeo…")
+        self.save_button.set_artifact(None)
+        self.save_button.hide()
+        self.open_button.hide()
+        self.result_label.setText("Baixando…")
+        self.bar.setRange(0, 0)
+        self.bar.show()
+        self.status.show_message(self._status.stage, "busy")
+        self.ctx.set_signal("busy", "Baixando do YouTube")
+        self.task = self.ctx.run_async(
+            self._download(job, self.folder, self._cancel, self._status), self._done, self._failed
+        )
+        self._timer.start()
+        self._update()
+
+    async def _download(
+        self, job: logic.Job, target: Path, cancel: threading.Event, status: logic.Status
+    ):
+        with self.ctx.files.temp_dir() as folder:
+            outcome = await asyncio.to_thread(logic.run, job, folder, cancel=cancel, status=status)
+            artifact = self.ctx.files.adopt(outcome.path, outcome.name)
+        try:
+            # O clique em Baixar já escolheu o destino. Se falhar, o arquivo continua na Lixeira.
+            path = await asyncio.to_thread(
+                self.ctx.files.save_to, artifact.id, logic.free_path(target, artifact.name)
+            )
+        except (OSError, StagingError) as error:
+            return artifact, outcome, None, str(error)
+        return artifact, outcome, path, ""
+
+    def cancel(self) -> None:
+        self._cancel.set()
+        self.status.show_message("Cancelando…", "busy")
+
+    def _poll(self) -> None:
+        if not self._busy():
+            self._timer.stop()
+            return
+        if self._cancel.is_set():
+            return
+        fraction = self._status.fraction
+        self.bar.setRange(0, 1000 if fraction else 0)
+        self.bar.setValue(int(fraction * 1000))
+        percent = f" {fraction:.0%}" if fraction else ""
+        self.status.show_message(f"{self._status.stage}{percent}", "busy")
+
+    def _end(self) -> None:
+        self.task = None
+        self._timer.stop()
+        self.bar.hide()
+        self.ctx.clear_signal()
+        self._update()
+
+    def _done(self, result) -> None:
+        artifact, outcome, path, problem = result
+        self._end()
+        name = path.name if path else artifact.name
+        self.result_label.setText(f"{name}\n{logic.describe(outcome)}")
+        if path:
+            self._saved_in = path.parent
+            self.open_button.show()
+            self.status.show_message(f"Pronto! Salvo em {path}", "ok")
+            return
+        self.save_button.set_artifact(artifact)
+        self.save_button.show()
+        self.status.show_message(
+            f"Baixado, mas não consegui salvar na pasta ({problem}). Clique em Salvar e escolha "
+            "outro lugar.",
+            "warn",
+        )
+
+    def _failed(self, error: Exception) -> None:
+        self._end()
+        self.result_label.setText("Nada baixado.")
+        if isinstance(error, logic.Cancelled):
+            self.status.show_message("Cancelado.")
+        else:
+            self.status.show_message(str(error), "error")
+
+    def shutdown(self) -> None:
+        self._cancel.set()
+        self._timer.stop()

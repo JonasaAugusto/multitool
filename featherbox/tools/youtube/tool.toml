@@ -1,0 +1,17 @@
+id = "youtube"
+name = "Baixar do YouTube"
+description = "Cole o link de um vídeo do YouTube e baixe o vídeo (MP4) ou só o áudio (MP3)."
+category = "Mídia"
+icon = "video"
+entry = "ui:YoutubePage"
+order = 7
+keywords = [
+    "youtube", "youtu.be", "baixar", "download", "downloader", "vídeo", "áudio", "música",
+    "link", "mp3", "mp4", "shorts", "clipe",
+]
+output_types = ["arquivo:mp4", "arquivo:mp3"]
+
+[params]
+url = { type = "string", description = "Link do vídeo do YouTube" }
+modo = { type = "string", enum = ["video", "audio"], description = "video baixa imagem e som em MP4; audio baixa só o som em MP3" }
+qualidade = { type = "string", enum = ["melhor", "1080", "720", "480"], description = "Resolução máxima do vídeo" }

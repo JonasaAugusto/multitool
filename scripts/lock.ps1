@@ -14,7 +14,10 @@ $tools = Get-ChildItem featherbox\tools -Directory |
     Where-Object { Test-Path (Join-Path $_.FullName "requirements.txt") } |
     ForEach-Object { "--extra", $_.Name }
 $common = "--generate-hashes", "--python-version", "3.12", "--python-platform", "windows",
-    "--exclude-newer", $ExcludeNewer, "--custom-compile-command", "scripts/lock.ps1"
+    "--exclude-newer", $ExcludeNewer, "--custom-compile-command", "scripts/lock.ps1",
+    # Exceção à quarentena: o YouTube muda sempre e só versões recentes do yt-dlp funcionam.
+    "--exclude-newer-package", "yt-dlp=2026-12-14T00:00:00Z",
+    "--exclude-newer-package", "yt-dlp-ejs=2026-12-14T00:00:00Z"
 
 uv pip compile pyproject.toml @tools @common -o requirements.txt --quiet
 if ($LASTEXITCODE) { exit $LASTEXITCODE }

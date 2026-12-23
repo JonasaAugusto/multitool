@@ -96,6 +96,8 @@ Python a partir do lock.
 | [uritemplate](https://pypi.org/project/uritemplate/4.2.0/) | 4.2.0 | BSD-3-Clause OR Apache-2.0 | sim |
 | [urllib3](https://pypi.org/project/urllib3/2.8.0/) | 2.8.0 | MIT | sim |
 | [win32-setctime](https://pypi.org/project/win32-setctime/1.2.1/) | 1.2.1 | MIT | sim |
+| [yt-dlp](https://pypi.org/project/yt-dlp/2026.12.12/) | 2026.12.12 | Unlicense | sim |
+| [yt-dlp-ejs](https://pypi.org/project/yt-dlp-ejs/0.9.0/) | 0.9.0 | Unlicense AND MIT AND ISC | sim |
 
 ## Componentes nativos que vão no executável
 
