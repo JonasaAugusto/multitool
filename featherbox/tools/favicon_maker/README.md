@@ -24,4 +24,48 @@ Os caminhos do manifesto e do HTML supõem os arquivos na raiz do site (`/`).
 - **Saída (`output_type`):** `arquivo:zip` (use Salvar) e `texto` (trecho HTML).
 - **Parâmetros pré-configuráveis:** `nome`.
 - **Dependências:** `Pillow` (MIT-CMU), em `requirements.txt`; extra `pip install .[favicon_maker]`.
-- **Reuso fora do app:** `logic.generate(Path("logo.png")).data` (bytes do ZIP).
+
+## Usar em outro projeto
+
+`logic.generate` recebe o caminho ou os bytes de uma imagem e devolve o ZIP, a lista de arquivos, o
+trecho HTML e os avisos. Não usa Qt nem internet.
+
+```python
+import io
+import zipfile
+
+from PIL import Image
+
+from favicon_maker.logic import IconError, Options, generate
+
+buffer = io.BytesIO()
+Image.new("RGB", (512, 512), "#1a237e").save(buffer, "PNG")
+
+icons = generate(buffer.getvalue(), Options(name="Minha loja", padding=10, theme="#1a237e"))
+with zipfile.ZipFile(io.BytesIO(icons.data)) as archive:
+    assert archive.namelist() == icons.files
+    assert "favicon.ico" in icons.files and "site.webmanifest" in icons.files
+assert "apple-touch-icon.png" in icons.html
+assert icons.warnings == []
+
+try:
+    generate(buffer.getvalue(), Options(theme="azul"))
+except IconError as error:
+    print(error)
+```
+
+**SVG precisa da tela.** Quem desenha o SVG é o Qt, em `ui.render_svg`. Sem o PySide6, a entrada
+tem de ser uma imagem comum: PNG, JPG, WEBP, BMP, GIF ou TIFF, de até 60 megapixels.
+
+Pela linha de comando:
+
+```text
+python -m favicon_maker.cli logo.png --saida icones.zip
+python -m favicon_maker.cli logo.png --nome "Minha loja" --margem 10 --tema "#1a237e" --saida icones.zip
+```
+
+`--enquadramento recortar` corta o centro de uma imagem que não é quadrada; `--fundo` pinta todos os
+ícones e `--fundo-opaco`, só os da Apple e o maskable. Os avisos saem no stderr. Um arquivo
+existente só é trocado com `--substituir`.
+
+A tela, com os requisitos dela instalados, abre com `python -m favicon_maker.ui`.
