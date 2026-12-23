@@ -146,7 +146,9 @@ async def _public_addresses(url: httpx.URL, resolver: Resolver, timeout: float) 
     # Basta um endereço interno para recusar: o nome pode alternar entre eles.
     if not all(is_public(address) for address in found):
         raise NetError(_BLOCKED)
-    return found
+    # Dois de cada tipo, IPv4 primeiro: serve também a uma rede que só tem um dos dois.
+    old, new = ([a for a in found if (":" in a) is six] for six in (False, True))
+    return old[:2] + new[:2]
 
 
 async def _connect(
@@ -154,16 +156,19 @@ async def _connect(
 ) -> httpx.Response:
     host = url.raw_host.decode("ascii")
     client.cookies.clear()
-    request = client.build_request(
-        "GET",
-        url.copy_with(host=addresses[0]),
-        headers={**headers, "Host": url.netloc.decode("ascii")},
-        extensions={"sni_hostname": host.rstrip(".")},
-    )
-    try:
-        return await client.send(request, stream=True)
-    except (httpx.ConnectError, httpx.ConnectTimeout) as error:
-        raise NetError(f"Não foi possível conectar a {host}.") from error
+    failure: Exception | None = None
+    for address in addresses:
+        request = client.build_request(
+            "GET",
+            url.copy_with(host=address),
+            headers={**headers, "Host": url.netloc.decode("ascii")},
+            extensions={"sni_hostname": host.rstrip(".")},
+        )
+        try:
+            return await client.send(request, stream=True)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+            failure = error
+    raise NetError(f"Não foi possível conectar a {host}.") from failure
 
 
 async def _read(response: httpx.Response, limit: int) -> bytes:

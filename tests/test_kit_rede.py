@@ -361,6 +361,21 @@ def test_http_and_connection_errors():
             get("http://site.test", fail)
 
 
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout])
+def test_connection_failure_tries_the_next_address(error):
+    tried = []
+
+    def handler(request):
+        tried.append(request.url.host)
+        if request.url.host != PUBLIC_V6:
+            raise error("x", request=request)
+        return respond(body=b"ok")
+
+    answer = [PUBLIC_V6, PUBLIC, "8.8.8.8", "1.1.1.1"]
+    assert get("http://site.test", handler, {"site.test": answer}).data == b"ok"
+    assert tried == [PUBLIC, "8.8.8.8", PUBLIC_V6]
+
+
 def test_total_time_belongs_to_the_caller():
     async def stuck(request):
         await asyncio.sleep(60)
