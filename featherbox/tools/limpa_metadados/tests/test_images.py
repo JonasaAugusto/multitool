@@ -3,6 +3,7 @@
 import base64
 import json
 import struct
+import zlib
 from pathlib import Path
 
 import pytest
@@ -262,3 +263,104 @@ def test_exif_cut_after_the_orientation_still_counts(tmp_path):
     base = IMAGES["jpeg_simples"]
     dirty = base[:20] + segment(0xE1, b"Exif\0\0" + cut) + base[20:]
     assert oriented(6) in clean(tmp_path, dirty, ".jpg")[0]
+
+
+# -- PNG ---------------------------------------------------------------------
+def chunk(kind, payload=b"", crc=None):
+    crc = zlib.crc32(kind + payload) if crc is None else crc
+    return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", crc)
+
+
+def dirty_png(base, exif=None):
+    head = [
+        chunk(b"tEXt", b"Author\0SEGREDO Fulana"),
+        chunk(b"zTXt", b"Comment\0\0" + zlib.compress(b"SEGREDO comprimido")),
+        chunk(b"iTXt", b"XML:com.adobe.xmp\0\0\0\0\0" + XMP),
+        chunk(b"tIME", b"\x07\xe8\x01\x1f\x0c\0\0"),
+        chunk(b"prVt", b"SEGREDO privado"),
+    ]
+    # O eXIf pode vir depois dos dados da imagem.
+    tail = [chunk(b"eXIf", exif or tiff()), chunk(b"tEXt", b"Software\0SEGREDO")]
+    end = base.index(b"IEND") - 4
+    return base[:33] + b"".join(head) + base[33:end] + b"".join(tail) + base[end:] + VIDEO
+
+
+PNGS = ["png_transparente", "png_paleta", "png_animado"]
+
+
+@pytest.mark.parametrize("name", PNGS)
+def test_png_loses_everything_but_the_picture(tmp_path, name):
+    base = IMAGES[name]
+    assert clean(tmp_path, base, ".png")[0] == base
+    result, report = clean(tmp_path, dirty_png(base), ".png")
+    assert result == base
+    assert report.kind == "png"
+    assert names(report.removed) >= {
+        "Texto",
+        "XMP",
+        "EXIF",
+        "Localização (GPS)",
+        "Miniatura",
+        "Data de alteração",
+        "Bloco prVt",
+        "Vídeo depois do fim da imagem",
+    }
+    assert "Author: SEGREDO Fulana" in {item.detail for item in report.removed}
+
+
+def test_png_samples_cover_color_transparency_and_animation():
+    assert b"iCCP" in IMAGES["png_transparente"] and b"pHYs" in IMAGES["png_transparente"]
+    assert b"tRNS" in IMAGES["png_paleta"]
+    assert all(kind in IMAGES["png_animado"] for kind in (b"acTL", b"fcTL", b"fdAT"))
+
+
+@pytest.mark.parametrize("value", [1, 3, 6])
+def test_png_keeps_only_the_orientation(tmp_path, value):
+    base = IMAGES["png_transparente"]
+    result, report = clean(tmp_path, dirty_png(base, tiff(value)), ".png")
+    first = base.index(b"IDAT") - 4
+    extra = chunk(b"eXIf", oriented(value)) if value > 1 else b""
+    assert result == base[:first] + extra + base[first:]
+    assert any("posição" in text for text in report.warnings) == (value > 1)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"SEGREDO\0\0" + zlib.compress(b"SEGREDO " * 40),
+        b"SEGREDO\0\0SEGREDO",
+        b"SEGREDO\0\0" + zlib.compress(bytes(20_000_000)),  # descompressão com teto
+    ],
+)
+def test_png_false_color_profile_is_removed(tmp_path, payload):
+    base = IMAGES["png_paleta"]
+    dirty = base[:33] + chunk(b"iCCP", payload) + base[33:]
+    result, report = clean(tmp_path, dirty, ".png")
+    assert result == base
+    assert any("cores podem mudar" in text for text in report.warnings)
+
+
+def test_broken_png_is_refused(tmp_path):
+    base = IMAGES["png_paleta"]
+    end = base.index(b"IEND") - 4
+    for bad in (
+        base[:10],
+        base[:-1],
+        base[:end],
+        base[:33] + b"\xff\xff\xff\xfftEXt" + base[33:],
+        base[:33] + chunk(b"tEXt", b"a\0b", crc=1) + base[33:],
+        base[:33] + base[end:],  # sem dados de imagem
+        base[:8] + base[33:],  # sem cabeçalho
+        base[:end] + chunk(b"IEND", b"SEGREDO"),
+    ):
+        with pytest.raises(CleanError, match="cortado ou corrompido"):
+            clean(tmp_path, bad, ".png")
+    with pytest.raises(CleanError, match="recurso desconhecido"):
+        clean(tmp_path, base[:33] + chunk(b"CgBI", b"abcd") + base[33:], ".png")
+
+
+def test_png_with_too_many_blocks_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(logic.images, "MAX_BLOCKS", 50)
+    base = IMAGES["png_paleta"]
+    with pytest.raises(CleanError, match="blocos demais"):
+        clean(tmp_path, base[:33] + chunk(b"tEXt", b"a\0b") * 60 + base[33:], ".png")

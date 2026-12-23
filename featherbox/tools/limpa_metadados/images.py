@@ -9,6 +9,7 @@ import contextlib
 import os
 import re
 import struct
+import zlib
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +33,7 @@ UNREADABLE_EXIF = "O EXIF estava ilegível e foi removido; se a foto aparecer vi
 HDR = "O mapa de brilho HDR foi removido; em telas HDR a foto pode parecer menos brilhante."
 
 _CUT = "O arquivo está cortado ou corrompido. Nada foi salvo."
+_TOO_MANY = "A imagem tem blocos demais. Nada foi salvo."
 Check = Callable[[], None]
 Piece = bytes | memoryview
 
@@ -50,9 +52,11 @@ class _Draft:
 
 
 def detect(head: bytes) -> str | None:
-    """Tipo da imagem pelos primeiros 12 bytes: ``jpeg`` ou ``None``."""
+    """Tipo da imagem pelos primeiros 12 bytes: ``jpeg``, ``png`` ou ``None``."""
     if head.startswith(b"\xff\xd8\xff"):
         return "jpeg"
+    if head.startswith(_PNG_SIGNATURE):
+        return "png"
     return None
 
 
@@ -74,7 +78,7 @@ def _clean(data: bytes, check: Check) -> tuple[str, _Draft]:
         raise CleanError("A imagem passa do limite de 500 MB. Nada foi salvo.")
     kind = detect(data[:12])
     if kind is None:
-        raise CleanError("O conteúdo não é uma imagem JPEG. Nada foi salvo.")
+        raise CleanError("O conteúdo não é uma imagem JPEG ou PNG. Nada foi salvo.")
     return kind, _CLEANERS[kind](data, check)
 
 
@@ -268,7 +272,7 @@ def _jpeg_segments(data: bytes, check: Check) -> Iterator[tuple[int, int, int]]:
         frame = frame or marker in _FRAMES
         yield marker, start, end
         position = end
-    raise CleanError("A imagem tem blocos demais. Nada foi salvo.")
+    raise CleanError(_TOO_MANY)
 
 
 def _clean_jpeg(data: bytes, check: Check) -> _Draft:
@@ -367,4 +371,121 @@ def _drop_segment(draft: _Draft, marker: int, payload: bytes) -> None:
     draft.drop(f"Bloco {label}", _size(len(payload)))
 
 
-_CLEANERS: dict[str, Callable[[bytes, Check], _Draft]] = {"jpeg": _clean_jpeg}
+# -- PNG ---------------------------------------------------------------------
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+MAX_PROFILE = 16 * 1024 * 1024
+# Blocos que ficam e os tamanhos que podem ter; ``None`` é livre.
+_PNG_KEPT: dict[bytes, range | tuple[int, ...] | None] = {
+    b"IHDR": (13,),
+    b"PLTE": range(3, 769, 3),
+    b"IDAT": None,
+    b"IEND": (0,),
+    b"acTL": (8,),
+    b"fcTL": (26,),
+    b"fdAT": None,
+    b"tRNS": range(1, 257),
+    b"gAMA": (4,),
+    b"cHRM": (32,),
+    b"sRGB": (1,),
+    b"iCCP": None,
+    b"sBIT": range(1, 5),
+    b"bKGD": (1, 2, 6),
+    b"pHYs": (9,),
+    b"cICP": (4,),
+    b"mDCV": (24,),
+    b"cLLI": (8,),
+}
+_PNG_IMAGE = {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"acTL", b"fcTL", b"fdAT", b"tRNS"}
+
+
+def _png_chunks(data: bytes, check: Check) -> Iterator[tuple[bytes, int, int]]:
+    """(tipo, início, fim) de cada bloco até o IEND, com o tamanho e o CRC conferidos."""
+    view, position = memoryview(data), len(_PNG_SIGNATURE)
+    for count in range(MAX_BLOCKS):
+        if count % 1000 == 0:
+            check()
+        size = int.from_bytes(data[position : position + 4], "big")
+        end = position + 12 + size
+        if end > len(data):
+            raise CleanError(_CUT)
+        crc = int.from_bytes(data[end - 4 : end], "big")
+        if zlib.crc32(view[position + 4 : end - 4]) != crc:
+            raise CleanError(_CUT)
+        kind = data[position + 4 : position + 8]
+        if (kind == b"IHDR") != (count == 0):
+            raise CleanError(_CUT)
+        yield kind, position, end
+        if kind == b"IEND":
+            return
+        position = end
+    raise CleanError(_TOO_MANY)
+
+
+def _clean_png(data: bytes, check: Check) -> _Draft:
+    draft, view = _Draft([_PNG_SIGNATURE]), memoryview(data)
+    exif_position, end = 0, 0
+    for kind, start, end in _png_chunks(data, check):
+        sizes = _PNG_KEPT.get(kind, ())
+        regular = sizes is None or end - start - 12 in sizes
+        if kind in _PNG_IMAGE and not regular:
+            raise CleanError(_CUT)
+        if kind == b"IDAT" and not exif_position:
+            exif_position = len(draft.pieces)
+        if kind == b"iCCP":
+            regular = _png_profile(data[start + 8 : end - 4]) is not None
+            draft.warnings.append(COLOR_KEPT if regular else COLOR_LOST)
+        if regular:
+            draft.pieces.append(view[start:end])
+        elif kind[:1].isupper():  # obrigatório para montar a imagem, e desconhecido
+            raise CleanError("O PNG usa um recurso desconhecido. Nada foi salvo.")
+        else:
+            _drop_chunk(draft, kind, data[start + 8 : end - 4])
+    if not exif_position:
+        raise CleanError(_CUT)
+    if draft.orientation > 1:
+        body = b"eXIf" + _minimal_exif(draft.orientation)
+        chunk = struct.pack(">I", len(body) - 4) + body + struct.pack(">I", zlib.crc32(body))
+        draft.pieces.insert(exif_position, chunk)
+        draft.warnings.append(TURNED)
+    _drop_tail(draft, data, end)
+    return draft
+
+
+def _png_profile(payload: bytes) -> bytes | None:
+    """Perfil de cor descomprimido, ou ``None`` se não for um perfil de verdade."""
+    _name, _, packed = payload.partition(b"\0")
+    reader = zlib.decompressobj()
+    try:
+        profile = reader.decompress(packed[1:], MAX_PROFILE)
+    except zlib.error:
+        return None
+    whole = packed[:1] == b"\0" and reader.eof and not reader.unused_data
+    return profile if whole and _valid_profile(profile) else None
+
+
+def _drop_chunk(draft: _Draft, kind: bytes, payload: bytes) -> None:
+    if kind == b"eXIf":
+        _drop_exif(draft, payload.removeprefix(b"Exif\0\0"))
+    elif kind in (b"tEXt", b"zTXt", b"iTXt"):
+        keyword, _, text = payload.partition(b"\0")
+        if keyword == b"XML:com.adobe.xmp":
+            _drop_xmp(draft, payload)
+            return
+        detail = keyword[:79].decode("latin-1")
+        if kind == b"tEXt":
+            detail += ": " + text[:400].decode("latin-1")
+        draft.drop("Texto", detail)
+    elif kind == b"tIME":
+        draft.drop("Data de alteração")
+    elif kind == b"caBX":
+        draft.drop("Credenciais de conteúdo (C2PA)", _size(len(payload)))
+    elif kind == b"iCCP":
+        draft.drop("Perfil de cor inválido")
+    else:
+        draft.drop(f"Bloco {kind.decode('latin-1')}", _size(len(payload)))
+
+
+_CLEANERS: dict[str, Callable[[bytes, Check], _Draft]] = {
+    "jpeg": _clean_jpeg,
+    "png": _clean_png,
+}
