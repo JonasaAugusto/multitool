@@ -246,6 +246,23 @@ usá-la, e tela e linha de comando acham o mesmo modelo.
 aparece na Lixeira) e só vira arquivo do usuário pelo botão Salvar. Na linha de comando, quem grava
 é o usuário, com `--saida`.
 
+### Gravação direta no destino
+
+`ctx.files.saving_to(destino)` não deixa cópia na área temporária nem na Lixeira. Serve para o que
+não pode sobrar no app, como um arquivo decifrado, ou para o que é grande demais para copiar. **Só
+depois de o usuário escolher o destino**, no diálogo ou no próprio botão:
+
+```text
+path = dialogs.ask_save_path(self, "relatorio.pdf")
+if path:
+    with ctx.files.saving_to(path, replace=True) as partial:  # o diálogo já perguntou se troca
+        logic.write(partial)
+```
+
+O caminho entregue é parcial, na pasta do destino; o nome final só aparece se o bloco terminar bem.
+Sem `replace=True`, um arquivo existente levanta `FileExistsError`. Nos demais casos, use `create` ou
+`writing`.
+
 ## O kit
 
 `featherbox_kit` acompanha a ferramenta exportada, só com os módulos que ela usa.
@@ -345,16 +362,92 @@ repositório do Windows (`core/net.py`), o que cobre antivírus e proxies que in
 Endereço digitado pelo usuário vai por `featherbox_kit.net.fetch`: ele recusa rede interna em cada
 redirecionamento, limita o tamanho e se conecta ao IP que conferiu. Exemplo: `paleta_site/fetch.py`.
 
+## Dados salvos
+
+`ctx.data` guarda valores simples e coleções de registros. É um `featherbox_kit.data.DataStore`: no
+app, o banco cifrado; fora dele, `MemoryData`, que some ao fechar, ou `JsonData`, um arquivo que o
+usuário escolhe. A lógica recebe o armazenamento por parâmetro:
+
+```python
+from featherbox_kit.data import DataStore
+
+COLLECTION = "contagens"  # publicado: não muda mais
+
+
+def save(data: DataStore, text: str, total: int) -> str:
+    return data.add(COLLECTION, {"texto": text, "total": total})
+
+
+def saved(data: DataStore) -> list[tuple[str, dict]]:
+    return data.items(COLLECTION)  # pares (id, valor), do mais antigo para o mais novo
+```
+
+- Há também `get`, `set` e `delete` (chave e valor) e `put`, `item` e `remove` (registro pelo id). Os
+  valores são dados JSON; `None` equivale a não haver registro.
+- **Nome de coleção, chave e formato do valor nunca mudam depois de publicados**: os dados e os
+  backups de quem já usa dependem deles. Precisa de outro formato? Continue lendo o antigo.
+  `tests/test_dados_salvos.py` confere isso com um backup da v0.1; nunca o altere.
+- Só guarde o que o usuário mandou guardar, e diga na tela onde fica. **`JsonData` não é cifrado**:
+  não guarde senhas nele, e avise na ajuda do `--dados`.
+- Um backup pode trocar os dados com a tela aberta. Recarregue e cancele a inscrição ao sair:
+
+```text
+self._unsubscribe = ctx.data_restored.subscribe(self.refresh)  # no __init__
+self._unsubscribe()  # no shutdown()
+```
+
+- `JsonData` levanta `FileError` se o arquivo estiver ilegível, sem sobrescrevê-lo: mostre a mensagem.
+- Na tela avulsa, `--dados arquivo.json` abre com `StandaloneContext("minha_tool",
+  data=JsonData(caminho))`; sem a opção, nada vai para o disco. Exemplo: o fim de `ping/ui.py`.
+
 ## Serviço em segundo plano
 
-Só no app: `service.py` com uma subclasse de `featherbox.core.tool.ToolService` (`is_active`,
-`set_active`, `on_settings_changed`, `shutdown`). Roda no laço asyncio da interface, começa
-desligado, sinaliza com `ctx.set_signal` enquanto ativo e para tudo em `shutdown`. Exemplo:
-`ping/service.py`.
+Trabalho que continua com a janela na bandeja fica em `service.py`, numa subclasse de
+`featherbox_kit.service.ToolService`, declarada em `service` no `tool.toml`:
 
-O formato exportável ainda não cobre serviços: esse import é recusado pelo portão. O caminho será
-definido ao converter `ping` e `snippets`. Se a sua ferramenta precisa de um, fale com quem integra
-antes de começar.
+```python
+from featherbox_kit.events import Event
+from featherbox_kit.service import ToolService
+
+
+class MeuServico(ToolService):
+    def __init__(self, ctx) -> None:
+        super().__init__(ctx)
+        self.changed = Event()  # a tela se inscreve para se atualizar
+        self._active = False
+
+    def is_active(self) -> bool:
+        return self._active
+
+    def set_active(self, active: bool) -> None:  # também usado pela bandeja
+        self._active = active
+        if active:
+            self.ctx.set_signal("ok", "Meu serviço ligado")
+        else:
+            self.ctx.clear_signal()
+        self.changed.emit()
+
+    def shutdown(self) -> None:
+        self.set_active(False)
+```
+
+No app há um serviço só, que sobrevive à tela. Fora dele, a tela cria o próprio e o encerra:
+
+```text
+service = ctx.service()
+self._own_service = service is None  # guarde antes: só o próprio é encerrado pela tela
+self.service = service or MeuServico(ctx)
+
+def shutdown(self):
+    if self._own_service:
+        self.service.shutdown()
+```
+
+- Sem Qt no `service.py`. Ele roda no laço asyncio da interface: nada que bloqueie.
+- Começa desligado, sinaliza com `ctx.set_signal` enquanto ativo e para tudo em `shutdown`.
+- `on_settings_changed(chaves)` avisa que uma preferência mudou no app.
+
+Exemplo: `ping/service.py`, com a tela em `ping/ui.py`.
 
 ## Dependências e licenças
 
