@@ -375,12 +375,22 @@ def test_exported_readme(fake_repo, tmp_path):
         "python -m demo.cli --help",
         "Copie `demo/` e `featherbox_kit/`",
         "assert shout('oi') == 'OI!'",
-        'run_page(DemoPage, StandaloneContext("demo"))',
+        'context = StandaloneContext("demo")\n    run_page(DemoPage, context)',
         "apague `demo/ui.py`, `featherbox_kit/qt/`",
     ):
         assert text in readme
     assert "Fora do exemplo" not in readme
     assert "## Usar outra IA" not in readme
+
+
+def test_exported_screen_example_uses_the_models_folder_of_the_logic(fake_repo, tmp_path):
+    with (fake_repo.tool / "logic.py").open("a", encoding="utf-8") as file:
+        file.write("\n\ndef default_models_dir():\n    return None\n")
+    out = tmp_path / "saida"
+    export.export_tool("demo", out, fake_repo.root)
+    readme = (out / "README.md").read_text("utf-8")
+    assert "from demo.logic import default_models_dir\nfrom demo.ui import DemoPage" in readme
+    assert 'StandaloneContext("demo", models_dir=default_models_dir())' in readme
 
 
 def test_secrets_data_caches_and_links_stay_behind(fake_repo, tmp_path, capsys):

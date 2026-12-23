@@ -46,6 +46,7 @@ REQUIRED_FILES = (
 )
 APP_TEST = "tests/test_ui.py"  # usa as fixtures do app; fica no Featherbox
 EXAMPLE_HEADING = "## Usar em outro projeto"
+MODELS_FUNCTION = "default_models_dir"  # em logic.py: pasta dos modelos fora do app
 
 # Só entra na cópia o que tem extensão conhecida; o resto é informado, nunca copiado calado.
 _SUFFIXES = frozenset(
@@ -937,15 +938,24 @@ def _readme(
             "a ferramenta já sabe tratá-las.",
         ]
     if has_screen:
+        logic = ast.parse((tool_dir / "logic.py").read_text("utf-8-sig"))
+        # A tela precisa achar o modelo que a linha de comando e o próprio app já baixaram.
+        finds_models = any(
+            isinstance(node, ast.FunctionDef) and node.name == MODELS_FUNCTION
+            for node in logic.body
+        )
+        logic_import = f"from {tool_id}.logic import {MODELS_FUNCTION}\n" if finds_models else ""
+        models_dir = f", models_dir={MODELS_FUNCTION}()" if finds_models else ""
         page = manifest.entry.partition(":")[2]
         parts += [
             "## Tela (opcional)",
             "A tela usa PySide6 e fica separada da lógica. Para abrir em uma janela própria:",
             "```text\npython -m pip install -r requirements-tela.txt\n```",
             f"```text\nfrom {KIT}.qt.host import StandaloneContext, run_page\n"
-            f"from {tool_id}.ui import {page}\n\n"
+            f"{logic_import}from {tool_id}.ui import {page}\n\n"
             'if __name__ == "__main__":\n'
-            f'    run_page({page}, StandaloneContext("{tool_id}"))\n```',
+            f'    context = StandaloneContext("{tool_id}"{models_dir})\n'
+            f"    run_page({page}, context)\n```",
             f"Se não quiser a tela, apague `{tool_id}/ui.py`, `{KIT}/qt/` e "
             "`requirements-tela.txt`. A lógica e a linha de comando continuam funcionando.",
         ]
