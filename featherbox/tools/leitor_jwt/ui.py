@@ -44,7 +44,7 @@ def _editor(name: str, height: int) -> QPlainTextEdit:
     field.setUndoRedoEnabled(False)
     field.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
     field.setAccessibleName(name)
-    field.setMinimumHeight(height)
+    field.setFixedHeight(height)
     return field
 
 
@@ -94,7 +94,6 @@ class JwtPage(ToolPage):
         header = self.dates.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setStretchLastSection(True)
-        self.dates.setFixedHeight(170)
         self.warnings = StatusLabel()
         self.header = _viewer("Cabeçalho do token", 110)
         self.payload = _viewer("Conteúdo do token", 200)
@@ -183,6 +182,10 @@ class JwtPage(ToolPage):
             values = (f"{date.label} ({date.name})", date.utc, date.local, date.relation)
             for column, value in enumerate(values):
                 self.dates.setItem(index, column, QTableWidgetItem(value))
+        rows = (
+            self.dates.verticalHeader().length() + self.dates.horizontalHeader().sizeHint().height()
+        )
+        self.dates.setFixedHeight(rows + 2 * self.dates.frameWidth() + 4)
         if decoded is None:
             self.time_state.clear()
             return
