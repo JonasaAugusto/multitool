@@ -24,19 +24,20 @@ from PySide6.QtWidgets import (
     QSpinBox,
 )
 
-from featherbox.core.staging import StagingError
-from featherbox.tools.image_batch import logic
-from featherbox.ui.api import (
+from featherbox_kit.files import FileError
+from featherbox_kit.qt import dialogs
+from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
     SaveButton,
     StatusLabel,
     ToolPage,
     button,
-    dialogs,
     muted,
     row,
 )
+
+from . import logic
 
 PREVIEW_SIDE = 420
 _CROP = (("none", "Não recortar"), ("aspect", "Proporção (centro)"), ("margins", "Cortar bordas"))
@@ -107,7 +108,7 @@ class _SafeSaveButton(SaveButton):
                 )
                 return None
             destination = self.ctx.files.save_to(current.id, chosen)
-        except (OSError, StagingError) as error:
+        except (OSError, FileError) as error:
             dialogs.error(self, "Não foi possível salvar", str(error))
             return None
         self.saved.emit(destination)
@@ -432,3 +433,11 @@ class ImageBatchPage(ToolPage):
         self.save.set_artifact(None)
         self.status.show_message(f"Processando {len(paths)} imagem(ns)…", "busy")
         self.task = self.ctx.run_async(self._run(paths, options), done, self._failed)
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    raise SystemExit(
+        run_page(ImageBatchPage, StandaloneContext("image_batch"), title="Imagens em lote")
+    )

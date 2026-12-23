@@ -1,7 +1,9 @@
 import asyncio
 
 from featherbox.ui import dialogs
+from featherbox_kit.qt.host import StandaloneContext
 
+from .. import ui
 from .test_logic import _image, _load
 
 
@@ -45,6 +47,36 @@ def test_page(qtbot, tool_context, tmp_path, monkeypatch):
     monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: str(target))
     assert page.save.save() == target and _load(target.read_bytes()).size == (100, 50)
     assert not list(ctx.app.trash.temp_root.iterdir())
+    loop.run_until_complete(loop.shutdown_default_executor())
+    loop.close()
+    asyncio.set_event_loop(None)
+
+
+def test_page_outside_the_app(qtbot, tmp_path, monkeypatch):
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    ctx = StandaloneContext("image_batch")
+    page = ui.ImageBatchPage(ctx)
+    qtbot.addWidget(page)
+    source = _image(tmp_path / "a.png")
+    before = source.read_bytes()
+    page.add_files([source])
+    page.apply_params({"largura": 100})
+    page.process_all()
+    loop.run_until_complete(asyncio.wait([page.task]))
+    loop.run_until_complete(asyncio.sleep(0))
+
+    shown = []
+    monkeypatch.setattr(dialogs, "error", lambda *a: shown.append(a[1]))
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: str(source))
+    assert page.save.save() is None and source.read_bytes() == before
+    target = tmp_path / "saida.png"
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: str(target))
+    assert page.save.save() == target and _load(target.read_bytes()).size == (100, 50)
+    ctx.files.discard(page.save.artifact.id)
+    assert page.save.save() is None  # o contexto avulso responde com FileError
+    assert shown == ["Escolha outro nome", "Não foi possível salvar"]
+    ctx.close()
     loop.run_until_complete(loop.shutdown_default_executor())
     loop.close()
     asyncio.set_event_loop(None)
