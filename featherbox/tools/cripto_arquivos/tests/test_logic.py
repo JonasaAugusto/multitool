@@ -3,6 +3,9 @@
 import errno
 import hashlib
 import os
+import subprocess
+import sys
+from collections import namedtuple
 
 import pytest
 
@@ -314,3 +317,119 @@ def test_high_cost_is_refused_until_accepted(sealed, out, tmp_path, monkeypatch)
     with pytest.raises(age.WrongPassword):
         logic.save_decrypted(costly, out / "foto.png", PASSWORD, allow_high_cost=True)
     assert not list(out.iterdir())
+
+
+# -- cancelamento, espaço e queda ----------------------------------------------------
+class StopAt(logic.Job):
+    """Cancela ao chegar em ``stage``, na ``count``-ésima vez."""
+
+    def __init__(self, stage, count=1):
+        super().__init__()
+        self.stage, self.count, self.seen = stage, count, []
+
+    def step(self, stage, done=0, total=0):
+        self.seen.append(stage)
+        if self.seen.count(self.stage) == self.count:
+            self.cancel.set()
+        super().step(stage, done, total)
+
+
+@pytest.mark.parametrize(
+    ("stage", "count"),
+    [
+        ("Preparando a senha", 1),
+        ("Criptografando", 1),
+        ("Criptografando", 3),
+        ("Conferindo", 1),
+        ("Conferindo", 5),
+    ],
+)
+def test_cancelling_while_encrypting_leaves_nothing(source, out, stage, count):
+    job = StopAt(stage, count)
+    with pytest.raises(logic.Cancelled):
+        encrypt(source, out / "a.age", job=job)
+    assert job.seen.count(stage) == count and not list(out.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("stage", "count"),
+    [("Conferindo a senha", 1), ("Descriptografando", 1), ("Descriptografando", 4)]
+    + [("Conferindo", 1), ("Conferindo", 4)],
+)
+def test_cancelling_while_decrypting_leaves_nothing(sealed, out, stage, count):
+    job = StopAt(stage, count)
+    with pytest.raises(logic.Cancelled):
+        logic.save_decrypted(sealed, out / "foto.png", PASSWORD, job=job)
+    assert job.seen.count(stage) == count and not list(out.iterdir())
+
+
+def test_progress_ends_at_100_percent(source, out):
+    job = logic.Job()
+    encrypt(source, out / "a.age", job=job)
+    assert job.state == ("Conferindo", 1.0)
+
+
+def test_lack_of_space_is_refused_before_the_key(source, sealed, out, monkeypatch):
+    monkeypatch.setattr(age, "_wrap_key", lambda *_: pytest.fail("derivou a chave"))
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(logic.shutil, "disk_usage", lambda _: usage(10**9, 0, 200_000))
+    with pytest.raises(logic.CryptoFileError, match="0,3 MB e há 0,2 MB"):
+        encrypt(source, out / "a.age")
+    with pytest.raises(logic.CryptoFileError, match="Falta espaço"):
+        logic.save_decrypted(sealed, out / "foto.png", PASSWORD)
+    assert not list(out.iterdir())
+
+
+def test_content_size_never_exceeds_the_real_one(tmp_path):
+    for size in (0, 1, 65_536, 1_000_000):
+        path = tmp_path / f"{size}.age"
+        with open(path, "wb") as file, age.encrypting(file, PASSWORD, log_n=LOG_N) as writer:
+            writer.write(bytes(size))
+        with open(path, "rb") as file:
+            assert size - 1024 <= logic.content_size(file) <= size
+            assert file.tell() == 0
+
+
+CRASH = """\
+import importlib, os, sys
+name, function, source, target, stage, count = sys.argv[1:]
+logic = importlib.import_module(name)
+seen = []
+def step(self, now, done=0, total=0):
+    seen.append(now)
+    if seen.count(stage) == int(count):
+        os._exit(7)
+logic.Job.step = step
+options = {"log_n": 10} if function == "save_encrypted" else {}
+getattr(logic, function)(source, target, sys.stdin.readline().strip(), replace=True, **options)
+"""
+
+
+def crash(function, source, target, stage, count):
+    """O processo morre ali, sem limpar nada, como numa queda."""
+    done = subprocess.run(
+        [sys.executable, "-c", CRASH, logic.__name__, function, source, target, stage, str(count)],
+        input=PASSWORD,
+        encoding="utf-8",
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path), "PYTHONUTF8": "1"},
+        timeout=60,
+    )
+    assert done.returncode == 7
+
+
+@pytest.mark.parametrize(
+    ("stage", "count"), [("Criptografando", 3), ("Conferindo", 1), ("Conferindo", 5)]
+)
+def test_crash_while_encrypting_keeps_what_existed(source, out, stage, count):
+    target = out / "a.age"
+    target.write_bytes(b"antigo")
+    crash("save_encrypted", source, target, stage, count)
+    assert target.read_bytes() == b"antigo"
+    assert len(logic.leftovers(out)) == 1 and len(list(out.iterdir())) == 2
+
+
+@pytest.mark.parametrize(("stage", "count"), [("Descriptografando", 4), ("Conferindo", 4)])
+def test_crash_while_decrypting_never_looks_finished(sealed, out, stage, count):
+    crash("save_decrypted", sealed, out / "foto.png", stage, count)
+    assert [p.name[:9] for p in out.iterdir()] == [".parcial-"]
+    assert logic.leftovers(out) == list(out.iterdir())
