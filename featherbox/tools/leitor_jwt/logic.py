@@ -10,9 +10,15 @@ import base64
 import json
 import re
 import unicodedata
+import warnings as python_warnings
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 
+ALGORITHMS = (
+    *("HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512"),
+    *("ES256", "ES384", "ES512", "EdDSA"),
+)
 MAX_TOKEN = 256 * 1024
 _MAX_DEPTH = 100
 _MAX_INDENT = 20  # acima disso o recuo para de crescer: um token hostil geraria um texto enorme
@@ -21,6 +27,7 @@ _PREFIX = re.compile(r"(?:authorization\s*:\s*)?bearer\s+", re.IGNORECASE)
 _NOT_BASE64URL = re.compile(r"[^A-Za-z0-9_-]")
 # O "+" possessivo e o fecho opcional mantêm o custo proporcional ao tamanho do texto.
 _JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*+"?|[\[\]{},:]|[^\s\[\]{},:"]+', re.DOTALL)
+_ALGORITHM_NAME = re.compile(r"[A-Za-z0-9+-]{1,16}")
 _HIDDEN = ("Cc", "Cf", "Cs", "Zl", "Zp")  # controle, direção do texto e quebras de linha exóticas
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -82,6 +89,21 @@ class Decoded:
 
     def __repr__(self) -> str:
         return "Decoded(<assinatura não conferida; conteúdo oculto>)"
+
+
+class Status(StrEnum):
+    VALID = "valida"
+    INVALID = "invalida"
+    NOT_VERIFIED = "nao_verificada"
+
+
+@dataclass(frozen=True)
+class Verification:
+    """Resultado só da assinatura; o prazo está em ``Decoded.time_state``."""
+
+    status: Status
+    message: str
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -366,4 +388,86 @@ def decode(token: str, *, now: datetime | None = None) -> Decoded:
         time_state=time_state,
         warnings=tuple(warnings),
         payload_is_json=content is not None,
+    )
+
+
+def _refusal(parts: _Token, algorithm: str) -> str:
+    """Por que nem vale a pena olhar a chave; vazio, se o token puder ser conferido."""
+    header = parts.header.value
+    declared = header.get("alg")
+    if parts.header.repeated:
+        return "o cabeçalho tem chave repetida, e cada programa leria um valor."
+    if not isinstance(declared, str) or not declared:
+        return "o token não declara um algoritmo."
+    if _is_none(declared):
+        return 'o token declara alg "none", ou seja, não tem assinatura.'
+    if declared != algorithm:
+        name = declared if _ALGORITHM_NAME.fullmatch(declared) else "um nome fora do padrão"
+        return (
+            f"o token declara {name}, e você escolheu {algorithm}. Confirme o algoritmo com quem "
+            "emite o token, sem copiar o do token."
+        )
+    if header.get("b64", True) is not True:
+        return "o conteúdo vai sem base64url (b64), o que este leitor não confere."
+    if "crit" in header and header["crit"] != ["b64"]:
+        return "o token exige uma extensão (crit) que este leitor não conhece."
+    if not isinstance(header.get("kid", ""), str):
+        return "o kid do cabeçalho não é um texto."
+    if not parts.signature:
+        return "a parte da assinatura está vazia."
+    return ""
+
+
+def _check_signature(compact: str, algorithm: str, key: object) -> bool | None:
+    """Se a assinatura confere; ``None``, se a biblioteca não conseguir conferir."""
+    from jwt.api_jws import PyJWS
+    from jwt.exceptions import InvalidSignatureError
+
+    try:
+        with python_warnings.catch_warnings():
+            python_warnings.simplefilter("ignore")  # chave curta já virou aviso em load_key
+            PyJWS().decode_complete(compact, key, algorithms=[algorithm])
+    except InvalidSignatureError:
+        return False
+    except Exception:  # o erro original pode citar o token; quem chama dá a mensagem
+        return None
+    return True
+
+
+def verify(token: str, algorithm: str, key: str, *, secret_is_base64: bool = False) -> Verification:
+    """Confere a assinatura com o algoritmo escolhido pelo usuário, nunca com o do token.
+
+    Levanta ``JwtError`` se o token não puder ser lido ou se a chave for recusada.
+    """
+    from .keys import load_key
+
+    if algorithm not in ALGORITHMS:
+        raise JwtError(f"Escolha um destes algoritmos: {', '.join(ALGORITHMS)}.")
+    parts = _split(token)
+    reason = _refusal(parts, algorithm)
+    if not reason and not key.strip():
+        reason = "nenhuma chave foi informada."
+    if reason:
+        return Verification(Status.NOT_VERIFIED, f"Assinatura não conferida: {reason}")
+    loaded, warnings = load_key(
+        algorithm, key, kid=parts.header.value.get("kid"), secret_is_base64=secret_is_base64
+    )
+    result = _check_signature(parts.compact, algorithm, loaded)
+    if result is None:
+        return Verification(
+            Status.NOT_VERIFIED,
+            "Assinatura não conferida: não foi possível usar esta chave com este token.",
+            warnings,
+        )
+    if not result:
+        return Verification(
+            Status.INVALID,
+            "Assinatura inválida para esta chave: o token foi alterado ou assinado com outra "
+            "chave. Não confie no conteúdo.",
+            warnings,
+        )
+    return Verification(
+        Status.VALID,
+        "Assinatura válida para esta chave. Isso não confirma prazo, emissor nem permissões.",
+        warnings,
     )
