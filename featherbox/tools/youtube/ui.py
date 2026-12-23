@@ -79,7 +79,10 @@ class YoutubePage(ToolPage):
         self.form.addRow("Qualidade do vídeo", self.quality)
         card.body.addLayout(self.form)
 
-        saved = ctx.data.get("pasta")
+        try:
+            saved = ctx.data.get("pasta")
+        except FileError:  # só fora do app, com um arquivo de dados ilegível
+            saved = None
         # Um backup adulterado pode trazer outro tipo de valor.
         valid = isinstance(saved, str) and os.path.isdir(saved)
         self.folder = Path(saved) if valid else _downloads()
@@ -155,8 +158,11 @@ class YoutubePage(ToolPage):
         chosen = dialogs.ask_directory(self, str(self.folder))
         if chosen:
             self.folder = Path(chosen)
-            self.ctx.data.set("pasta", chosen)
             self._update()
+            try:
+                self.ctx.data.set("pasta", chosen)
+            except FileError as error:  # vale para agora, só não será lembrada
+                self.status.show_message(str(error), "warn")
 
     def open_folder(self) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._saved_in)))

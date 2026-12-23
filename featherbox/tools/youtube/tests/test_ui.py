@@ -112,3 +112,23 @@ def test_page_downloads_outside_the_app(qtbot, tmp_path, local_video, monkeypatc
     assert "Salvo em" in widget.status.text()
     widget.shutdown()
     context.close()
+
+
+def test_unreadable_data_file_does_not_block_the_page(qtbot, tmp_path, monkeypatch):
+    from featherbox_kit.data import JsonData
+    from featherbox_kit.qt import dialogs
+    from featherbox_kit.qt.host import StandaloneContext
+
+    from ..ui import YoutubePage, _downloads
+
+    file = tmp_path / "dados.json"
+    file.write_text("isto não é json", "utf-8")
+    context = StandaloneContext("youtube", data=JsonData(file))
+    widget = YoutubePage(context)
+    qtbot.addWidget(widget)
+    assert widget.folder == _downloads()
+    monkeypatch.setattr(dialogs, "ask_directory", lambda *args: str(tmp_path))
+    widget.choose_folder()
+    assert widget.folder == tmp_path and widget.status.text()
+    assert file.read_text("utf-8") == "isto não é json"
+    context.close()
