@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
-from featherbox.services.deepseek import DeepSeekError
+from featherbox_kit.ai import AIClient, AIError, Usage, ask_json
 
 MAX_CHARS = 8_000
 MAX_STYLE_CHARS = 8_000
@@ -39,7 +39,7 @@ class InputError(ValueError):
     pass
 
 
-class ResponseError(DeepSeekError):
+class ResponseError(AIError):
     pass
 
 
@@ -65,6 +65,7 @@ class Review:
     issues: tuple[Issue, ...]
     text: str  # reescrita, ou o original quando só houve análise
     rewritten: bool
+    usage: Usage = Usage()
 
 
 def prepare(text: str, *, context: str = "", style: str = "", rewrite: bool = False) -> Request:
@@ -123,9 +124,10 @@ def parse(data: Any, request: Request) -> Review:
     return Review(tone, _string(data.get("explicacao")), tuple(issues), text, request.rewrite)
 
 
-async def review(client: Any, model: str, request: Request) -> Review:
-    data = await client.chat_json(request.messages, model=model)
-    return parse(data, request)
+async def review(client: AIClient, model: str | None, request: Request) -> Review:
+    """Envia o pedido à IA. Chame somente por ação do usuário."""
+    reply = await ask_json(client, request.messages, model=model)
+    return replace(parse(reply.data, request), usage=reply.usage)
 
 
 def render_analysis(result: Review) -> str:

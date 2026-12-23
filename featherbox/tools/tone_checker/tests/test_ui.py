@@ -3,14 +3,7 @@ import json
 
 import pytest
 
-from featherbox.tools.tone_checker import logic
-
-REPLY = {
-    "tom": "agressivo",
-    "explicacao": "Há cobrança direta.",
-    "pontos": [{"trecho": "de novo", "problema": "soa como bronca", "sugestao": "remover"}, 3],
-    "reescrita": "Oi! Consegue me mandar o relatório?",
-}
+from .test_logic import REPLY
 
 
 @pytest.fixture
@@ -31,32 +24,6 @@ def make_page(qtbot, services):
 
 def fake_services(make_services, fake, key="chave-de-teste"):
     return make_services(deepseek_base_url=fake.url, deepseek_api_key=key)
-
-
-def test_style_only_leaves_on_rewrite():
-    analyze = logic.prepare("oi", style="meu jeito secreto")
-    rewrite = logic.prepare("oi", style="meu jeito secreto", rewrite=True)
-    assert "meu jeito" not in analyze.messages[1]["content"]
-    assert f"<estilo-{rewrite.nonce}>\nmeu jeito" in rewrite.messages[1]["content"]
-    assert "JSON" in rewrite.messages[0]["content"]
-
-
-@pytest.mark.parametrize(
-    "kwargs",
-    [{"text": " "}, {"text": "x" * 8001}, {"text": "x", "style": "y" * 8001, "rewrite": True}],
-)
-def test_prepare_rejects(kwargs):
-    with pytest.raises(logic.InputError):
-        logic.prepare(**kwargs)
-
-
-@pytest.mark.parametrize(
-    "data",
-    [None, {}, {"tom": "furioso"}, {"tom": "ok", "reescrita": ""}],
-)
-def test_parse_rejects(data):
-    with pytest.raises(logic.ResponseError):
-        logic.parse(data, logic.prepare("oi", rewrite=True))
 
 
 def test_style_is_saved_only_on_click_and_can_be_forgotten(qtbot, make_services):
