@@ -52,8 +52,10 @@ def test_nothing_is_ever_called_safe():
     for name in ("logic", "links", "message", "findings", "cli"):
         file = source / f"{name}.py"
         fixed += file.read_text("utf-8") if file.exists() else ""
+    denied = "Isso NÃO significa que é seguro: "  # a única frase em que a palavra pode aparecer
+    assert logic.advice(logic.NOTHING).startswith(denied)
+    fixed = fixed.replace(denied, "")
     assert not re.search(r"\b(?:segur[oa]s?|confi[aá]ve(?:l|is))\b", fixed, re.IGNORECASE)
-    assert "não prova que é legítimo" in logic.advice(logic.NOTHING)
 
 
 def test_most_serious_first():

@@ -29,7 +29,8 @@ LIMITS = (
     "dono do site. Golpes bem feitos passam, e mensagens verdadeiras podem ter indícios."
 )
 _ADVICE = {
-    NOTHING: "Isso não prova que é legítimo; confirme por outro canal.",
+    NOTHING: "Isso NÃO significa que é seguro: muitos golpes passam por esta análise sem deixar "
+    "sinal. Confirme por outro canal antes de clicar.",
     SOME: "Podem ter explicação comum. Na dúvida, confirme por outro canal antes de clicar.",
     SUSPECT: "Não clique nem responda antes de confirmar por outro canal.",
     STRONG: "Não clique, não responda e não informe dados. Procure a empresa pelo canal oficial.",

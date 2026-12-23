@@ -46,7 +46,7 @@ def test_link(run):
 
 def test_no_finding_is_not_a_guarantee(run):
     code, out, _ = run("exemplo.com.br")
-    assert code == 0 and "não prova que é legítimo" in out and "Limites:" in out
+    assert code == 0 and "NÃO significa que é seguro" in out and "Limites:" in out
 
 
 def test_email_has_no_raw_characters_nor_links(run, tmp_path):
