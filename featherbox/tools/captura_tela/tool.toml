@@ -1,0 +1,9 @@
+id = "captura_tela"
+name = "Print com anotações"
+description = "Capture a tela, desenhe setas e textos e esconda dados com tarja antes de compartilhar."
+category = "Mídia"
+icon = "image"
+entry = "ui:CapturePage"
+order = 8
+keywords = ["print", "captura", "tela", "screenshot", "seta", "tarja", "censurar", "anotar", "recortar"]
+output_types = ["arquivo:png", "arquivo:jpg"]

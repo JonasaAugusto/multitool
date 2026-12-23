@@ -11,7 +11,6 @@ from PySide6.QtGui import QMouseEvent, QPixmap
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
 from featherbox.ui import dialogs
-from featherbox_kit.qt.host import StandaloneContext
 
 from .. import editor, logic, overlay, render, screens, ui
 
@@ -346,13 +345,13 @@ class FakeClipboard:
 
 
 @pytest.fixture
-def page(qtbot, monkeypatch, loop):
+def page(qtbot, tool_context, monkeypatch, loop):
     """A tela dentro de uma janela maximizada, que anota se estava visível em cada captura."""
     monkeypatch.setattr(ui, "HIDE_MS", 10)
     window = QWidget()
     qtbot.addWidget(window)
-    context = StandaloneContext("captura_tela")
-    page = ui.CapturePage(context)
+    context = tool_context("captura_tela")
+    page = context.app.registry.page_class("captura_tela")(context)
     page.clipboard = FakeClipboard()
     QVBoxLayout(window).addWidget(page)
     window.showMaximized()
@@ -366,7 +365,6 @@ def page(qtbot, monkeypatch, loop):
     monkeypatch.setattr(screens, "grab_pixels", spy)
     yield page
     page.shutdown()
-    context.close()
 
 
 def returned(page) -> bool:
@@ -500,6 +498,22 @@ def test_new_capture_asks_before_losing_annotations(qtbot, page, monkeypatch):
 SECRET = (200, 30, 40)
 
 
+def temporary_files(page) -> list:
+    """O que a ferramenta deixou na Lixeira ou na pasta de dados do app."""
+    app = page.ctx.app
+    assert app.trash.count_pending() == 0
+    folders = (app.paths.staging, app.paths.temp)
+    return [path for folder in folders for path in folder.rglob("*") if path.is_file()]
+
+
+@pytest.fixture
+def folder(tmp_path):
+    """Pasta do usuário, separada dos dados do app."""
+    folder = tmp_path / "saida"
+    folder.mkdir()
+    return folder
+
+
 def with_secret(page) -> logic.Rect:
     """Um print com um dado, já coberto pela tarja."""
     image, area = Image.new("RGB", (80, 60), "white"), logic.Rect(10, 10, 30, 20)
@@ -521,31 +535,31 @@ def test_copy_delivers_the_flattened_image(page):
 
 
 @pytest.mark.parametrize("name", ["a.png", "a.jpg", "a.JPEG", "sem extensao"])
-def test_saved_file_has_no_pixel_under_the_redaction(loop, page, tmp_path, monkeypatch, name):
+def test_saved_file_has_no_pixel_under_the_redaction(loop, page, folder, monkeypatch, name):
     with_secret(page)
-    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: str(tmp_path / name))
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: str(folder / name))
     page.save()
     finish(loop, page)
-    (saved,) = tmp_path.iterdir()
+    (saved,) = folder.iterdir()
     assert saved.name == (name if "." in name else "sem extensao.png")
     with Image.open(saved) as image:
         assert image.format == ("PNG" if saved.suffix == ".png" else "JPEG")
         assert SECRET not in colors(image)
         assert image.convert("RGB").getpixel((20, 18)) == (0, 0, 0)
         assert not image.getexif()
-    assert not list(page.ctx.files.folder.iterdir())
+    assert not temporary_files(page)
     assert page._may_replace()  # salvo: não há o que perder
 
 
-def test_existing_files_are_only_replaced_after_the_dialog(loop, page, tmp_path, monkeypatch):
+def test_existing_files_are_only_replaced_after_the_dialog(loop, page, folder, monkeypatch):
     with_secret(page)
-    chosen = tmp_path / "a"
+    chosen = folder / "a"
     monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: str(chosen))
-    (tmp_path / "a.png").write_bytes(b"antigo")
+    (folder / "a.png").write_bytes(b"antigo")
     page.save()  # o diálogo perguntou por "a", não por "a.png"
     finish(loop, page)
-    assert (tmp_path / "a.png").read_bytes() == b"antigo" and "Já existe" in page.status.text()
-    chosen = tmp_path / "a.png"
+    assert (folder / "a.png").read_bytes() == b"antigo" and "Já existe" in page.status.text()
+    chosen = folder / "a.png"
     page.save()
     finish(loop, page)
     assert chosen.read_bytes().startswith(b"\x89PNG")
@@ -575,9 +589,9 @@ def test_missed_redaction_asks_before_leaving(page, monkeypatch):
     assert len(asked) == 2 and page.clipboard.image is None
 
 
-def test_failed_and_cancelled_save_keep_the_annotations(loop, page, tmp_path, monkeypatch):
+def test_failed_and_cancelled_save_keep_the_annotations(loop, page, folder, monkeypatch):
     with_secret(page)
-    answers = ["", str(tmp_path / "nao-existe" / "a.png")]
+    answers = ["", str(folder / "nao-existe" / "a.png")]
     monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: answers.pop(0))
     page.save()
     assert page.task is None
@@ -585,4 +599,4 @@ def test_failed_and_cancelled_save_keep_the_annotations(loop, page, tmp_path, mo
     finish(loop, page)
     assert "Não foi possível salvar" in page.status.text() and page.save_button.isEnabled()
     monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: False)
-    assert not page._may_replace() and not list(tmp_path.iterdir())
+    assert not page._may_replace() and not list(folder.iterdir())
