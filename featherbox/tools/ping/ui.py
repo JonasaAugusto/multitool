@@ -148,8 +148,9 @@ class PingPage(ToolPage):
             self.info.setText(f"A cada {self.service.interval_minutes} min.{when}")
         else:
             self.state.show_message("○ Ping desligado")
+            where = "" if self._own_service else " (ajuste em Configurações)"
             self.info.setText(
-                f"Intervalo: {self.service.interval_minutes} min (ajuste em Configurações). "
+                f"Intervalo: {self.service.interval_minutes} min{where}. "
                 "Nenhuma requisição é feita enquanto estiver desligado."
             )
         try:
