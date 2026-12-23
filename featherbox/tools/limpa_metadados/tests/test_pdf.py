@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import multiprocessing
+import random
 import re
 import threading
 import time
@@ -177,6 +178,15 @@ def test_document_still_works(tmp_path):
     assert after.metadata is None and after.xmp_metadata is None
     _again, second = clean(tmp_path, result)
     assert second.removed == ()
+
+
+def test_file_bigger_than_the_reading_buffer(tmp_path):
+    writer = dirty(document())
+    noise = random.Random(1).randbytes(400_000)
+    for page in writer.pages:
+        page[name("/Contents")] = writer._add_object(stream(noise))
+    result, _report = clean(tmp_path, saved(writer))
+    assert result.count(noise) == 2 and not personal(result)
 
 
 def test_previous_version_cannot_be_recovered(tmp_path):

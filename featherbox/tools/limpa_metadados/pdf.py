@@ -237,10 +237,8 @@ def _rewrite(source: Path, partial: Path, accept_loss: bool) -> Report:
             raise CleanError(_BROKEN)
         draft = _Draft()
         _describe_info(reader, draft)
-        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            first = data.find(b"startxref")
-            if data.find(b"startxref", first + 1) >= 0:  # é uma por gravação
-                draft.removed.append(Finding("Versões anteriores ou índice em partes"))
+        if _saved_again(source):
+            draft.removed.append(Finding("Versões anteriores ou índice em partes"))
         writer = PdfWriter(clone_from=reader)
         writer.metadata = None
         writer._ID = None  # ``metadata = None`` não tira o identificador
@@ -278,6 +276,17 @@ def _check_ending(stream: Any) -> None:
     else:
         raise CleanError(_BROKEN)
     stream.seek(0)
+
+
+def _saved_again(source: Path) -> bool:
+    """Se há mais de um fim de arquivo; é um por gravação."""
+    # Aberto à parte: o mmap muda a posição de leitura do arquivo e atrapalharia o pypdf.
+    with (
+        source.open("rb") as stream,
+        mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data,
+    ):
+        first = data.find(b"startxref")
+        return data.find(b"startxref", first + 1) >= 0
 
 
 def _page_numbers(pages: Any) -> frozenset[int]:
