@@ -43,6 +43,7 @@ dev = [
     "pyrage==1.4.0",
 ]
 # >>> extras gerados por scripts/sync_extras.py a partir de featherbox/tools/*/requirements.txt
+captura_tela = ["pillow==13.0.0"]
 cofre_senhas = ["cryptography==50.0.2"]
 color_palette = ["pillow==13.0.0"]
 conversor = ["cryptography==50.0.2", "pillow==13.0.0", "pypdf==7.0.1", "pypdfium2==5.15.2", "python-docx==1.2.0", "reportlab==5.1.0", "markdown-it-py==4.3.0"]
