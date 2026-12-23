@@ -9,9 +9,10 @@ from typing import Any
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
 
-from featherbox.services.deepseek import DeepSeekError, MissingKeyError
-from featherbox.tools.pdf_summary import logic
-from featherbox.ui.api import (
+from featherbox_kit.ai import AIError, require_key
+from featherbox_kit.files import FileError
+from featherbox_kit.net import NetError, parse_url
+from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
     SaveButton,
@@ -21,7 +22,8 @@ from featherbox.ui.api import (
     muted,
     row,
 )
-from featherbox_kit.net import NetError, parse_url
+
+from . import logic
 
 NOTICE = (
     "Ao clicar em Resumir, o texto extraído do PDF ou da página sai deste computador e vai para "
@@ -118,10 +120,9 @@ class PdfSummaryPage(ToolPage):
                 if not url:
                     raise logic.SummaryError("Escolha um PDF ou cole um link.")
                 parse_url(url)
-            client = self.ctx.deepseek
-            if not client.has_key:
-                raise MissingKeyError(NO_KEY)
-        except (logic.SummaryError, NetError, DeepSeekError) as error:
+            client = self.ctx.ai
+            require_key(client, NO_KEY)
+        except (logic.SummaryError, NetError, AIError) as error:
             self.status.show_message(str(error), "error")
             return
         self._clear_result()
@@ -130,7 +131,7 @@ class PdfSummaryPage(ToolPage):
         self.task = self.ctx.run_async(
             logic.run(
                 client,
-                self.ctx.deepseek_model,
+                self.ctx.ai_model,
                 path=self.path,
                 url=url,
                 focus=self.focus_text.text(),
@@ -147,7 +148,7 @@ class PdfSummaryPage(ToolPage):
         name = f"resumo-{time.strftime('%Y%m%d-%H%M%S')}.md"
         try:
             artifact = self.ctx.files.create(name, text.encode("utf-8", "replace"))
-        except OSError:
+        except (FileError, OSError):
             self.status.show_message("Resumo pronto, mas o arquivo não pôde ser criado.", "warn")
             return
         self.save_button.set_artifact(artifact)
@@ -155,7 +156,7 @@ class PdfSummaryPage(ToolPage):
 
     def _failed(self, error: Exception) -> None:
         self._set_busy(False)
-        if isinstance(error, logic.SummaryError | NetError | DeepSeekError):
+        if isinstance(error, logic.SummaryError | NetError | AIError):
             message = str(error)
         else:
             message = f"Erro inesperado ({type(error).__name__})."
@@ -178,3 +179,12 @@ class PdfSummaryPage(ToolPage):
     def shutdown(self) -> None:
         if self.task is not None and not self.task.done():
             self.task.cancel()
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    from .cli import deepseek_client
+
+    context = StandaloneContext("pdf_summary", ai=deepseek_client())
+    raise SystemExit(run_page(PdfSummaryPage, context, title="Resumidor de PDF ou link"))

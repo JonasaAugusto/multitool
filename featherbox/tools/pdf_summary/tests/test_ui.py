@@ -5,9 +5,10 @@ import sys
 import pytest
 
 from featherbox.ui import dialogs
+from featherbox_kit.qt.host import StandaloneContext
 
 from .. import ui
-from .test_logic import REPLY, make_pdf
+from .test_logic import REPLY, ChatOnly, make_pdf
 
 
 @pytest.fixture
@@ -87,3 +88,23 @@ def test_pypdf_is_imported_lazily():
     code = f"import sys, {ui.__name__}; print('pypdf' in sys.modules)"
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert result.stdout.strip() == "False", result.stderr
+
+
+def test_page_outside_the_app(loop, qtbot, tmp_path):
+    source = tmp_path / "edital.pdf"
+    source.write_bytes(make_pdf())
+    page = ui.PdfSummaryPage(StandaloneContext("pdf_summary"))
+    qtbot.addWidget(page)
+    page.set_file(source)
+    page.summarize()
+    assert "Nenhuma IA configurada" in page.status.text() and page.task is None
+
+    context = StandaloneContext("pdf_summary", ai=ChatOnly(), ai_model="outro")
+    page = ui.PdfSummaryPage(context)
+    qtbot.addWidget(page)
+    page.set_file(source)
+    page.summarize()
+    loop.run_until_complete(asyncio.wait([page.task]))
+    assert "# Edital de exemplo" in page.output.toPlainText()
+    assert context.ai.calls[0][1] == "outro" and page.save_button.isEnabled()
+    context.close()
