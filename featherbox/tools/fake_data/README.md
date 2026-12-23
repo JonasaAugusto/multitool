@@ -94,9 +94,10 @@ python -m fake_data.cli "adicione a coluna idade" --anterior clientes.json --for
 
 A saída é igual à do arquivo gerado na tela; a mensagem da IA, os tokens e os erros vão para o
 stderr. `--anterior` lê um conjunto em JSON e o envia junto, para o pedido ajustá-lo; como na tela,
-um conjunto muito grande segue só em parte, e o resultado pode vir incompleto. Sem registros, nada é
-gerado e o código de saída é 1. `--modelo` troca o modelo. Um arquivo existente só é trocado com
-`--substituir`. `DEEPSEEK_BASE_URL` muda o endereço da API.
+um conjunto muito grande segue só em parte, e o resultado pode vir incompleto. Por isso `--saida` não
+pode ser o próprio arquivo de `--anterior`, nem com `--substituir`: nada é enviado nem gravado, e o
+código de saída é 1. Sem registros, nada é gerado e o código também é 1. `--modelo` troca o modelo.
+Um arquivo existente só é trocado com `--substituir`. `DEEPSEEK_BASE_URL` muda o endereço da API.
 
 A tela, com os requisitos dela instalados, abre com `python -m fake_data.ui`.
 

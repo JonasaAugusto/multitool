@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -42,13 +43,35 @@ def test_continues_from_previous_records(client, tmp_path):
     previous = tmp_path / "dados.json"
     assert cli.main(["2 leads", "--saida", str(previous)], client) == 0
     changed = ChatOnly('{"registros": [{"nome": "Ana Exemplo", "cidade": "Recife"}]}')
-    args = ["adicione cidade", "--anterior", str(previous), "--saida", str(previous)]
-    assert cli.main([*args, "--substituir"], changed) == 0
+    target = tmp_path / "ajustado.json"
+    args = ["adicione cidade", "--anterior", str(previous), "--saida", str(target)]
+    assert cli.main(args, changed) == 0
     messages = changed.calls[0][0]
     assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
     assert json.loads(messages[2]["content"]) == {"registros": RECORDS}
     assert "adicione cidade" in messages[3]["content"]
-    assert json.loads(previous.read_bytes())[0]["cidade"] == "Recife"
+    assert json.loads(target.read_bytes())[0]["cidade"] == "Recife"
+    assert json.loads(previous.read_bytes()) == RECORDS
+
+
+@pytest.mark.parametrize("link", [False, True])
+@pytest.mark.parametrize("extra", [[], ["--substituir"]])
+def test_previous_records_are_never_the_destination(client, tmp_path, capsys, link, extra):
+    previous = tmp_path / "dados.json"
+    previous.write_bytes(logic.export(RECORDS, "json"))
+    before = previous.read_bytes()
+    target = tmp_path / "sub" / ".." / "dados.json"  # o mesmo arquivo, escrito de outro jeito
+    (tmp_path / "sub").mkdir()
+    if link:
+        target = tmp_path / "outro-nome.json"
+        os.link(previous, target)
+    files = sorted(tmp_path.iterdir())
+    args = ["adicione cidade", "--anterior", str(previous), "--saida", str(target), *extra]
+    assert cli.main(args, client) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and "mesmo arquivo de --anterior" in err and "outro nome" in err
+    assert previous.read_bytes() == before and sorted(tmp_path.iterdir()) == files
+    assert not client.calls
 
 
 def test_standard_input_model_and_usage(monkeypatch, client, capsysbinary):

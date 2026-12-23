@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
+from pathlib import Path
 
 from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
@@ -36,6 +38,24 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _same_file(first: Path, second: Path) -> bool:
+    try:
+        return os.path.samefile(first, second)
+    except OSError:  # um dos dois não existe
+        return os.path.normcase(first.resolve()) == os.path.normcase(second.resolve())
+
+
+def _check_destination(args: argparse.Namespace) -> None:
+    """Antes do envio, para não gastar tokens com um resultado que não poderia ser gravado."""
+    reads_file = args.anterior not in (None, "-")
+    if reads_file and args.saida is not None and _same_file(Path(args.anterior), args.saida):
+        raise logic.FakeDataError(
+            "--saida é o mesmo arquivo de --anterior, e o resultado pode vir incompleto. "
+            "Escolha outro nome em --saida; o conjunto anterior não foi alterado."
+        )
+    cli.check_output(args)
+
+
 def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
     cli.setup_streams()
     parser = _parser()
@@ -44,8 +64,7 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
         parser.error("só um dos dois pode vir da entrada padrão: o pedido ou --anterior")
 
     def action() -> None:
-        # Antes do envio, para não gastar tokens com um resultado que não poderia ser gravado.
-        cli.check_output(args)
+        _check_destination(args)
         conversation = logic.Conversation()
         if args.anterior is not None:
             records = logic.load_records(cli.read_text(args.anterior))
