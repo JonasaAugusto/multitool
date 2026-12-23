@@ -1,6 +1,7 @@
 import io
 import random
 import struct
+import zlib
 
 import pytest
 from PIL import Image, ImageChops, PngImagePlugin
@@ -318,3 +319,83 @@ def test_unsupported_output_is_refused():
         render.encode(noise(1), "gif")
     with pytest.raises(CaptureError, match="PNG"):
         render.encode(Image.new("RGB", (65_536, 1)), "jpg")
+
+
+# -- leitura --------------------------------------------------------------
+def saved_as(image, fmt, **options):
+    output = io.BytesIO()
+    image.save(output, fmt, **options)
+    return output.getvalue()
+
+
+def test_load_returns_clean_rgb():
+    for fmt in FORMATS:
+        image = render.load(with_metadata(fmt))
+        assert image.mode == "RGB" and image.size == (64, 48) and image.info == {}
+    assert render.load(saved_as(noise(1), "PNG")).tobytes() == noise(1).tobytes()
+
+
+def test_load_puts_transparency_over_white():
+    data = saved_as(Image.new("RGBA", (4, 4), (200, 10, 10, 0)), "PNG")
+    assert colors(render.load(data), Rect(0, 0, 4, 4)) == {WHITE}
+
+
+@pytest.mark.parametrize("fmt", ["PNG", "JPEG", "TIFF", "WEBP"])
+def test_load_applies_the_orientation(fmt):
+    """Sem isso, a tarja cairia em outro lugar da foto que a pessoa vê."""
+    image = Image.new("RGB", (40, 20), "white")
+    image.paste(RED, (0, 0, 20, 20))
+    exif = Image.Exif()
+    exif[0x0112] = 6  # girar 90 graus no sentido horário: a esquerda vai para cima
+    options = {"lossless": True} if fmt == "WEBP" else {}
+    result = render.load(saved_as(image, fmt, exif=exif, **options))
+    assert result.size == (20, 40)
+    assert result.getpixel((10, 5))[1] < 20 and result.getpixel((10, 35))[1] > 235
+
+
+def test_load_reads_only_the_first_frame():
+    frames = [Image.new("RGB", (8, 8), color) for color in ("red", "blue")]
+    data = saved_as(frames[0], "GIF", save_all=True, append_images=frames[1:])
+    assert colors(render.load(data), Rect(0, 0, 8, 8)) == {RED}
+
+
+def huge_png(width, height):
+    """Cabeçalho que promete muito mais do que o arquivo tem."""
+
+    def block(name, body):
+        return (
+            struct.pack(">I", len(body)) + name + body + struct.pack(">I", zlib.crc32(name + body))
+        )
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    pixels = block(b"IDAT", zlib.compress(b"\0" * 10))
+    return b"\x89PNG\r\n\x1a\n" + block(b"IHDR", header) + pixels + block(b"IEND", b"")
+
+
+@pytest.mark.parametrize("side", [10_001, 50_000])
+def test_load_refuses_too_many_pixels_before_decoding(side):
+    with pytest.raises(CaptureError, match="100 milhões"):
+        render.load(huge_png(side, side))
+
+
+def test_load_refuses_too_many_bytes(monkeypatch):
+    monkeypatch.setattr(render, "MAX_BYTES", 10)
+    with pytest.raises(CaptureError, match="100 MB"):
+        render.load(b"x" * 11)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"",
+        b"nada",
+        saved_as(noise(1), "PNG")[:2000],
+        saved_as(noise(1), "JPEG")[:1000],
+        saved_as(noise(1), "PPM"),
+        b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\n",
+    ],
+    ids=["vazio", "texto", "png cortado", "jpeg cortado", "ppm", "eps"],
+)
+def test_load_explains_invalid_images(data):
+    with pytest.raises(CaptureError, match="Não foi possível abrir"):
+        render.load(data)

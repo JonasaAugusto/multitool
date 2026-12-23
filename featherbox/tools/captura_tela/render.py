@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import math
 import os
+import warnings
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -20,6 +21,9 @@ if TYPE_CHECKING:
     from PIL.ImageDraw import ImageDraw
     from PIL.ImageFont import FreeTypeFont
 
+MAX_BYTES = 100 * 1024 * 1024
+MAX_PIXELS = 100_000_000
+_FORMATS = ("PNG", "JPEG", "WEBP", "BMP", "GIF", "TIFF")  # os demais nem são tentados
 _SMOOTH = 4  # cada pixel da borda vem de 4 x 4 pontos
 _TILE = 256  # pixels de lado; o contorno suave é desenhado aos poucos, para gastar pouca memória
 _JPEG_QUALITY = 95
@@ -193,6 +197,33 @@ def render(image: Image, items: Iterable[object]) -> Image:
         else:
             raise CaptureError("Anotação desconhecida.")
     return result
+
+
+def load(data: bytes) -> Image:
+    """Abre uma imagem na posição certa, em RGB sobre branco; de animações, o primeiro quadro."""
+    from PIL import Image, ImageOps
+
+    if len(data) > MAX_BYTES:
+        raise CaptureError("A imagem passa de 100 MB.")
+    too_big = CaptureError("A imagem passa de 100 milhões de pixels.")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # o limite de pixels é conferido logo abaixo
+            with Image.open(io.BytesIO(data), formats=_FORMATS) as source:
+                if source.width * source.height > MAX_PIXELS:
+                    raise too_big
+                source.load()
+                return _flatten(ImageOps.exif_transpose(source))
+    except CaptureError:
+        raise
+    except Image.DecompressionBombError:
+        raise too_big from None
+    except MemoryError:
+        raise CaptureError("Não há memória livre para abrir esta imagem.") from None
+    except Exception:  # um arquivo estragado faz o Pillow lançar quase qualquer tipo
+        raise CaptureError(
+            "Não foi possível abrir a imagem. Use PNG, JPEG, WebP, BMP, GIF ou TIFF."
+        ) from None
 
 
 def crop(image: Image, rect: Rect) -> Image:
