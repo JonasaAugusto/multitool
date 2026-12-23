@@ -6,7 +6,7 @@ import pytest
 from PIL import Image, ImageChops, PngImagePlugin
 
 from .. import render
-from ..logic import Arrow, CaptureError, Rect, Redaction, Shape
+from ..logic import Arrow, CaptureError, Rect, Redaction, Shape, Text
 
 AREA = Rect(13, 9, 30, 20)
 FORMATS = ["png", "jpg"]
@@ -219,6 +219,35 @@ def test_drawing_outside_the_image_changes_nothing():
     assert bounds(drawn(*items)) is None
 
 
+def test_text_has_accents():
+    accented, plain = drawn(Text(5, 5, "ação", size=40)), drawn(Text(5, 5, "acao", size=40))
+    assert bounds(accented)[1] < bounds(plain)[1]  # o til fica acima
+    assert bounds(accented)[3] > bounds(plain)[3]  # a cedilha, abaixo
+    missing = drawn(Text(5, 5, "a\uffff\uffffo", size=40))
+    assert accented.tobytes() != missing.tobytes()
+
+
+def test_text_position_color_and_lines():
+    one, two = drawn(Text(20, 10, "H", "#ff0000", 30)), drawn(Text(20, 10, "H\nH", "#ff0000", 30))
+    left, top, _, bottom = bounds(one)
+    assert 20 <= left < 28 and 10 <= top < 30
+    assert RED in colors(one, Rect(0, 0, 120, 100))
+    assert bounds(two)[3] > bottom + 20
+    assert drawn(Text(20, 10, "H\r\nH", "#ff0000", 30)).tobytes() == two.tobytes()
+
+
+def test_text_past_the_border_is_cut():
+    assert bounds(drawn(Text(-10, -10, "texto comprido " * 5, size=60)))[2] == 120
+
+
+def test_font_never_comes_from_the_current_folder(tmp_path, monkeypatch):
+    expected = drawn(Text(5, 5, "ação"))
+    for name in ("segoeui.ttf", "arial.ttf", "DejaVuSans.ttf"):
+        (tmp_path / name).write_bytes(b"isto nao e uma fonte")
+    monkeypatch.chdir(tmp_path)
+    assert drawn(Text(5, 5, "ação")).tobytes() == expected.tobytes()
+
+
 def test_items_are_drawn_in_order():
     cover, line = Redaction(Rect(0, 0, 120, 100)), Arrow(10, 50, 100, 50, "#ff0000")
     assert colors(drawn(line, cover), Rect(0, 0, 120, 100)) == {(0, 0, 0)}
@@ -232,6 +261,7 @@ def test_drawing_over_the_redaction_does_not_bring_pixels_back(fmt):
         Arrow(15, 12, 40, 26),
         Shape("elipse", AREA, width=2),
         Shape("retangulo", Rect(16, 12, 20, 12), width=1),
+        Text(14, 8, "ação", size=16),
     ]
     files = set()
     for seed in (2, 3):

@@ -8,14 +8,17 @@ from __future__ import annotations
 
 import io
 import math
+import os
 from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .logic import Arrow, CaptureError, Rect, Redaction, Shape
+from .logic import Arrow, CaptureError, Rect, Redaction, Shape, Text
 
 if TYPE_CHECKING:
     from PIL.Image import Image
     from PIL.ImageDraw import ImageDraw
+    from PIL.ImageFont import FreeTypeFont
 
 _SMOOTH = 4  # cada pixel da borda vem de 4 x 4 pontos
 _TILE = 256  # pixels de lado; o contorno suave é desenhado aos poucos, para gastar pouca memória
@@ -152,6 +155,27 @@ def _draw_ellipse(image: Image, item: Shape) -> None:
     _draw_smooth(image, (rect.x, rect.y, rect.right, rect.bottom), item.color, touches, draw)
 
 
+def _font(size: int) -> FreeTypeFont:
+    """Segoe UI ou Arial; fora do Windows, DejaVu Sans. Por último a do Pillow, sem acentos."""
+    from PIL import ImageFont
+
+    # caminho completo: só com o nome, o Pillow abriria antes um arquivo da pasta atual
+    folder = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    for name in (folder / "segoeui.ttf", folder / "arial.ttf", "DejaVuSans.ttf"):
+        try:
+            return ImageFont.truetype(str(name), size)
+        except OSError:
+            continue
+    return ImageFont.load_default(size)
+
+
+def _draw_text(image: Image, item: Text) -> None:
+    from PIL import ImageDraw
+
+    text = item.text.replace("\r\n", "\n").replace("\t", "    ")
+    ImageDraw.Draw(image).text((item.x, item.y), text, fill=item.color, font=_font(item.size))
+
+
 def render(image: Image, items: Iterable[object]) -> Image:
     """Imagem nova com as anotações desenhadas na ordem; a original não muda."""
     result = _flatten(image)
@@ -164,6 +188,8 @@ def render(image: Image, items: Iterable[object]) -> Image:
             _draw_ellipse(result, item)
         elif isinstance(item, Shape):
             _draw_rectangle(result, item)
+        elif isinstance(item, Text):
+            _draw_text(result, item)
         else:
             raise CaptureError("Anotação desconhecida.")
     return result
