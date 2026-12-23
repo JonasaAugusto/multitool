@@ -113,8 +113,7 @@ def run_program(
         )
     except (OSError, ValueError) as error:
         raise ProgramError(f"Não foi possível abrir {name}.") from error
-    if _WINDOWS:
-        _end_with_app(process.pid)
+    end_with_app(process.pid)
 
     deadline = None if timeout is None else time.monotonic() + timeout
     stdout: list[bytes] = []
@@ -261,11 +260,14 @@ def _job() -> int | None:
     return None
 
 
-def _end_with_app(pid: int) -> None:
-    """Põe no grupo um programa recém-aberto; o que ele abrir depois já nasce nele.
+def end_with_app(pid: int) -> None:
+    """Liga a vida de um processo recém-aberto, e do que ele abrir depois, à do processo atual.
 
-    Se o sistema recusar, ou se ele já tiver terminado, o trabalho segue sem essa proteção.
+    Se o sistema recusar, ou se ele já tiver terminado, o trabalho segue sem essa proteção. Fora do
+    Windows, não faz nada.
     """
+    if not _WINDOWS:
+        return
     kernel, job = _kernel(), _job()
     process = kernel.OpenProcess(0x101, 0, pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
     if process:

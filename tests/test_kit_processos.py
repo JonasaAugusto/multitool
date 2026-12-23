@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import multiprocessing
 import os
+import signal
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
+from featherbox_kit import processes
 from featherbox_kit.processes import ProcessCancelled, ProcessError, run_process
 
 
@@ -84,3 +89,42 @@ def test_stops_at_once(error):
     with pytest.raises(error or ProcessCancelled):
         run_process(talking_worker, None, on_message=interrupt, cancel=cancel)
     assert time.monotonic() - stopped[0] < 2
+
+
+# App cujo processo separado executa um programa; os dois avisam o número do processo.
+APP = """
+import os, sys
+from featherbox_kit.processes import run_process
+from featherbox_kit.programs import run_program
+
+def work(queue, code):
+    queue.put(("pid", os.getpid()))
+    run_program([sys.executable, "-c", code], on_line=lambda line: queue.put(("pid", line)))
+
+if __name__ == "__main__":
+    run_process(work, sys.argv[1], on_message=lambda kind, value: print(value, flush=True))
+"""
+SPEAKER = "import os, sys, time; print(os.getpid(), file=sys.stderr, flush=True); time.sleep(60)"
+
+
+def is_running(pid: int) -> bool:
+    command = ["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"]
+    return f'"{pid}"'.encode() in subprocess.run(command, capture_output=True).stdout
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a proteção usa um recurso do Windows")
+def test_nothing_outlives_a_crashed_app(tmp_path):
+    script = tmp_path / "app.py"
+    script.write_text(APP, "utf-8")
+    env = {**os.environ, "PYTHONPATH": str(Path(processes.__file__).parents[1])}
+    command = [sys.executable, str(script), SPEAKER]
+    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE) as app:
+        pids = [int(app.stdout.readline()) for _ in range(2)]
+        assert all(map(is_running, pids))
+        app.kill()
+    limit = time.monotonic() + 5
+    while (alive := [pid for pid in pids if is_running(pid)]) and time.monotonic() < limit:
+        time.sleep(0.1)
+    for pid in alive:
+        os.kill(pid, signal.SIGTERM)
+    assert not alive

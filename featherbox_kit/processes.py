@@ -12,6 +12,8 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
+from .programs import end_with_app
+
 
 class ProcessError(Exception):
     """O trabalho falhou. A mensagem pode ser mostrada ao usuário."""
@@ -42,6 +44,7 @@ def run_process(
     messages = context.Queue()
     process = context.Process(target=target, args=(messages, task), daemon=True)
     process.start()
+    end_with_app(process.pid)  # daemon=True não basta se o app cair ou for fechado à força
     answered = False
     try:
         ended = False
