@@ -18,6 +18,8 @@ traz ainda `opencv-python-headless` (Apache-2.0; a DLL do FFmpeg, LGPL, que vem 
 vai no executável),
 `shapely` (BSD; inclui a GEOS, LGPL), `pyclipper` (MIT) e `omegaconf` (BSD).
 
+Origem e licença dos modelos: `featherbox_kit/ocr/LICENCAS.md`.
+
 No executável, o `packaging/featherbox.spec` inclui os dados do pacote `rapidocr` (arquivos
 `.yaml` e modelos).
 
@@ -39,15 +41,64 @@ No executável, o `packaging/featherbox.spec` inclui os dados do pacote `rapidoc
 - No modo "unir em parágrafos", o hífen de fim de linha é mantido ("quinta-feira"), inclusive
   quando era apenas separação de sílabas.
 
-## Reuso fora do app
+## Usar em outro projeto
+
+`logic.extract` recebe os caminhos das imagens e devolve um documento por arquivo; `logic.to_text` e
+`logic.to_json` montam a saída. Não usa Qt nem internet. A leitura roda em outro processo, por isso
+o programa que chama precisa da guarda `if __name__ == "__main__":`.
 
 ```python
-from featherbox.tools.ocr import logic
+import tempfile
+from pathlib import Path
 
-# chame sob `if __name__ == "__main__":` (usa multiprocessing)
-documents = logic.extract([Path("recibo.jpg")])
-print(logic.to_text(documents))
+from PIL import Image, ImageDraw, ImageFont
+
+from ocr import logic
+
+
+def main():
+    with tempfile.TemporaryDirectory() as folder:
+        picture = Path(folder) / "aviso.png"
+        image = Image.new("RGB", (760, 120), "white")
+        font = ImageFont.load_default(40)
+        ImageDraw.Draw(image).text((30, 35), "Reunião de manutenção às 14h", "black", font)
+        image.save(picture)
+
+        documents = logic.extract([picture])
+        text = logic.to_text(documents)
+        assert "manutenção" in text
+        print(text)
+
+        try:
+            logic.extract([Path(folder) / "nao-existe.png"])
+        except logic.OcrError as error:
+            print(error)
+
+
+if __name__ == "__main__":
+    main()
 ```
+
+- `extract` bloqueia até terminar: em uma interface, chame em outra thread. `cancel` recebe um
+  `threading.Event`, e `on_status` uma função chamada a cada avanço.
+- Com vários arquivos, o que não pôde ser lido volta com `error` preenchido; com um só, `extract`
+  levanta `OcrError`, com mensagem em português.
+- `to_text(documents, "paragrafos")` une as linhas; `to_json` traz posição e confiança.
+- Outra ferramenta que só precise do OCR usa direto `featherbox_kit.ocr.runner.extract`.
+
+Pela linha de comando:
+
+```text
+python -m ocr.cli foto.png
+python -m ocr.cli pagina1.png pagina2.png --disposicao paragrafos --saida texto.txt
+python -m ocr.cli recibo.jpg --formato json > recibo.json
+```
+
+O andamento e os avisos vão para o stderr. Um arquivo ruim não impede a leitura dos outros; o código
+de saída é 1 se nenhum foi lido. Um destino existente só é trocado com `--substituir`. No PowerShell
+5, prefira `--saida`, porque `>` altera o conteúdo.
+
+A tela, com os requisitos dela instalados, abre com `python -m ocr.ui`.
 
 ## Medição
 
