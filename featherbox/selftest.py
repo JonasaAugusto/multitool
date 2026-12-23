@@ -58,6 +58,9 @@ HEAVY_MODULES = (
     "yt_dlp",
     "tldextract",
     "confusable_homoglyphs",
+    "yaml",
+    "tomli_w",
+    "jwt",
 )
 
 
