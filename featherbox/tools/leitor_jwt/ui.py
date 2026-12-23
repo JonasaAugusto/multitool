@@ -75,7 +75,10 @@ class JwtPage(ToolPage):
         self.token.setPlaceholderText("Cole aqui o JWT, com ou sem Bearer")
         self.token.textChanged.connect(self._token_changed)
         self.read_status = StatusLabel()
+        self.clear_button = button("Limpar tudo")
+        self.clear_button.clicked.connect(self.clear)
         card.body.addWidget(self.token)
+        card.body.addLayout(row(self.clear_button))
         card.body.addWidget(self.read_status)
         card.body.addWidget(muted("Tudo é lido neste computador. Nada é enviado nem guardado."))
         return card
@@ -251,6 +254,18 @@ class JwtPage(ToolPage):
             lines.insert(0, f"{_FAILED}.")
         self._show_state("\n".join(lines), _LEVELS.get(result.status, "warn"))
 
+    # -- limpeza ------------------------------------------------------------
+    def clear(self) -> None:
+        """Tira da tela o token, a chave e tudo o que foi lido deles."""
+        self.token.clear()
+        self.algorithm.setCurrentIndex(0)
+        self._algorithm_changed()  # esvazia os campos de chave
+        self.read()
+
+    def shutdown(self) -> None:
+        self.clear()
+
+    # -- estado -------------------------------------------------------------
     def _show_failure(self, reason: str) -> None:
         self._show_state(f"{_FAILED}.\nAssinatura não conferida. {reason}", "warn")
 
