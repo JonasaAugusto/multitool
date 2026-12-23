@@ -15,6 +15,7 @@ from dataclasses import replace
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QHideEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QFormLayout,
@@ -80,6 +81,7 @@ class VaultPage(ToolPage):
         self.status = StatusLabel()
         self.body.addWidget(self.status)
         self.body.addStretch()
+        self._unsubscribe = ctx.data_restored.subscribe(self._data_restored)
         self.refresh_state()
 
     def _new_vault(self) -> logic.Vault:
@@ -152,6 +154,12 @@ class VaultPage(ToolPage):
         self.lock_button = button("Bloquear agora", icon="shield")
         self.lock_button.clicked.connect(lambda: self.lock())
         layout.addLayout(row(self.lock_button))
+        layout.addWidget(
+            muted(
+                "O cofre se bloqueia sozinho ao sair desta tela ou ocultar a janela. O que não "
+                "foi salvo se perde."
+            )
+        )
         self.unreadable = StatusLabel()
         layout.addWidget(self.unreadable)
         self.content = QWidget()
@@ -217,10 +225,21 @@ class VaultPage(ToolPage):
             self.refresh_state()
             self._focus()
 
+    def hideEvent(self, event: QHideEvent) -> None:
+        # Trocar de tela e ocultar a janela bloqueiam. Minimizar é um evento do sistema
+        # ("espontâneo") e não bloqueia.
+        if not event.spontaneous() and not self._closed:
+            self.lock("O cofre foi bloqueado porque a tela foi fechada ou ocultada.")
+        super().hideEvent(event)
+
+    def _data_restored(self) -> None:
+        self.lock("Uma cópia de segurança foi restaurada. Abra com a senha-mestra dela.")
+
     def shutdown(self) -> None:
         if self._closed:
             return
         self._closed = True
+        self._unsubscribe()
         self.clipboard.clear_now()
         self.lock()
 

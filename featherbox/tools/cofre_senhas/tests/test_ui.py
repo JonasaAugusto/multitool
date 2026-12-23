@@ -5,6 +5,7 @@ import threading
 import time
 
 import pytest
+from PySide6.QtGui import QHideEvent
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QListWidget, QPlainTextEdit, QWidget
 
 from featherbox_kit.data import JsonData, MemoryData
@@ -560,3 +561,45 @@ def test_locking_closes_the_generator(page):
     page.lock()
     assert_locked(page)
     assert generated not in everything(page)
+
+
+# -- bloqueio automático ------------------------------------------------------------
+def test_hiding_locks(page):
+    page.list.setCurrentRow(0)
+    page.hide()
+    assert_locked(page)
+    page.show()
+    page.on_show()
+    assert page.unlock_panel.isVisible() and "ocultada" in page.status.text()
+
+
+def test_leaving_erases_a_half_typed_master_password(make_page):
+    page = make_page()
+    page.new_password.setText(MASTER)
+    page.understood.setChecked(True)
+    page.hide()
+    assert_locked(page)
+    assert not page.understood.isChecked() and page.status.text() == ""
+
+
+def test_minimizing_does_not_lock_at_once(page):
+    page.list.setCurrentRow(0)
+
+    class Minimized(QHideEvent):
+        def spontaneous(self):
+            return True
+
+    page.hideEvent(Minimized())
+    assert page.vault.is_open and page.item_password.text() == BANK.password
+
+
+def test_restored_backup_locks_and_reads_again(page):
+    page.list.setCurrentRow(0)
+    page.ctx.data.delete("cofre")
+    for item_id, _ in page.ctx.data.items("registros"):
+        page.ctx.data.remove("registros", item_id)
+    page.ctx.data_restored.emit()
+    assert_locked(page)
+    assert page.create_panel.isVisible()  # a cópia não tinha cofre
+    page.shutdown()
+    page.ctx.data_restored.emit()  # sem assinatura, nada acontece
