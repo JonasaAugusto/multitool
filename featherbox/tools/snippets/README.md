@@ -3,12 +3,11 @@
 Biblioteca de comandos e trechos com busca, cópia e um terminal embutido (Windows PowerShell ou
 cmd). Nada vem pré-cadastrado.
 
-- **Dependências:** nenhuma além do núcleo.
+- **Dependências:** nenhuma na lógica; o cliente da DeepSeek, que vem no kit, usa `httpx` (BSD).
 - **Entrada:** título, tipo (PowerShell, cmd ou só texto), etiquetas, descrição e conteúdo
-  (guardados cifrados via `ctx.data`, incluídos no backup).
+  (no Featherbox, guardados cifrados via `ctx.data` e incluídos no backup).
 - **Saída (`output_type`):** `texto` (cópia e saída do terminal; não gera arquivo).
 - **Parâmetros pré-configuráveis:** `busca`.
-- **Reuso fora do app:** `logic.py` (modelo, busca, revisão) e `runner.py` (execução) não usam Qt.
 
 ## Como um comando é executado
 
@@ -63,11 +62,102 @@ O aviso da IA pode errar e não bloqueia nada: a decisão é sua.
   que terminou sozinho continuam abertos.
 - A saída guarda as últimas 5.000 linhas e não é salva.
 
+## Por que não usa `run_program` do kit
+
+`featherbox_kit.programs.run_program` recusa `.bat` e `.cmd` e só aceita lista de argumentos, e está
+certo para programas comuns. Aqui o texto é um comando de terminal escrito pela pessoa: `runner.py`
+abre o PowerShell ou o `cmd.exe` pelo caminho completo do System32, com a linha de comando montada
+por ele, saída ao vivo e um Job Object que encerra tudo o que o comando abriu. O `.cmd` temporário é
+argumento do `cmd.exe`. É uma exceção desta ferramenta, sempre depois da aprovação; não a copie para
+outros usos.
+
 ## Exemplo
 
 Título `Listar processos`, tipo PowerShell, conteúdo `Get-Process | Select-Object -First 5`.
 
+## Usar em outro projeto
+
+A lógica (`logic.py`: modelo, busca, preparo e revisão) e a execução (`runner.py`) não usam Qt. O
+exemplo guarda, busca, prepara e revisa com uma IA de mentira. **Nada é executado.**
+
+```python
+import asyncio
+import json
+
+from featherbox_kit.ai import ChatResult
+from featherbox_kit.data import MemoryData
+from snippets import logic, runner
+
+
+class MinhaIA:
+    async def chat(self, messages, *, model=None, json_mode=False, **options):
+        # Troque por uma chamada à sua IA. As mensagens já pedem a resposta neste formato.
+        reply = {"risco": "baixo", "resumo": "Lista a pasta.", "motivos": []}
+        return ChatResult(json.dumps(reply))
+
+
+data = MemoryData()  # JsonData("meus.json") guarda em arquivo, sem cifrar
+snippet = logic.make_snippet("Listar serviços", "dir /b\r\n", "cmd", "pasta, windows")
+data.add(logic.COLLECTION, snippet.to_dict())
+
+found = logic.search(logic.stored_snippets(data), "servicos")  # acentos não importam
+assert [item.title for _, item in found] == ["Listar serviços"]
+
+plan = runner.build_plan(found[0][1].kind, found[0][1].content)  # só prepara
+assert plan.command == "dir /b"
+print("Seria chamado assim:", plan.invocation)
+
+outcome = asyncio.run(logic.review_command(MinhaIA(), None, plan.shell, plan.command))
+assert outcome.review is not None and outcome.review.risk == "baixo"
+print(logic.RISK_LABELS[outcome.review.risk], "-", outcome.review.summary)
+
+try:
+    logic.prepare_command("echo \u202eabc")  # caractere que inverte o texto na tela
+except logic.SnippetError as error:
+    print("Recusado:", error)
+else:
+    raise AssertionError("deveria recusar")
+```
+
+`review_command` nunca levanta erro de IA: sem revisão, `outcome.review` é `None` e
+`outcome.failure` diz o motivo. Para executar, só no Windows, use `runner.CommandRun(plan, pasta)`,
+em que `pasta` devolve um gerenciador de contexto com um `Path` temporário. **`CommandRun` não pede
+aprovação:** mostre antes o comando exato, `plan.invocation` e `plan.cwd`, e só chame `start()` se a
+pessoa confirmar, como fazem `ui.py` e `cli.py`.
+
+Pela linha de comando:
+
+```text
+python -m snippets.cli buscar deploy --dados meus.json
+python -m snippets.cli mostrar "Listar serviços" --dados meus.json
+python -m snippets.cli revisar "Listar serviços" --dados meus.json --uso
+python -m snippets.cli revisar --arquivo comando.txt --tipo powershell
+python -m snippets.cli rodar "Listar serviços" --dados meus.json --pasta C:\projeto
+```
+
+- `revisar` e `rodar` enviam o tipo de terminal e o comando inteiro à DeepSeek, com a chave da
+  variável de ambiente `DEEPSEEK_API_KEY`. No app a ferramenta usa o modelo Pro; aqui vale o padrão
+  do cliente (Flash), que `--modelo deepseek-v4-pro` troca.
+- `rodar` mostra a revisão, o comando exato, a forma de chamada e a pasta, e só executa se a pessoa
+  digitar `rodar`. Com risco alto, sem chave, sem resposta válida ou com `--sem-revisao` (que não
+  envia nada), é preciso digitar `assumo o risco`. O que foi digitado antes da pergunta é
+  descartado.
+- Não há opção que dispense a pergunta. Com a entrada ou a saída de erros redirecionada, `rodar`
+  recusa com código 2; isso inclui alguns terminais do Git Bash (mintty), que não são um console do
+  Windows. Use o Windows Terminal, o PowerShell ou o cmd.
+- O código de saída de `rodar` é o do comando. O código 1 também indica que ele não foi executado, e
+  130, que foi interrompido com Ctrl+C.
+
+A tela, com os requisitos dela instalados, abre com `python -m snippets.ui`, e os snippets somem ao
+fechar. Para guardá-los, use `python -m snippets.ui --dados meus.json`; é esse arquivo que a linha
+de comando lê. **Ele não é cifrado:** não guarde senhas ou chaves nele, e desconfie de um arquivo
+recebido de outra pessoa.
+
 ## Testes
+
+```
+.venv\Scripts\python.exe -m pytest featherbox/tools/snippets
+```
 
 Os testes executam de verdade apenas comandos inofensivos (`echo`, `exit`, `ping` em
 `127.0.0.1`) e simulam a DeepSeek com o servidor local do `conftest.py`.
