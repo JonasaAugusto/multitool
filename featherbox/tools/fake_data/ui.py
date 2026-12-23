@@ -7,9 +7,10 @@ from typing import Any
 
 from PySide6.QtWidgets import QComboBox, QPlainTextEdit
 
-from featherbox.services.deepseek import DeepSeekError, MissingKeyError
-from featherbox.tools.fake_data import logic
-from featherbox.ui.api import Card, SaveButton, StatusLabel, ToolPage, button, muted, row
+from featherbox_kit.ai import AIError, require_key
+from featherbox_kit.qt.widgets import Card, SaveButton, StatusLabel, ToolPage, button, muted, row
+
+from . import logic
 
 NOTICE = (
     "Ao clicar em Enviar, sua mensagem (e os dados gerados antes, nos ajustes) sai deste "
@@ -78,16 +79,15 @@ class FakeDataPage(ToolPage):
         text = self.prompt.toPlainText().strip()
         try:
             messages = logic.build_messages(text, self.conversation)
-            client = self.ctx.deepseek
-            if not client.has_key:
-                raise MissingKeyError(NO_KEY)
-        except (logic.FakeDataError, DeepSeekError) as error:
+            client = self.ctx.ai
+            require_key(client, NO_KEY)
+        except (logic.FakeDataError, AIError) as error:
             self.status.show_message(str(error), "error")
             return
         self._set_busy(True)
         self.status.show_message("Gerando com a DeepSeek…", "busy")
         self.task = self.ctx.run_async(
-            logic.generate(client, self.ctx.deepseek_model, messages),
+            logic.generate(client, self.ctx.ai_model, messages),
             lambda reply: self._done(text, reply),
             self._failed,
         )
@@ -109,7 +109,7 @@ class FakeDataPage(ToolPage):
 
     def _failed(self, error: Exception) -> None:
         self._set_busy(False)
-        if isinstance(error, logic.FakeDataError | DeepSeekError):
+        if isinstance(error, logic.FakeDataError | AIError):
             message = str(error)
         else:
             message = f"Erro inesperado ({type(error).__name__})."
@@ -142,3 +142,12 @@ class FakeDataPage(ToolPage):
     def shutdown(self) -> None:
         if self.task is not None and not self.task.done():
             self.task.cancel()
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    from .cli import deepseek_client
+
+    context = StandaloneContext("fake_data", ai=deepseek_client())
+    raise SystemExit(run_page(FakeDataPage, context, title="Dados fictícios"))
