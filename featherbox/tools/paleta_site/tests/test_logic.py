@@ -68,3 +68,12 @@ def test_analyze_html_reads_the_page_without_its_external_sheets():
         "Folhas de estilo externas que não foram lidas: 3."
     ]
     assert logic.analyze_html("<style>a{color:red}</style>").warnings == []
+
+
+def test_text_has_no_control_characters_from_the_page():
+    result = logic.analyze(["a{color:red;font-family:'F\x9b31m\u202e'} :root{--c:#654321}"])
+    result.title = "Loja\x1b]0;x\x07"
+    text = logic.to_text(result)
+    assert all(c == "\n" or c.isprintable() for c in text) and text.startswith("Loja ")
+    assert "#ff0000       1  texto 1" in text and "--c  #654321" in text
+    assert logic.to_text(logic.Palette()).startswith("Cores (0)\n")

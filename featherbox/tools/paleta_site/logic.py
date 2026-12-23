@@ -507,3 +507,26 @@ def to_css(palette: Palette) -> bytes:
         lines += [f"  {name}: {color};" for name, color in palette.variables]
     lines.append("}")
     return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def to_text(palette: Palette) -> str:
+    """Listas para ler no terminal, sem caracteres de controle vindos da página."""
+    lines = [palette.title, palette.url]
+    if palette.theme_color:
+        lines.append(f"theme-color {palette.theme_color}")
+    lines += ["", f"Cores ({len(palette.colors)})"]
+    for color in palette.colors:
+        places = ", ".join(f"{name} {count}" for name, count in color.contexts.items())
+        lines.append(f"  {color.value:<9}  {color.count:>4}  {places}")
+    lines += ["", f"Fontes ({len(palette.fonts)})"]
+    for font in palette.fonts:
+        origins = [
+            label
+            for label, present in (("@font-face", font.declared), ("Google Fonts", font.google))
+            if present
+        ]
+        lines.append(f"  {font.name}  {font.count}  {', '.join(origins)}".rstrip())
+    lines += ["", f"Variáveis de cor ({len(palette.variables)})"]
+    lines += [f"  {name}  {color}" for name, color in palette.variables]
+    safe = ("".join(c if c.isprintable() else " " for c in line) for line in lines)
+    return "\n".join(safe).strip() + "\n"
