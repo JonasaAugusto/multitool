@@ -210,3 +210,72 @@ def test_huge_input_is_fast(text):
     with contextlib.suppress(InputError):
         links.inspect(text)
     assert time.perf_counter() - start < 1
+
+
+# --- letras parecidas e imitação de marca
+
+
+@pytest.mark.parametrize(
+    ("text", "code", "level"),
+    [
+        ("https://p\u0430ypal.com", "lookalike", 3),
+        ("https://xn--pypal-4ve.com", "lookalike", 3),
+        ("https://p\u0430ypal.com", "brand", 3),
+        ("https://\u0430\u0440\u0440\u04cf\u0435.com", "lookalike", 3),  # tudo em cirílico
+        ("https://ex\u0430mplo.com", "lookalike", 3),
+        ("https://\u0131tau.com", "brand", 3),
+        ("https://itau.com.br.exemplo.xyz", "brand", 2),
+        ("https://itau.exemplo.xyz", "brand", 2),
+        ("https://itau-seguranca.xyz", "brand", 2),
+        ("https://itau_login.exemplo.xyz", "brand", 2),
+        ("https://acessobradesco2026.com", "brand", 2),
+        ("https://nubank.xyz", "brand", 2),
+        ("https://1tau.com.br", "brand", 3),
+        ("https://g00gle.com", "brand", 3),
+        ("https://rnercadolivre.com", "brand", 3),
+        ("https://caixa-atualizacao.com", "brand", 2),
+        ("https://gov-br-multa.com", "brand", 2),
+        ("https://gov.br.exemplo.xyz", "domain_in_subdomain", 3),
+        ("https://detran.sp.gov.br.exemplo.xyz", "domain_in_subdomain", 3),
+        ("https://correios.github.io", "brand", 2),
+        ("https://itau-login.s3.amazonaws.com", "brand", 2),
+        ("https://nubamk.com.br", "typo", 2),
+        ("https://bardesco.com.br", "typo", 2),
+        ("https://exemplo.xyz/itau/entrar", "brand", 1),
+        ("https://exemplo.xyz/www.itau.com.br/", "brand", 1),
+        ("https://sites.google.com/view/bradesco-acesso", "brand", 1),
+    ],
+)
+def test_imitation(text, code, level):
+    assert levels(text)[code] == level
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://www.itau.com.br/conta-corrente",
+        "https://itaú.com.br",
+        "https://banco.bradesco/html/classic/index.shtm",
+        "https://www2.bancobrasil.b.br",
+        "https://pagseguro.uol.com.br/",
+        "https://google.fr",
+        "https://www.caixa.gov.br",
+        "https://caixadesom.com.br",
+        "https://claro-e-escuro.com.br",
+        "https://www.correio.com.br",
+        "https://\u0441\u0431\u0435\u0440\u0431\u0430\u043d\u043a.\u0440\u0444",  # russo comum
+        "https://m\u00fcnchen.de",
+        "https://exemplo.com.br/noticias/itau-anuncia-lucro",
+    ],
+)
+def test_legitimate_names_have_no_finding(text):
+    assert levels(text) == {}
+
+
+def test_each_brand_is_usable():
+    for word, brand in links.BRANDS.items():
+        assert word == word.lower() and word.isalnum() and brand.name
+        for domain in brand.domains:
+            assert links.imitation_findings(f"www.{domain}") == (), domain
+    assert links.brand_in_text("Banco It\u0430\u00fa S.A.").name == "Itaú"
+    assert links.brand_in_text("Maria Amazonas") is None

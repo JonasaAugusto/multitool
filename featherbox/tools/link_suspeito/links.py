@@ -44,6 +44,111 @@ SHORTENERS = frozenset(
     "abre.ai dub.sh lnkd.in bl.ink soo.gd qrco.de acesse.one x.gd da.gd shre.ink me-qr.com".split()
 )
 
+# Marcas e órgãos imitados com frequência, só como texto de comparação. Para acrescentar um, siga o
+# formato: palavra | nome | domínios próprios | opções | como aparece no nome do remetente.
+# "comum": a palavra existe no dia a dia e só conta junto de outra, como "login" ou "senha".
+# "mundo": tem domínio próprio em vários países, como google.fr.
+_BRAND_TABLE = """
+itau|Itaú|itau.com.br itau.com itaucard.com.br itaupersonnalite.com.br|mundo|itau
+bradesco|Bradesco|bradesco.com.br bradescoseguros.com.br bradescocartoes.com.br||bradesco
+santander|Santander|santander.com.br santander.com santandernet.com.br|mundo|santander
+nubank|Nubank|nubank.com.br nu.com.mx nu.com.co||nubank
+caixa|Caixa|caixaseguradora.com.br caixavidaeprevidencia.com.br|comum|caixa economica
+bancodobrasil|Banco do Brasil|bb.com.br bancodobrasil.com.br||banco do brasil
+bancointer|Banco Inter|bancointer.com.br inter.co||banco inter
+inter|Banco Inter|bancointer.com.br inter.co|comum|
+c6bank|C6 Bank|c6bank.com.br c6bank.com||c6 bank
+btgpactual|BTG Pactual|btgpactual.com btgpactualdigital.com||btg pactual
+sicredi|Sicredi|sicredi.com.br||sicredi
+sicoob|Sicoob|sicoob.com.br||sicoob
+banrisul|Banrisul|banrisul.com.br||banrisul
+picpay|PicPay|picpay.com||picpay
+mercadopago|Mercado Pago|mercadopago.com.br mercadopago.com|mundo|mercado pago
+mercadolivre|Mercado Livre|mercadolivre.com.br mercadolivre.com mercadolibre.com||mercado livre
+mercadolibre|Mercado Livre|mercadolivre.com.br mercadolibre.com|mundo|mercado libre
+pagbank|PagBank|pagbank.com.br pagbank.com pagseguro.uol.com.br||pagbank
+pagseguro|PagSeguro|pagseguro.com.br pagseguro.uol.com.br pagbank.com.br||pagseguro
+serasa|Serasa|serasa.com.br serasaexperian.com.br serasaexperian.com||serasa
+receitafederal|Receita Federal|||receita federal
+govbr|gov.br|||gov br
+detran|Detran|||detran
+inss|INSS|||inss
+poupatempo|Poupatempo|||poupatempo
+correios|Correios|correios.com.br||correios
+magalu|Magalu|magalu.com magalu.com.br magazineluiza.com.br magazinevoce.com.br||magalu
+magazineluiza|Magazine Luiza|magazineluiza.com.br magalu.com magazinevoce.com.br||magazine luiza
+americanas|Americanas|americanas.com.br||
+casasbahia|Casas Bahia|casasbahia.com.br||casas bahia
+shopee|Shopee|shopee.com.br shopee.com|mundo|shopee
+aliexpress|AliExpress|aliexpress.com aliexpress.us|mundo|aliexpress
+ifood|iFood|ifood.com.br ifood.com||ifood
+netflix|Netflix|netflix.com netflix.net||netflix
+amazon|Amazon|amazon.com amazon.com.br amazonaws.com|mundo|amazon
+google|Google|google.com google.com.br withgoogle.com|mundo|google
+microsoft|Microsoft|microsoft.com microsoftonline.com office.com live.com outlook.com||microsoft
+outlook|Outlook|outlook.com outlook.com.br office.com live.com||
+apple|Apple|apple.com icloud.com|comum|apple
+icloud|iCloud|icloud.com apple.com||icloud
+whatsapp|WhatsApp|whatsapp.com whatsapp.net wa.me||whatsapp
+instagram|Instagram|instagram.com||instagram
+facebook|Facebook|facebook.com facebookmail.com fb.com||facebook
+linkedin|LinkedIn|linkedin.com||linkedin
+paypal|PayPal|paypal.com paypal.com.br paypal.me||paypal
+vivo|Vivo|vivo.com.br|comum|vivo fibra
+claro|Claro|claro.com.br|comum|claro fatura
+tim|TIM|tim.com.br tim.it|comum|tim brasil
+"""
+
+# Terminações que só órgãos públicos, bancos e instituições de ensino conseguem registrar, ou que
+# pertencem à própria marca.
+_RESERVED = tuple(
+    ".gov.br .jus.br .leg.br .mp.br .mil.br .def.br .edu.br .b.br .itau .bradesco .google".split()
+)
+# Endereços em que qualquer empresa abre a própria área: a marca antes do ponto é comum ali.
+_PLATFORMS = frozenset(
+    "gupy.io zendesk.com atlassian.net statuspage.io stackexchange.com fandom.com".split()
+)
+_COMMON_WORDS = frozenset({"correio"})  # a uma letra de uma marca, mas com uso próprio
+_BAIT = (
+    "seguranca|acesso|acessar|login|entrar|senha|token|atualizar|atualizacao|atualize|cadastro|"
+    "recadastramento|contas?|clientes?|desbloqueio|bloqueio|verificar|verificacao|validar|suporte|"
+    "central|atendimento|banco|bank|cartao|cartoes|faturas?|boletos?|pix|resgate|pontos|premios?|"
+    "promocao|rastreio|rastreamento|taxas?|multas?|pagamentos?|secure|security|account|update|"
+    "verify|support|internetbanking"
+)
+_FILLER = "meu|minha|web|www|brasil|br|net|com|site|portal|app|online|oficial|loja|digital|aqui"
+_HAS_BAIT = re.compile(rf"(?:{_BAIT})")
+_AROUND = re.compile(rf"(?:{_BAIT}|{_FILLER}|\d)*")
+_LETTER_DIGITS = tuple(
+    str.maketrans({"0": "o", "1": one, "3": "e", "4": "a", "5": "s", "7": "t"}) for one in "li"
+)
+# Escritas com letras iguais às nossas na forma.
+_LOOKALIKE_SCRIPTS = frozenset({"CYRILLIC", "GREEK", "ARMENIAN", "CHEROKEE", "COPTIC"})
+
+
+@dataclass(frozen=True)
+class Brand:
+    word: str
+    name: str
+    domains: frozenset[str]
+    common: bool
+    world: bool
+    phrase: str
+
+
+def _load_brands() -> dict[str, Brand]:
+    brands = {}
+    for line in _BRAND_TABLE.strip().splitlines():
+        word, name, domains, options, phrase = (part.strip() for part in line.split("|"))
+        brands[word] = Brand(
+            word, name, frozenset(domains.split()), "comum" in options, "mundo" in options, phrase
+        )
+    return brands
+
+
+BRANDS = _load_brands()
+_OFFICIAL = frozenset(domain for brand in BRANDS.values() for domain in brand.domains)
+
 
 @dataclass(frozen=True)
 class Report:
@@ -250,6 +355,8 @@ def _name_findings(host: str, name: str, domain: Domain) -> list[Finding]:
         )
     # "banco.com.br.exemplo.xyz": um endereço inteiro na frente do verdadeiro
     before = ".".join(domain.subdomains)
+    if before == "gov.br" or before.startswith("gov.br."):
+        before = f"www.{before}"
     match = re.search(
         r"(?:^|\.)([^.]+\.(?:com|net|org|gov|jus|edu)(?:\.br)?)$|"
         r"(?:^|\.)([^.]+\.(?:com|net|org|gov|jus|edu)\.br)\.",
@@ -284,6 +391,200 @@ def _name_findings(host: str, name: str, domain: Domain) -> list[Finding]:
         except net.NetError as error:
             found.append(_malformed(visible(name), str(error)))
     return found
+
+
+def without_accents(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(char for char in decomposed if not unicodedata.combining(char))
+
+
+@functools.lru_cache(maxsize=4096)
+def _latin(char: str) -> str:
+    """Letra comum com o mesmo desenho; o próprio caractere se não houver."""
+    if char.isascii():
+        return char
+    plain = without_accents(char)
+    if plain.isascii():
+        return plain
+    from confusable_homoglyphs import confusables
+
+    for item in confusables.is_confusable(char, preferred_aliases=[], greedy=True) or ():
+        for other in item["homoglyphs"]:
+            if len(other["c"]) == 1 and other["c"].isascii() and other["c"].isalnum():
+                return other["c"].lower()
+    return char
+
+
+def _looks_like(text: str) -> str:
+    """Como o texto é lido de relance: "pаypal" com "а" cirílico vira "paypal"."""
+    return "".join(_latin(char) for char in unicodedata.normalize("NFC", text))
+
+
+def is_official(domain: str) -> bool:
+    """Domínio de uma marca da lista, ou de terminação reservada a órgãos e instituições."""
+    if domain.endswith(".br"):
+        domain = without_accents(domain)  # no .br, itaú e itau só podem ter o mesmo dono
+    return domain in _OFFICIAL or f".{domain}".endswith(_RESERVED)
+
+
+def _official_site(name: str, domain: Domain) -> bool:
+    if is_official(domain.registered or name):
+        return True
+    # pagseguro.uol.com.br é da marca; já em s3.amazonaws.com qualquer um publica
+    return not domain.shared and any(f".{name}".endswith(f".{item}") for item in _OFFICIAL)
+
+
+def brand_in_text(text: str) -> Brand | None:
+    """Marca citada num nome de remetente."""
+    words = " ".join(re.findall(r"\w+", _looks_like(drop_hidden(text)).lower()))
+    for brand in BRANDS.values():
+        if brand.phrase and f" {brand.phrase} " in f" {words} ":
+            return brand
+    return None
+
+
+def _one_letter_apart(one: str, other: str) -> bool:
+    """Uma letra a mais, a menos, trocada, ou duas vizinhas invertidas."""
+    if one == other or abs(len(one) - len(other)) > 1:
+        return False
+    start = 0
+    while start < min(len(one), len(other)) and one[start] == other[start]:
+        start += 1
+    a, b = one[start:], other[start:]
+    return a[1:] == b[1:] or a[1:] == b or a == b[1:] or (a[:2] == b[1::-1] and a[2:] == b[2:])
+
+
+def _match_brand(text: str, *, among: bool = True) -> Brand | None:
+    """Marca que forma o texto, sozinha ou com palavras como "login" e "atendimento" em volta.
+
+    Com ``among``, basta ela ser uma das partes separadas por hífen.
+    """
+    parts = text.split("-")
+    joined = "".join(parts)
+    for brand in BRANDS.values():
+        if brand.common:
+            others = [part for part in parts if part != brand.word]
+            alone = len(others) < len(parts)
+            if (alone and any(_HAS_BAIT.fullmatch(part) for part in others)) or (
+                _surrounded(joined, brand.word)
+                and _HAS_BAIT.search(joined.replace(brand.word, "-"))
+            ):
+                return brand
+        elif (among and brand.word in parts) or _surrounded(joined, brand.word):
+            return brand
+    return None
+
+
+def _surrounded(text: str, word: str) -> bool:
+    before, found, after = text.partition(word)
+    return bool(found and _AROUND.fullmatch(before) and _AROUND.fullmatch(after))
+
+
+def _imitated(label: str) -> tuple[Brand, bool] | None:
+    """Marca lida em ``label`` e se foi preciso trocar letras para chegar a ela."""
+    seen = _looks_like(label).replace("_", "-").replace("gov-br", "govbr")
+    plain = without_accents(label).isascii()
+    brand = _match_brand(seen)
+    if brand:
+        return brand, not plain
+    variants = {seen.translate(table) for table in _LETTER_DIGITS}
+    variants |= {item.replace("rn", "m").replace("vv", "w") for item in variants | {seen}}
+    for variant in sorted(variants - {seen}):
+        brand = _match_brand(variant)
+        if brand:
+            return brand, True
+    return None
+
+
+def _letter_findings(name: str) -> list[Finding]:
+    """Letras de outro alfabeto com a forma das nossas."""
+    from confusable_homoglyphs import categories, confusables
+
+    for label in name.split("."):
+        if label.isascii():
+            continue
+        scripts = categories.unique_aliases(label)
+        foreign = scripts & _LOOKALIKE_SCRIPTS
+        mixed = "LATIN" in scripts and confusables.is_dangerous(label)
+        if foreign and (mixed or _looks_like(label).isascii()):
+            return [
+                Finding(
+                    "lookalike",
+                    3,
+                    "Letras de outro alfabeto que imitam as nossas",
+                    "O nome parece um, mas é outro: há letras de outra escrita com o mesmo "
+                    "desenho. É um truque para copiar o endereço de um site conhecido.",
+                    f"{visible(label)} parece {visible(_looks_like(label))}",
+                )
+            ]
+    return []
+
+
+def _brand_finding(level: int, brand: Brand, where: str, evidence: str) -> Finding:
+    return Finding(
+        "brand",
+        level,
+        f"Cita {brand.name} em um site que não está na lista dela",
+        f"O nome aparece {where}, o que qualquer pessoa pode fazer. A lista usada aqui é curta: "
+        "confirme digitando você mesmo o endereço oficial.",
+        evidence,
+    )
+
+
+@functools.lru_cache(maxsize=2048)
+def imitation_findings(name: str) -> tuple[Finding, ...]:
+    """Nome de site que se passa por uma marca ou órgão conhecido."""
+    domain = split_domain(name)
+    registered = domain.registered or name
+    if _official_site(name, domain):
+        return ()
+    found = _letter_findings(name)
+    imitated = _imitated(domain.label)
+    if imitated:
+        brand, swapped = imitated
+        abroad = brand.world and domain.label == brand.word and len(name.rpartition(".")[2]) == 2
+        if not abroad:
+            where = "com letras trocadas" if swapped else "no meio do endereço"
+            found.append(_brand_finding(3 if swapped else 2, brand, where, visible(registered)))
+        return tuple(found)
+    for label in domain.subdomains:
+        imitated = _imitated(label)
+        if imitated:
+            brand, swapped = imitated
+            level = 3 if swapped else 1 if registered in _PLATFORMS else 2
+            evidence = f"{visible(label)} aparece antes de {visible(registered)}"
+            found.append(_brand_finding(level, brand, "antes do nome verdadeiro", evidence))
+            return tuple(found)
+    seen = _looks_like(domain.label)
+    for part in {seen, *seen.split("-")} - _COMMON_WORDS:
+        for brand in BRANDS.values():
+            if len(brand.word) > 5 and not brand.common and _one_letter_apart(part, brand.word):
+                found.append(
+                    Finding(
+                        "typo",
+                        2,
+                        f"Quase igual a {brand.name}",
+                        "A diferença é de uma letra. Pode ser coincidência, mas é o truque mais "
+                        "comum para copiar um endereço conhecido.",
+                        visible(registered),
+                    )
+                )
+                return tuple(found)
+    return tuple(found)
+
+
+def _path_brand(path: str, name: str, domain: str) -> list[Finding]:
+    """Marca como pasta do endereço, em ``exemplo.com/itau/entrar``. Título de notícia não conta."""
+    if is_official(domain) and name != "sites.google.com":  # ali qualquer pessoa publica
+        return []
+    for part in drop_hidden(unquote(re.split(r"[?#]", path, maxsplit=1)[0])).lower().split("/")[:6]:
+        word = part.removeprefix("www.")
+        brand = _match_brand(_looks_like(word), among=False) if len(word) <= MAX_LABEL else None
+        if brand or word in _OFFICIAL:
+            title = brand or next(item for item in BRANDS.values() if word in item.domains)
+            evidence = f"/{visible(part, 60)} em {visible(domain)}"
+            return [_brand_finding(1, title, "depois do nome do site", evidence)]
+    return []
 
 
 def _malformed(evidence: str, reason: str = "") -> Finding:
@@ -496,6 +797,7 @@ def inspect(text: str) -> Report:
         )
         return Report(visible(text), "", tuple(found), tuple(warnings))
     found += _connection_findings(address)
+    name = ""
     number = _address_findings(address.host)
     if number:
         registered = number[0]
@@ -510,7 +812,10 @@ def inspect(text: str) -> Report:
             domain = split_domain(name)
             registered = domain.registered or name
             found += _name_findings(address.host, name, domain)
+            found += imitation_findings(name)
     found += _path_findings(address, registered)
+    if not any(item.code == "brand" for item in found):
+        found += _path_brand(address.path, name, registered)
     return Report(visible(text), visible(registered), tuple(found), tuple(warnings))
 
 
