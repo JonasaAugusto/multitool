@@ -18,8 +18,10 @@ from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QHideEvent
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFormLayout,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -37,10 +39,11 @@ from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted
 
 from . import logic
 from .dialogs import ConfirmDialog, GeneratorDialog, SecretDialog, wipe
-from .session import AutoLock
+from .session import DEFAULT_MINUTES, MINUTES, AutoLock, valid_minutes
 
 _ID_ROLE = Qt.ItemDataRole.UserRole
 _COPY_SECONDS = 20
+_MINUTES_KEY = "bloqueio_min"
 _CHECK_MS = 2000
 _WARN_SECONDS = 30
 _ACTIVITY = (QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.InputMethod)
@@ -161,7 +164,11 @@ class VaultPage(ToolPage):
         layout.setSpacing(12)
         self.lock_button = button("Bloquear agora", icon="shield")
         self.lock_button.clicked.connect(lambda: self.lock())
-        layout.addLayout(row(self.lock_button))
+        self.minutes = QComboBox()
+        for value in MINUTES:
+            self.minutes.addItem(f"{value} minuto{'s' if value > 1 else ''}", value)
+        self.minutes.activated.connect(self._minutes_chosen)
+        layout.addLayout(row(self.lock_button, QLabel("Bloquear sem uso depois de"), self.minutes))
         layout.addWidget(
             muted(
                 "O cofre se bloqueia sozinho depois de um tempo sem uso, ao sair desta tela, ao "
@@ -397,7 +404,7 @@ class VaultPage(ToolPage):
         self.ctx.run_async(asyncio.to_thread(work), on_done, on_error)
 
     def _update_busy(self) -> None:
-        for panel in (self.create_panel, self.unlock_panel, self.content):
+        for panel in (self.create_panel, self.unlock_panel, self.content, self.minutes):
             panel.setEnabled(not self._jobs)
 
     # -- criar e abrir ------------------------------------------------------
@@ -444,6 +451,7 @@ class VaultPage(ToolPage):
             )
         self._load(_NEW)
         self.refresh_list()
+        self._read_minutes()
         self._show(self.open_panel)
         self.autolock.touch()
         self._check_timer.start()
@@ -455,6 +463,35 @@ class VaultPage(ToolPage):
         self.refresh_state()
         self.status.show_message(message, "error")
         self._focus()
+
+    # -- prazo --------------------------------------------------------------
+    def _read_minutes(self) -> None:
+        try:
+            stored = self.ctx.data.get(_MINUTES_KEY)
+        except FileError:
+            stored = DEFAULT_MINUTES
+        self._apply_minutes(valid_minutes(stored))
+
+    def _apply_minutes(self, value: int) -> None:
+        self.autolock.minutes = value
+        self.minutes.setCurrentIndex(self.minutes.findData(value))
+
+    def _minutes_chosen(self) -> None:
+        value = self.minutes.currentData()
+        if self._jobs or value == self.autolock.minutes:
+            return
+
+        def failed(_error: Exception, message: str) -> None:
+            self._apply_minutes(self.autolock.minutes)
+            self.status.show_message(message, "error")
+
+        self._run(
+            "Guardando o prazo…",
+            lambda _vault: self.ctx.data.set(_MINUTES_KEY, value),
+            lambda _: self._apply_minutes(value),
+            failed,
+            saves=True,
+        )
 
     # -- lista e formulário -------------------------------------------------
     def refresh_list(self) -> None:

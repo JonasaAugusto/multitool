@@ -10,7 +10,7 @@ from PySide6.QtGui import QHideEvent
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QListWidget, QPlainTextEdit, QWidget
 
 from featherbox_kit.data import JsonData, MemoryData
-from featherbox_kit.files import exclusive
+from featherbox_kit.files import FileError, exclusive
 from featherbox_kit.qt.clipboard import SecretClipboard
 from featherbox_kit.qt.host import StandaloneContext
 
@@ -683,3 +683,41 @@ def test_typing_in_a_dialog_counts_as_use(page, computer, qtbot):
     computer.now += 300
     page.check_autolock()
     assert_locked(page)
+
+
+def choose_minutes(page, value):
+    page.minutes.setCurrentIndex(page.minutes.findData(value))
+    page.minutes.activated.emit(page.minutes.currentIndex())
+
+
+def test_time_is_chosen_and_remembered(page, make_page, computer):
+    assert page.minutes.currentText() == "5 minutos"
+    assert [page.minutes.itemData(i) for i in range(6)] == [1, 2, 5, 10, 15, 30]
+    choose_minutes(page, 1)
+    assert page.ctx.data.get("bloqueio_min") == 1 and page.ctx.changes == [1]
+    computer.now += 60
+    page.check_autolock()
+    assert_locked(page)
+
+    again = make_page(page.ctx.data)
+    open_vault(again)
+    assert again.autolock.minutes == 1 and again.minutes.currentText() == "1 minuto"
+
+
+@pytest.mark.parametrize("value", [0, 9999, "10", None, True])
+def test_invalid_stored_time_returns_to_five(make_page, value):
+    data = filled(MemoryData())
+    data.set("bloqueio_min", value)
+    page = make_page(data)
+    open_vault(page)
+    assert page.autolock.minutes == 5 and page.minutes.currentText() == "5 minutos"
+
+
+def test_time_that_could_not_be_saved_does_not_change(page, monkeypatch):
+    def busy(key, value):
+        raise FileError("Outro programa está usando o arquivo")
+
+    monkeypatch.setattr(page.ctx.data, "set", busy)
+    choose_minutes(page, 30)
+    assert page.autolock.minutes == 5 and page.minutes.currentText() == "5 minutos"
+    assert "Outro programa" in page.status.text() and page.ctx.changes == []
