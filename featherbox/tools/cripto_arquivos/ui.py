@@ -325,7 +325,6 @@ class CryptoFilesPage(ToolPage):
         stage, fraction = self.job.state
         self.progress.setRange(0, 100 if fraction else 0)  # sem medida: barra em movimento
         self.progress.setValue(int(fraction * 100))
-        self.progress.setFormat(f"{stage} %p%")
         if stage and not self.job.cancel.is_set():
             self.status.show_message(f"{stage}…", "busy")
 
