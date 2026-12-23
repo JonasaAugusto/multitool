@@ -511,3 +511,20 @@ def test_closing_keeps_what_the_user_copied_later(page, clipboard):
     clipboard.data.setText("outra coisa")
     page.shutdown()
     assert clipboard.text() == "outra coisa"
+
+
+def test_shown_password_hides_again(page, qtbot):
+    normal, hidden = QLineEdit.EchoMode.Normal, QLineEdit.EchoMode.Password
+    page.list.setCurrentRow(0)
+    page._reveal.trigger()
+    assert page.item_password.echoMode() == normal
+    assert page._reveal_timer.isActive() and page._reveal_timer.interval() == 10_000
+    page._reveal_timer.start(1)
+    qtbot.waitUntil(lambda: page.item_password.echoMode() == hidden)
+
+    page._reveal.trigger()
+    page.list.setCurrentRow(1)  # a senha de outro item nunca aparece por herança
+    assert page.item_password.echoMode() == hidden and not page._reveal_timer.isActive()
+    page._reveal.trigger()
+    page.lock()
+    assert page.item_password.echoMode() == hidden

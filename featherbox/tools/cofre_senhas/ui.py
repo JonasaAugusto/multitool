@@ -39,6 +39,7 @@ from .dialogs import ConfirmDialog, SecretDialog, wipe
 
 _ID_ROLE = Qt.ItemDataRole.UserRole
 _COPY_SECONDS = 20
+_REVEAL_MS = 10_000
 _NEW = logic.Entry(id="", title="")
 _log = logging.getLogger(__name__)
 _EXPECTED = (logic.VaultError, PasswordError, FileError)  # a mensagem pode ir para a tela
@@ -184,6 +185,10 @@ class VaultPage(ToolPage):
         card = Card("Item")
         self.title, self.username, self.url = QLineEdit(), QLineEdit(), QLineEdit()
         self.item_password = PasswordField()
+        self._reveal = self.item_password.actions()[0]  # o botão de mostrar e ocultar
+        self._reveal_timer = QTimer(self, singleShot=True, interval=_REVEAL_MS)
+        self._reveal_timer.timeout.connect(lambda: self._reveal.setChecked(False))
+        self._reveal.toggled.connect(self._password_revealed)
         self.notes = QPlainTextEdit()
         self.notes.setMinimumHeight(90)
         self.notes.setTabChangesFocus(True)
@@ -274,6 +279,7 @@ class VaultPage(ToolPage):
         self.list.blockSignals(True)
         self.list.clear()
         self.list.blockSignals(False)
+        self._reveal.setChecked(False)
         wipe(self)
         for label in (self.count, self.unreadable):
             label.clear()
@@ -445,6 +451,7 @@ class VaultPage(ToolPage):
 
     def _load(self, entry: logic.Entry) -> None:
         self._entry = entry
+        self._reveal.setChecked(False)
         for name in self._widgets():
             self._fill(name, getattr(entry, name))
         self._loaded = self._values()
@@ -574,3 +581,9 @@ class VaultPage(ToolPage):
         self.status.show_message(
             f"Senha copiada, fora do histórico do Windows. Será apagada em {_COPY_SECONDS} s.", "ok"
         )
+
+    def _password_revealed(self, visible: bool) -> None:
+        if visible:
+            self._reveal_timer.start()
+        else:
+            self._reveal_timer.stop()
