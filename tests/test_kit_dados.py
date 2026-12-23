@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import importlib
 import itertools
 import json
+import logging
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from featherbox.core import tooldata
+from featherbox_kit import events
 from featherbox_kit.data import JsonData, MemoryData
 from featherbox_kit.files import FileError
 
@@ -157,8 +161,52 @@ def test_file_saved_by_notepad_is_read(tmp_path):
     assert JsonData(path).get("a") == "é"
 
 
+# -- eventos ------------------------------------------------------------------
+def test_old_events_module_is_the_kit_module():
+    old = importlib.import_module("featherbox.core.events")
+    assert old is events
+    assert importlib.import_module("featherbox.core").events is events
+
+
+def _emit_in_thread(event, *args):
+    thread = threading.Thread(target=event.emit, args=args)
+    thread.start()
+    thread.join()
+
+
+def test_dispatcher_of_the_app_reaches_kit_events(monkeypatch):
+    from featherbox.core.events import set_dispatcher
+
+    monkeypatch.setattr(events, "_dispatcher", None)
+    waiting, received = [], []
+    event = events.Event()
+    event.subscribe(received.append)
+    _emit_in_thread(event, "direto")
+    assert received == ["direto"]
+    set_dispatcher(waiting.append)
+    _emit_in_thread(event, "reencaminhado")
+    assert received == ["direto"] and len(waiting) == 1
+    waiting.pop()()
+    event.emit("principal")
+    assert received == ["direto", "reencaminhado", "principal"] and not waiting
+
+
+def test_broken_listener_does_not_stop_the_others(caplog):
+    received = []
+    event = events.Event()
+    event.subscribe(lambda: 1 / 0)
+    unsubscribe = event.subscribe(lambda: received.append(1))
+    with caplog.at_level(logging.ERROR, "featherbox_kit.events"):
+        event.emit()
+    assert received == [1] and "ZeroDivisionError" in caplog.text
+    unsubscribe()
+    unsubscribe()
+    event.emit()
+    assert received == [1]
+
+
 # -- independência ------------------------------------------------------------
-@pytest.mark.parametrize("name", ["data"])
+@pytest.mark.parametrize("name", ["data", "events"])
 def test_module_loads_nothing_from_the_app(name):
     code = (
         f"import sys; sys.path.insert(0, {str(ROOT)!r}); import featherbox_kit.{name}; "
