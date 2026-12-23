@@ -195,16 +195,20 @@ def test_connection_error():
         asyncio.run(client.chat(MESSAGES))
 
 
-def test_old_module_is_the_kit_module(services):
+def test_old_module_is_the_kit_module():
     import featherbox.services.deepseek as old
     from featherbox.services import deepseek as from_package
 
     assert old is kit_deepseek
     assert from_package is kit_deepseek
     assert old.DeepSeekError is AIError
+
+
+def test_context_gives_the_client_and_the_model_of_the_manifest(services):
     context = services.tool_context("proofreader")
-    assert context.ai is context.deepseek
-    assert context.ai_model == context.deepseek_model
+    assert context.ai is services.deepseek
+    assert context.ai_model == kit_deepseek.DeepSeekModel.FLASH
+    assert services.tool_context("code_explainer").ai_model == kit_deepseek.DeepSeekModel.PRO
 
 
 def test_kit_log_reaches_app_once_and_redacted():

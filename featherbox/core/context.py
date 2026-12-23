@@ -143,16 +143,6 @@ class ToolContext:
     @property
     def ai_model(self) -> str:
         """Modelo definido pelo campo ai_model do manifesto (padrão: flash)."""
-        return self.deepseek_model
-
-    @property
-    def deepseek(self) -> DeepSeekClient:
-        """Nome antigo de ``ai``, para as ferramentas ainda não convertidas."""
-        return self.app.deepseek
-
-    @property
-    def deepseek_model(self) -> str:
-        """Nome antigo de ``ai_model``."""
         from featherbox.services.deepseek import DeepSeekModel
 
         return DeepSeekModel.PRO if self.manifest.ai_model == "pro" else DeepSeekModel.FLASH
