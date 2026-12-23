@@ -84,8 +84,8 @@ def _state(item: logic.Folder | logic.FileItem) -> str:
 class _ItemTable(QTableWidget):
     """Itens do maior ao menor. Cada linha guarda o item e o caminho dele."""
 
-    def __init__(self, title: str) -> None:
-        self.headers = (title, "No disco", "Aparente", "Parte", "Arquivos", "Situação")
+    def __init__(self, title: str, share: str = "% do total") -> None:
+        self.headers = (title, "No disco", "Aparente", share, "Arquivos", "Situação")
         super().__init__(0, len(self.headers))
         self.entries: list[tuple[logic.Folder | logic.FileItem, str]] = []
         self.setHorizontalHeaderLabels(self.headers)
@@ -228,6 +228,7 @@ class DiskPage(ToolPage):
         running = self._cancel is not None
         cancelling = running and self._cancel.is_set()
         self.places.setEnabled(not running)
+        self.places.setToolTip(plain_tip(self.places.currentText()))
         self.choose_button.setEnabled(not running)
         self.run_button.setText(
             "Cancelando…" if cancelling else "Cancelar" if running else "Analisar"
@@ -359,7 +360,7 @@ class DiskPage(ToolPage):
         card.body.addWidget(self.map, 1)
 
         self.tabs = QTabWidget()
-        self.here = _ItemTable("Pasta")
+        self.here = _ItemTable("Pasta", "% da pasta")
         self.here_note = muted("")
         self.folders = _ItemTable("Pasta")
         self.files = _ItemTable("Arquivo")

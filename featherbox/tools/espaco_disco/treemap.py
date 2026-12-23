@@ -249,10 +249,13 @@ class Treemap(QWidget):
         if space.height() >= 2 * line:
             lines.append(tile.details())
         for number, content in enumerate(lines):
+            # No nome de arquivo, o corte no meio preserva a extensão.
+            middle = number == 0 and tile.item is not None
+            cut = Qt.TextElideMode.ElideMiddle if middle else Qt.TextElideMode.ElideRight
             painter.drawText(
                 QRectF(space.left(), space.top() + number * line, space.width(), line),
                 Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextSingleLine,
-                metrics.elidedText(content, Qt.TextElideMode.ElideMiddle, int(space.width())),
+                metrics.elidedText(content, cut, int(space.width())),
             )
 
 
