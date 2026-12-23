@@ -288,3 +288,22 @@ def test_real_size_on_disk_of_a_sparse_file(tmp_path):
     root = scan(tmp_path).root
     assert root.logical == 50 * 1024**2 and root.allocated < 1024**2
     assert logic._size_on_disk(str(tmp_path / "nada")) is None
+
+
+def test_hard_link_is_counted_once(tmp_path):
+    big = write(tmp_path / "a.bin", 2 * 1024**2)
+    (tmp_path / "sub").mkdir()
+    os.link(big, tmp_path / "sub" / "b.bin")
+    write(tmp_path / "outro.bin", 2 * 1024**2)
+    report = scan(tmp_path)
+    assert (report.root.file_count, report.root.logical) == (2, 4 * 1024**2)
+    assert len(report.largest_files) == 2
+
+
+def test_hard_links_are_only_looked_up_in_large_local_files(tmp_path, monkeypatch):
+    write(tmp_path / "pequeno.bin", 10)
+    write(tmp_path / "nuvem.bin", 1024**2)
+    pretend(monkeypatch, lambda info: 0x400000 if info.st_size == 1024**2 else 0)
+    monkeypatch.setattr(logic, "_size_on_disk", lambda path: 0)
+    monkeypatch.setattr(logic, "_stat", lambda *args, **kwargs: pytest.fail("não precisava"))
+    assert scan(tmp_path).root.file_count == 2

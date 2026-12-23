@@ -23,6 +23,7 @@ _NAME_SURROGATE = 0x20000000  # a entrada só aponta para outro lugar (junção,
 _RECALL_ON_OPEN = 0x40000  # só existe na nuvem: até abrir já baixaria dados
 _ONLINE_ONLY = 0x1000 | _RECALL_ON_OPEN | 0x400000  # fora do disco, no todo ou em parte
 _SPARSE_OR_COMPRESSED = 0x200 | 0x800
+_HARD_LINK_MIN = 1024**2  # perguntar por links físicos é lento: só nos arquivos que pesam
 _CLUSTER = 4096  # quando o volume não informa o dele
 _UNITS = ("KB", "MB", "GB", "TB", "PB")
 _JOINERS = "\u200c\u200d"  # usados em emojis e em alguns idiomas; não mudam a ordem do texto
@@ -125,12 +126,17 @@ class Report:
 
 
 def scan(root: Path, progress: Progress) -> Report:
-    """Soma o que há em ``root``. Links e junções são contados, mas nunca percorridos."""
+    """Soma o que há em ``root``. Links e junções são contados, mas nunca percorridos.
+
+    Um arquivo com vários nomes (link físico) entra uma vez só, a partir de 1 MB; os menores podem
+    contar em dobro.
+    """
     return _Scan(_checked_root(root), progress).run()
 
 
 # Acesso ao sistema, em pontos que os testes trocam.
 _scandir = os.scandir
+_stat = os.stat
 
 
 def _cluster_size(path: str) -> int:
@@ -233,6 +239,7 @@ class _Scan:
         self.links = 0
         self.online_only_logical = 0
         self.files_seen = 0
+        self.hard_links: set[tuple[int, int]] = set()
         # (ocupado, desempate, pasta, arquivo): o menor fica no topo e é o primeiro a sair.
         self.largest: list[tuple[int, int, Folder, FileItem]] = []
 
@@ -304,6 +311,8 @@ class _Scan:
             return
         logical = info.st_size
         online_only = bool(attributes & _ONLINE_ONLY)
+        if logical >= _HARD_LINK_MIN and not online_only and self._already_counted(entry.path):
+            return
         allocated = self._allocated(entry.path, info, attributes)
         if online_only:
             self.online_only_logical += logical
@@ -323,6 +332,20 @@ class _Scan:
                 _keep(direct, (allocated, order, item), LARGEST_PER_FOLDER)
             if among_all:
                 _keep(self.largest, (allocated, order, folder, item), LARGEST_FILES)
+
+    def _already_counted(self, path: str) -> bool:
+        """Se é outro nome de um arquivo que já entrou na soma."""
+        try:
+            info = _stat(path, follow_symlinks=False)  # a listagem não traz estes campos
+        except OSError:
+            return False
+        if info.st_nlink < 2:
+            return False
+        key = (info.st_dev, info.st_ino)
+        if key in self.hard_links:
+            return True
+        self.hard_links.add(key)
+        return False
 
     def _allocated(self, path: str, info: os.stat_result, attributes: int) -> int:
         if not _WINDOWS:
