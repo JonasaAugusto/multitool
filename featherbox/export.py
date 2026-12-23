@@ -885,7 +885,8 @@ def _contents(
             ("testes", tests),
         ]
     )
-    uses_ai = any(name in contents for name in (f"{KIT}/ai.py", f"{KIT}/deepseek.py"))
+    # A janela avulsa do kit também importa ai.py; só interessa se a lógica usa IA.
+    uses_ai = kit_dir / "ai.py" in result.logic.files
     contents["README.md"] = _readme(tool_dir, contents, has_screen, uses_ai)
     return contents, [item.relative_to(tool_dir).as_posix() for item in ignored]
 

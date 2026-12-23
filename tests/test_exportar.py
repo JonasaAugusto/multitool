@@ -31,6 +31,7 @@ def test_tool_in_the_format_passes_and_splits_logic_from_screen(fake_repo):
     assert result.logic.requirements == ()
     assert names(result.screen, fake_repo.kit) == {
         "__init__.py",
+        "ai.py",
         "qt/__init__.py",
         "qt/host.py",
         "qt/widgets.py",
@@ -288,6 +289,7 @@ EXPORTED = {
     "demo/tests/test_logic.py",
     "demo/tests/test_cli.py",
     "featherbox_kit/__init__.py",
+    "featherbox_kit/ai.py",
     "featherbox_kit/qt/__init__.py",
     "featherbox_kit/qt/host.py",
     "featherbox_kit/qt/widgets.py",
