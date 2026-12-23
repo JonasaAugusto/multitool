@@ -1,0 +1,9 @@
+id = "leitor_jwt"
+name = "Leitor de JWT"
+description = "Mostra o que está escrito em um JWT e confere a assinatura com a sua chave, sem enviar nada."
+category = "Dev"
+icon = "shield"
+entry = "ui:JwtPage"
+order = 45
+keywords = ["jwt", "token", "bearer", "claims", "assinatura", "expiração"]
+output_types = ["texto"]
