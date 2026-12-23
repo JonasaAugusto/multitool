@@ -153,6 +153,7 @@ Python a partir do lock.
 | Modelos PP-OCRv6 (PaddleOCR) | rapidocr | Apache-2.0 |
 | Fontes Roboto e ícones do tema Material | qt-material | Apache-2.0 e BSD-2-Clause |
 | Public Suffix List (cópia de 2025-04-07) | tldextract | MPL-2.0 |
+| Tabelas de escritas e de caracteres parecidos do Unicode | confusable-homoglyphs | Unicode-3.0 |
 | Bootloader do PyInstaller | pyinstaller | GPL-2.0 com exceção para o programa empacotado |
 
 ## Obrigações LGPL
@@ -184,6 +185,8 @@ Publicar apenas o código-fonte deste repositório não distribui nenhuma dessas
   código-fonte está nas páginas do PyPI acima.
 - **Public Suffix List** (MPL-2.0): vai no tldextract, sem modificação. O próprio arquivo é o
   código-fonte; a origem é <https://publicsuffix.org/list/public_suffix_list.dat>.
+- **Unicode-3.0**: as tabelas `Scripts.txt` e `confusables.txt` vão no confusable-homoglyphs,
+  convertidas para JSON por ele. O aviso de direitos está em `licencas\\comuns\\Unicode-3.0.txt`.
 - **Apache-2.0**: os arquivos `NOTICE` existentes são copiados junto com as licenças.
 
 ## O que não é distribuído
