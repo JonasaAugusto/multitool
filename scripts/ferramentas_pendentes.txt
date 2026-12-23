@@ -1,28 +1,2 @@
 # Ferramentas ainda fora do formato exportável, uma por linha. Ao converter uma, retire o id
 # daqui: o portão (scripts/portao_exportacao.py) passa a cobrar o formato dela.
-code_explainer
-color_palette
-conversor
-diff_compare
-fake_data
-favicon_maker
-file_metadata
-image_batch
-interview_simulator
-ocr
-painel_status
-paleta_site
-pdf_split_merge
-pdf_summary
-ping
-pitch_outline
-project_diagram
-prompt_assistant
-qr_batch
-regex_sql_review
-review_sentiment
-snippets
-task_extractor
-tech_translator
-tone_checker
-youtube
