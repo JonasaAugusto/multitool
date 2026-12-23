@@ -2,6 +2,7 @@ import base64
 import hashlib
 import io
 import json
+import tracemalloc
 import zlib
 from pathlib import Path
 
@@ -235,3 +236,173 @@ def test_whole_file_vectors(vector):
 def test_file_for_a_key_is_explained(vector):
     with pytest.raises(NotPassword, match="chave"):
         age.decrypting(io.BytesIO(file_of(vector)), "senha fictícia")
+
+
+# -- gravação do conteúdo -----------------------------------------------------------
+
+PASSWORD = "senha fictícia"
+SEALED = age.CHUNK + 16
+
+
+def encrypted(content, log_n=1):
+    out = io.BytesIO()
+    with age.encrypting(out, PASSWORD, log_n=log_n) as writer:
+        writer.write(content)
+    return out.getvalue()
+
+
+def split(data):
+    """Separa o arquivo em cabeçalho com nonce e blocos cifrados."""
+    start = data.index(b"\n", data.index(b"\n--- ") + 1) + 1 + 16
+    return data[:start], [data[at : at + SEALED] for at in range(start, len(data), SEALED)]
+
+
+def content_of(chunks):
+    return b"".join(bytes([65 + number]) * age.CHUNK for number in range(chunks))
+
+
+@pytest.mark.parametrize("size", [0, 1, 65535, 65536, 65537, 3 * 65536])
+@pytest.mark.parametrize("piece", [1 << 20, 40_000])
+def test_round_trip(size, piece):
+    content = (content_of(4) + b"fim")[-size:] if size else b""
+    out = io.BytesIO()
+    with age.encrypting(out, PASSWORD, log_n=1) as writer:
+        for at in range(0, size, piece):
+            writer.write(content[at : at + piece])
+    _start, chunks = split(out.getvalue())
+    assert len(chunks) == max(1, -(-size // age.CHUNK))
+    out.seek(0)
+    reader = age.decrypting(out, PASSWORD)
+    assert b"".join(iter(lambda: reader.read(30_000), b"")) == content
+    reader.finish()
+
+
+def test_default_cost_and_fresh_secrets():
+    first, second = (age.read_header(ByteReader(io.BytesIO(encrypted(b"x")))) for _ in range(2))
+    assert first.stanzas[0].args[1] != second.stanzas[0].args[1]
+    out = io.BytesIO()
+    with age.encrypting(out, PASSWORD):
+        pass
+    assert header_of(out.getvalue()).stanzas[0].args[2] == b"18"
+
+
+def test_wrong_password():
+    with pytest.raises(WrongPassword):
+        age.decrypting(io.BytesIO(encrypted(b"x")), "outra senha")
+
+
+@pytest.mark.parametrize("log_n", [0, 21])
+def test_writing_refuses_a_cost_that_would_not_open_everywhere(log_n):
+    with pytest.raises(ValueError), age.encrypting(io.BytesIO(), PASSWORD, log_n=log_n):
+        pass
+
+
+def test_writing_refuses_an_empty_password():
+    out = io.BytesIO()
+    with pytest.raises(AgeError), age.encrypting(out, ""):
+        pass
+    assert out.getvalue() == b""
+
+
+def test_cut_anywhere_fails():
+    data = encrypted(content_of(2) + b"fim")
+    start, chunks = split(data)
+    edges = [len(start) - 16, len(start), len(start) + SEALED, len(start) + 2 * SEALED, len(data)]
+    cuts = {edge + step for edge in edges for step in (-17, -16, -1, 0, 1, 15, 16, 17)}
+    cuts |= set(range(0, len(data), 9_973))
+    for cut in sorted(cut for cut in cuts if cut < len(data)):
+        with pytest.raises(AgeError):
+            age.decrypting(io.BytesIO(data[:cut]), PASSWORD).finish()
+
+
+@pytest.mark.parametrize(
+    ("order", "good"),
+    [
+        ([1, 0, 2], 0),  # trocados
+        ([0, 2], 1),  # falta um do meio
+        ([0, 0, 1, 2], 1),  # repetido
+        ([0, 1, 2, 2], 2),  # final repetido: os dois são lidos como um só
+        ([0, 1], 2),  # falta o final
+        ([2], 0),  # só o final
+    ],
+)
+def test_chunks_out_of_place_fail(order, good):
+    content = content_of(2) + b"fim"
+    start, chunks = split(encrypted(content))
+    reader = age.decrypting(io.BytesIO(start + b"".join(chunks[i] for i in order)), PASSWORD)
+    released, error = released_by(reader)
+    assert type(error) is PayloadError
+    assert released == hashlib.sha256(content[: good * age.CHUNK]).hexdigest()
+
+
+def test_chunk_from_another_file_with_the_same_password_fails():
+    start, chunks = split(encrypted(content_of(2)))
+    _other, foreign = split(encrypted(content_of(2)))
+    with pytest.raises(PayloadError):
+        age.decrypting(io.BytesIO(start + chunks[0] + foreign[1]), PASSWORD).finish()
+
+
+def test_any_changed_byte_fails():
+    data = encrypted(b"conte\xc3\xbado")
+    for at in range(len(data)):
+        changed = bytearray(data)
+        changed[at] ^= 1
+        with pytest.raises(AgeError):
+            age.decrypting(io.BytesIO(changed), PASSWORD).finish()
+
+
+def test_interrupted_writing_never_looks_complete():
+    out = io.BytesIO()
+    with pytest.raises(KeyboardInterrupt), age.encrypting(out, PASSWORD, log_n=1) as writer:
+        writer.write(content_of(2))
+        raise KeyboardInterrupt
+    with pytest.raises(AgeError):
+        writer.write(b"x")
+    with pytest.raises(PayloadError):
+        age.decrypting(io.BytesIO(out.getvalue()), PASSWORD).finish()
+
+
+def test_writer_stops_after_a_failed_write_even_if_the_caller_ignores_it():
+    class Full(io.BytesIO):
+        def write(self, data):
+            if len(data) == SEALED:
+                raise OSError("disco cheio")
+            return super().write(data)
+
+    out = Full()
+    with pytest.raises(AgeError, match="interrompida"):
+        with age.encrypting(out, PASSWORD, log_n=1) as writer:
+            with pytest.raises(OSError):
+                writer.write(content_of(2))
+    with pytest.raises(PayloadError):
+        age.decrypting(io.BytesIO(out.getvalue()), PASSWORD).finish()
+
+
+def test_memory_does_not_grow_with_the_file(tmp_path):
+    path = tmp_path / "grande.age"
+    block = bytes(1 << 20)
+    tracemalloc.start()
+    try:
+        with path.open("wb") as out, age.encrypting(out, PASSWORD, log_n=1) as writer:
+            for _ in range(48):
+                writer.write(block)
+        with path.open("rb") as source:
+            reader = age.decrypting(source, PASSWORD)
+            total = sum(iter(lambda: len(reader.read(1 << 20)), 0))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert total == 48 << 20
+    assert peak < 1 << 20
+
+
+def test_secrets_stay_out_of_repr():
+    out = io.BytesIO()
+    with age.encrypting(out, PASSWORD, log_n=1) as writer:
+        writer.write(b"texto em claro")
+        shown = repr(writer)
+    out.seek(0)
+    reader = age.decrypting(out, PASSWORD)
+    reader.read(1)
+    shown += repr(reader)
+    assert "texto" not in shown and "senha" not in shown

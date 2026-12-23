@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import re
+import secrets
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import BinaryIO
 
@@ -21,6 +24,7 @@ from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 CHUNK = 64 * 1024
 MAX_HEADER = 64 * 1024
+DEFAULT_LOG_N = 18  # 256 MiB
 FREE_LOG_N = 20  # 1 GiB: o maior custo aceito sem perguntar; o pyrage chega a ele
 MAX_LOG_N = 22  # 4 GiB
 _VERSION = b"age-encryption.org/v1\n"
@@ -329,3 +333,74 @@ def decrypting(source: BinaryIO, password: str, *, allow_high_cost: bool = False
 def _reader(header: Header, stream: ByteReader, file_key: bytes) -> Reader:
     check_mac(header, file_key)
     return Reader(stream, file_key)
+
+
+class Writer:
+    """Cifra o que recebe, em blocos. Quem usa ``encrypting`` não precisa fechá-lo."""
+
+    def __init__(self, out: BinaryIO, file_key: bytes) -> None:
+        nonce = secrets.token_bytes(_NONCE)
+        self._out = out
+        self._cipher = ChaCha20Poly1305(_derive(file_key, b"payload", nonce))
+        self._counter = 0
+        self._chunk = bytearray()
+        self._usable = True
+        out.write(nonce)
+
+    def write(self, data: bytes) -> None:
+        self._check()
+        view = memoryview(data).cast("B")
+        while view:
+            if len(self._chunk) == CHUNK:  # só agora se sabe que ele não é o último
+                self._seal(last=False)
+            size = CHUNK - len(self._chunk)
+            self._chunk += view[:size]
+            view = view[size:]
+
+    def _finish(self) -> None:
+        self._check()
+        self._seal(last=True)
+        self._usable = False
+
+    def _abandon(self) -> None:
+        self._usable = False
+
+    def _check(self) -> None:
+        if not self._usable:
+            raise AgeError("A gravação do arquivo foi interrompida ou já terminou.")
+
+    def _seal(self, *, last: bool) -> None:
+        # Se a gravação falhar aqui, continuar deixaria um buraco no arquivo ou repetiria o nonce.
+        self._usable = False
+        self._out.write(self._cipher.encrypt(_chunk_nonce(self._counter, last), self._chunk, None))
+        self._counter += 1
+        self._chunk.clear()
+        self._usable = True
+
+
+@contextlib.contextmanager
+def encrypting(out: BinaryIO, password: str, *, log_n: int = DEFAULT_LOG_N) -> Iterator[Writer]:
+    """Cifra para ``out`` o que for escrito dentro do ``with``.
+
+    O bloco final só é gravado se o ``with`` terminar sem erro: um arquivo interrompido fica
+    inválido e nunca parece completo.
+    """
+    if not 1 <= log_n <= FREE_LOG_N:
+        raise ValueError(f"log_n deve ficar entre 1 e {FREE_LOG_N}")
+    if not password:
+        raise AgeError("Digite uma senha.")
+    file_key = secrets.token_bytes(16)
+    out.write(_password_header(file_key, password, log_n))
+    writer = Writer(out, file_key)
+    try:
+        yield writer
+        writer._finish()
+    finally:
+        writer._abandon()
+
+
+def _password_header(file_key: bytes, password: str, log_n: int) -> bytes:
+    salt = secrets.token_bytes(16)
+    body = ChaCha20Poly1305(_wrap_key(password, salt, log_n)).encrypt(_NO_NONCE, file_key, None)
+    signed = _VERSION + b"-> scrypt %s %d\n%s\n---" % (_encode(salt), log_n, _encode(body))
+    return signed + b" " + _encode(_mac(signed, file_key).finalize()) + b"\n"
