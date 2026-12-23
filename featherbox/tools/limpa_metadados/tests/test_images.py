@@ -364,3 +364,105 @@ def test_png_with_too_many_blocks_is_refused(tmp_path, monkeypatch):
     base = IMAGES["png_paleta"]
     with pytest.raises(CleanError, match="blocos demais"):
         clean(tmp_path, base[:33] + chunk(b"tEXt", b"a\0b") * 60 + base[33:], ".png")
+
+
+# -- WebP --------------------------------------------------------------------
+def riff(kind, payload):
+    return kind + struct.pack("<I", len(payload)) + payload + b"\0" * (len(payload) % 2)
+
+
+def webp(*chunks):
+    body = b"WEBP" + b"".join(chunks)
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def dirty_webp(base, exif=None):
+    chunks = [base[12:]]
+    if base[12:16] == b"VP8X":
+        flags = bytes([base[20] | 0x08 | 0x04, 0, 0, 0])
+        chunks = [riff(b"VP8X", flags + base[24:30]), riff(b"prVt", b"SEGREDO"), base[30:]]
+    chunks += [riff(b"EXIF", exif or tiff()), riff(b"XMP ", XMP), riff(b"nota", b"SEGREDO")]
+    return webp(*chunks) + VIDEO
+
+
+WEBPS = ["webp_simples", "webp_sem_perda", "webp_transparente", "webp_animado"]
+
+
+@pytest.mark.parametrize("name", WEBPS)
+def test_webp_loses_everything_but_the_picture(tmp_path, name):
+    base = IMAGES[name]
+    assert clean(tmp_path, base, ".webp")[0] == base
+    result, report = clean(tmp_path, dirty_webp(base), ".webp")
+    assert result == base
+    assert report.kind == "webp"
+    assert names(report.removed) >= {
+        "XMP",
+        "EXIF",
+        "Autor",
+        "Localização (GPS)",
+        "Bloco nota",
+        "Vídeo depois do fim da imagem",
+    }
+
+
+def test_webp_samples_cover_the_four_kinds():
+    assert IMAGES["webp_simples"][12:16] == b"VP8 "
+    assert IMAGES["webp_sem_perda"][12:16] == b"VP8L"
+    assert all(kind in IMAGES["webp_transparente"] for kind in (b"VP8X", b"ALPH", b"ICCP"))
+    assert IMAGES["webp_animado"].count(b"ANMF") == 2
+
+
+@pytest.mark.parametrize("name", ["webp_transparente", "webp_animado"])
+def test_webp_keeps_only_the_orientation(tmp_path, name):
+    base = IMAGES[name]
+    result, report = clean(tmp_path, dirty_webp(base, tiff(6)), ".webp")
+    head = riff(b"VP8X", bytes([base[20] | 0x08]) + base[21:30])
+    assert result == webp(head, base[30:], riff(b"EXIF", oriented(6)))
+    assert any("posição" in text for text in report.warnings)
+
+
+def test_webp_data_hidden_inside_a_frame_is_removed(tmp_path):
+    base = IMAGES["webp_animado"]
+    start = base.index(b"ANMF")
+    size = int.from_bytes(base[start + 4 : start + 8], "little")
+    frame = base[start + 8 : start + 8 + size]
+    dirty = webp(
+        base[12:start], riff(b"ANMF", frame + riff(b"nota", b"SEGREDO")), base[start + 8 + size :]
+    )
+    result, report = clean(tmp_path, dirty, ".webp")
+    assert result == base
+    assert "Bloco nota" in names(report.removed)
+
+
+def test_webp_false_color_profile_is_removed_with_its_flag(tmp_path):
+    base = IMAGES["webp_animado"]
+    head = riff(b"VP8X", bytes([base[20] | 0x20]) + base[21:30])
+    dirty = webp(head, riff(b"ICCP", b"SEGREDO " * 40), base[30:])
+    result, report = clean(tmp_path, dirty, ".webp")
+    assert result == base
+    assert any("cores podem mudar" in text for text in report.warnings)
+
+
+def test_broken_webp_is_refused(tmp_path):
+    base = IMAGES["webp_transparente"]
+    for bad in (
+        base[:12],
+        base[:-1],
+        base[: len(base) // 2],
+        base[:4] + b"\xff\xff\xff\xff" + base[8:],
+        webp(b"VP8 \xff\xff\xff\x7f" + base[40:]),
+        webp(base[12:30]),  # só o cabeçalho
+        webp(riff(b"VP8 ", b"SEGREDO SEGREDO")),
+        webp(base[12:30], riff(b"ANMF", b"curto")),
+    ):
+        with pytest.raises(CleanError, match="cortado ou corrompido"):
+            clean(tmp_path, bad, ".webp")
+
+
+def test_webp_with_too_many_blocks_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(logic.images, "MAX_BLOCKS", 50)
+    base, notes = IMAGES["webp_animado"], riff(b"nota", b"a") * 60
+    inside = webp(base[12:30], riff(b"ANMF", bytes(16) + notes))
+    for bad in (webp(IMAGES["webp_simples"][12:], notes), inside):
+        with pytest.raises(CleanError, match="blocos demais"):
+            clean(tmp_path, bad, ".webp")

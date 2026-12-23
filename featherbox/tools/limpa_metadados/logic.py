@@ -15,8 +15,9 @@ from .report import Cancelled, CleanError, Report
 EXTENSIONS = {
     "jpeg": (".jpg", ".jpeg", ".jpe", ".jfif"),
     "png": (".png", ".apng"),
+    "webp": (".webp",),
 }
-NAMES = {"jpeg": "JPEG", "png": "PNG"}
+NAMES = {"jpeg": "JPEG", "png": "PNG", "webp": "WebP"}
 
 
 def suggested_name(source: Path) -> str:

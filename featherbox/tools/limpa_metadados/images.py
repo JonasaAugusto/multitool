@@ -52,11 +52,13 @@ class _Draft:
 
 
 def detect(head: bytes) -> str | None:
-    """Tipo da imagem pelos primeiros 12 bytes: ``jpeg``, ``png`` ou ``None``."""
+    """Tipo da imagem pelos primeiros 12 bytes: ``jpeg``, ``png``, ``webp`` ou ``None``."""
     if head.startswith(b"\xff\xd8\xff"):
         return "jpeg"
     if head.startswith(_PNG_SIGNATURE):
         return "png"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
     return None
 
 
@@ -78,7 +80,7 @@ def _clean(data: bytes, check: Check) -> tuple[str, _Draft]:
         raise CleanError("A imagem passa do limite de 500 MB. Nada foi salvo.")
     kind = detect(data[:12])
     if kind is None:
-        raise CleanError("O conteúdo não é uma imagem JPEG ou PNG. Nada foi salvo.")
+        raise CleanError("O conteúdo não é uma imagem JPEG, PNG ou WebP. Nada foi salvo.")
     return kind, _CLEANERS[kind](data, check)
 
 
@@ -485,7 +487,115 @@ def _drop_chunk(draft: _Draft, kind: bytes, payload: bytes) -> None:
         draft.drop(f"Bloco {kind.decode('latin-1')}", _size(len(payload)))
 
 
+# -- WebP --------------------------------------------------------------------
+_WEBP_ICC, _WEBP_ALPHA, _WEBP_EXIF, _WEBP_ANIMATION = 0x20, 0x10, 0x08, 0x02
+_FRAME_HEADER = 16  # posição, tamanho e duração, no começo do ANMF
+
+
+def _riff_chunks(data: bytes, start: int, stop: int) -> Iterator[tuple[bytes, int, int]]:
+    """(tipo, início, fim) do conteúdo de cada bloco, sem o byte que completa o par."""
+    position = start
+    while position < stop:
+        size = int.from_bytes(data[position + 4 : position + 8], "little")
+        begin = position + 8
+        if begin + size > stop:
+            raise CleanError(_CUT)
+        yield data[position : position + 4], begin, begin + size
+        position = begin + size + size % 2
+
+
+def _riff_chunk(kind: bytes, *payload: Piece) -> list[Piece]:
+    size = sum(len(piece) for piece in payload)
+    return [kind + struct.pack("<I", size), *payload, b"\0" * (size % 2)]
+
+
+def _picture(data: bytes, kind: bytes, start: int, end: int) -> bool:
+    """Se é um bloco com os pontos da imagem; levanta erro se o começo dele não conferir."""
+    if kind == b"VP8 ":
+        valid = data[start + 3 : start + 6] == b"\x9d\x01\x2a" and end - start >= 10
+    elif kind == b"VP8L":
+        valid = data[start : start + 1] == b"\x2f" and end - start >= 5
+    else:
+        return False
+    if not valid:
+        raise CleanError(_CUT)
+    return True
+
+
+def _clean_webp(data: bytes, check: Check) -> _Draft:
+    draft, view = _Draft(), memoryview(data)
+    stop = 8 + int.from_bytes(data[4:8], "little")
+    if stop > len(data):
+        raise CleanError(_CUT)
+    flags, canvas, pictures, blocks = None, b"", 0, 0
+    for number, (kind, start, end) in enumerate(_riff_chunks(data, 12, stop)):
+        if number % 1000 == 0:
+            check()
+        blocks += 1
+        payload = view[start:end]
+        if number == 0 and kind == b"VP8X":
+            if end - start != 10:
+                raise CleanError(_CUT)
+            flags, canvas = data[start] & (_WEBP_ALPHA | _WEBP_ANIMATION), data[start + 4 : end]
+        elif _picture(data, kind, start, end):
+            pictures += 1
+            draft.pieces += _riff_chunk(kind, payload)
+        elif flags is None:
+            _drop_riff(draft, kind, bytes(payload))  # fora do formato estendido, só a imagem
+        elif kind == b"ALPH" or (kind == b"ANIM" and end - start == 6):
+            draft.pieces += _riff_chunk(kind, payload)
+        elif kind == b"ANMF" and end - start > _FRAME_HEADER:
+            frame: list[Piece] = [view[start : start + _FRAME_HEADER]]
+            for inner, first, last in _riff_chunks(data, start + _FRAME_HEADER, end):
+                blocks += 1
+                if blocks > MAX_BLOCKS:
+                    raise CleanError(_TOO_MANY)
+                if _picture(data, inner, first, last) or inner == b"ALPH":
+                    pictures += inner != b"ALPH"
+                    frame += _riff_chunk(inner, view[first:last])
+                else:
+                    _drop_riff(draft, inner, data[first:last])
+            draft.pieces += _riff_chunk(kind, *frame)
+        elif kind == b"ICCP" and _valid_profile(bytes(payload)) and not flags & _WEBP_ICC:
+            flags |= _WEBP_ICC
+            draft.pieces += _riff_chunk(kind, payload)
+            draft.warnings.append(COLOR_KEPT)
+        elif kind in (b"ANIM", b"ANMF"):
+            raise CleanError(_CUT)
+        else:
+            _drop_riff(draft, kind, bytes(payload))
+        if blocks > MAX_BLOCKS:
+            raise CleanError(_TOO_MANY)
+    if not pictures:
+        raise CleanError(_CUT)
+    if flags is not None:
+        if draft.orientation > 1:
+            flags |= _WEBP_EXIF
+            draft.pieces += _riff_chunk(b"EXIF", _minimal_exif(draft.orientation))
+            draft.warnings.append(TURNED)
+        draft.pieces[:0] = _riff_chunk(b"VP8X", bytes([flags, 0, 0, 0]) + canvas)
+    size = 4 + sum(len(piece) for piece in draft.pieces)
+    draft.pieces.insert(0, b"RIFF" + struct.pack("<I", size) + b"WEBP")
+    _drop_tail(draft, data, stop)
+    return draft
+
+
+def _drop_riff(draft: _Draft, kind: bytes, payload: bytes) -> None:
+    if kind == b"EXIF":
+        _drop_exif(draft, payload.removeprefix(b"Exif\0\0"))
+    elif kind == b"XMP ":
+        _drop_xmp(draft, payload)
+    elif kind == b"C2PA":
+        draft.drop("Credenciais de conteúdo (C2PA)", _size(len(payload)))
+    elif kind == b"ICCP":
+        draft.drop("Perfil de cor inválido")
+        draft.warnings.append(COLOR_LOST)
+    else:
+        draft.drop(f"Bloco {kind.decode('latin-1')}", _size(len(payload)))
+
+
 _CLEANERS: dict[str, Callable[[bytes, Check], _Draft]] = {
     "jpeg": _clean_jpeg,
     "png": _clean_png,
+    "webp": _clean_webp,
 }
