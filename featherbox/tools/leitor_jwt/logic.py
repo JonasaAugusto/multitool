@@ -1,0 +1,226 @@
+"""Leitura de JWT e conferência da assinatura.
+
+Ler não é conferir: ``decode`` só mostra o que está escrito, e nada do que ele devolve diz que o
+token é confiável. O token é segredo e não aparece em erro nem em ``repr``.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+import unicodedata
+from dataclasses import dataclass, field
+
+MAX_TOKEN = 256 * 1024
+_MAX_DEPTH = 100
+_MAX_INDENT = 20  # acima disso o recuo para de crescer: um token hostil geraria um texto enorme
+_PARTS = ("O cabeçalho", "O conteúdo", "A assinatura")
+_PREFIX = re.compile(r"(?:authorization\s*:\s*)?bearer\s+", re.IGNORECASE)
+_NOT_BASE64URL = re.compile(r"[^A-Za-z0-9_-]")
+# O "+" possessivo e o fecho opcional mantêm o custo proporcional ao tamanho do texto.
+_JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*+"?|[\[\]{},:]|[^\s\[\]{},:"]+', re.DOTALL)
+_HIDDEN = ("Cc", "Cf", "Cs", "Zl", "Zp")  # controle, direção do texto e quebras de linha exóticas
+
+UNVERIFIED = "Assinatura não conferida: qualquer pessoa pode ter escrito este conteúdo."
+
+
+class JwtError(ValueError):
+    """Erro com mensagem pronta para o usuário, sem trecho do token nem da chave."""
+
+
+@dataclass(frozen=True, repr=False)
+class Decoded:
+    """O que está escrito no token. Nada aqui foi conferido."""
+
+    header: dict
+    payload: object  # texto, se o conteúdo não for JSON
+    header_text: str
+    payload_text: str
+    declared_algorithm: str  # vazio, se o token não declarar um
+    warnings: tuple[str, ...]
+    payload_is_json: bool = True
+
+    def __repr__(self) -> str:
+        return "Decoded(<assinatura não conferida; conteúdo oculto>)"
+
+
+@dataclass(frozen=True)
+class _Json:
+    value: object = field(repr=False)
+    repeated: bool
+
+
+@dataclass(frozen=True, repr=False)
+class _Token:
+    header: _Json
+    header_text: str
+    payload: bytes
+    signature: bytes
+    compact: str
+    padded: bool
+
+
+def _visible(text: str, keep: str = "") -> str:
+    """Troca por ``\\uXXXX`` o que não se vê e poderia enganar quem lê ou mexer no terminal."""
+    return "".join(
+        "".join(f"\\u{unit:04x}" for unit in _utf16(char))
+        if unicodedata.category(char) in _HIDDEN and char not in keep
+        else char
+        for char in text
+    )
+
+
+def _utf16(char: str) -> tuple[int, ...]:
+    data = char.encode("utf-16-be", "surrogatepass")
+    return tuple(int.from_bytes(data[i : i + 2]) for i in range(0, len(data), 2))
+
+
+def indent_json(text: str) -> str:
+    """JSON com recuo, sem mudar números nem perder chaves repetidas. ``text`` já foi conferido."""
+    parts: list[str] = []
+    depth = 0
+    previous = ""
+    for token in _JSON_TOKEN.findall(text):
+        if token in ("}", "]"):
+            depth -= 1
+            if previous not in ("{", "["):
+                parts.append("\n" + "  " * min(depth, _MAX_INDENT))
+        elif previous in ("{", "[", ","):
+            parts.append("\n" + "  " * min(depth, _MAX_INDENT))
+        if token in ("{", "["):
+            depth += 1
+        if token[0] == '"':
+            token = _visible(json.dumps(json.loads(token), ensure_ascii=False))
+        parts.append(": " if token == ":" else token)
+        previous = token
+    return "".join(parts)
+
+
+def _integer(text: str) -> int | float:
+    try:
+        return int(text)
+    except ValueError:  # o Python recusa inteiros com milhares de algarismos
+        return float(text)
+
+
+def _refuse_constant(name: str) -> None:
+    raise ValueError(name)  # NaN e Infinity não são JSON
+
+
+def _too_deep(text: str) -> bool:
+    depth = 0
+    for token in _JSON_TOKEN.findall(text):
+        depth += (token in ("{", "[")) - (token in ("}", "]"))
+        if depth > _MAX_DEPTH:
+            return True
+    return False
+
+
+def _read_json(data: bytes) -> tuple[_Json, str] | None:
+    """Valor e texto do JSON, ou ``None``. O erro original não sai daqui: ele guarda o texto."""
+    repeated = False
+
+    def pairs(items: list[tuple[str, object]]) -> dict:
+        nonlocal repeated
+        result = dict(items)
+        repeated = repeated or len(result) < len(items)
+        return result
+
+    try:
+        text = data.decode("utf-8")
+        if _too_deep(text):
+            return None
+        value = json.loads(
+            text, object_pairs_hook=pairs, parse_int=_integer, parse_constant=_refuse_constant
+        )
+    except (ValueError, RecursionError):
+        return None
+    return _Json(value, repeated), text
+
+
+def _decode_part(name: str, text: str) -> bytes:
+    stripped = text.rstrip("=")
+    padding = len(text) - len(stripped)
+    if wrong := _NOT_BASE64URL.search(stripped):
+        raise JwtError(
+            f"{name} não está em base64url: há um caractere inesperado na posição "
+            f"{wrong.start() + 1}."
+        )
+    data = None
+    if len(stripped) % 4 != 1 and (not padding or (padding < 3 and len(text) % 4 == 0)):
+        data = base64.urlsafe_b64decode(stripped + "=" * (-len(stripped) % 4))
+        # Os bits que sobram no último caractere têm de ser zero; senão, há duas grafias do mesmo.
+        if base64.urlsafe_b64encode(data).decode("ascii").rstrip("=") != stripped:
+            data = None
+    if data is None:
+        raise JwtError(
+            f"{name} não está em base64url: o fim, na posição {len(text)}, está cortado ou errado."
+        )
+    return data
+
+
+def _clean(token: str) -> str:
+    """Tira o que costuma vir junto na cópia: aspas, ``Bearer``, espaços e quebras de linha."""
+    text = token.strip(" \t\r\n\ufeff\"'`")
+    text = _PREFIX.sub("", text, count=1) if _PREFIX.match(text) else text
+    return "".join(text.strip("\"'`").split())
+
+
+def _split(token: str) -> _Token:
+    if len(token) > MAX_TOKEN:
+        raise JwtError(f"O token passa do limite de {MAX_TOKEN // 1024} KB.")
+    compact = _clean(token)
+    if not compact:
+        raise JwtError("Nenhum token foi informado.")
+    count = compact.count(".") + 1
+    if count == 5:
+        raise JwtError(
+            "Este é um token cifrado (JWE), com 5 partes: sem a chave de quem o recebe, o conteúdo "
+            "não pode ser lido aqui."
+        )
+    if count != 3:
+        raise JwtError(f"Um JWT tem 3 partes separadas por ponto; aqui há {count}.")
+    texts = compact.split(".")
+    header = _read_json(_decode_part(_PARTS[0], texts[0]))
+    if header is None or not isinstance(header[0].value, dict):
+        raise JwtError("O cabeçalho não é um objeto JSON que se possa ler.")
+    # Com b64 falso (RFC 7797) o conteúdo vai como está, sem base64url.
+    raw = header[0].value.get("b64") is False
+    payload = texts[1].encode("utf-8", "replace") if raw else _decode_part(_PARTS[1], texts[1])
+    return _Token(
+        header=header[0],
+        header_text=indent_json(header[1]),
+        payload=payload,
+        signature=_decode_part(_PARTS[2], texts[2]),
+        compact=compact,
+        padded="=" in (texts[0] + texts[2] if raw else compact),
+    )
+
+
+def decode(token: str) -> Decoded:
+    """Mostra o que está escrito no token, sem conferir a assinatura."""
+    parts = _split(token)
+    header = parts.header.value
+    warnings = [UNVERIFIED]
+    if parts.padded:
+        warnings.append('O token traz "=" no fim de uma parte, o que o padrão não permite.')
+    content = _read_json(parts.payload)
+    if content is None:
+        payload: object = parts.payload.decode("utf-8", "backslashreplace")
+        payload_text = _visible(payload, keep="\n\t")
+        warnings.append("O conteúdo não é um JSON que se possa ler; ele aparece como texto.")
+    else:
+        payload, payload_text = content[0].value, indent_json(content[1])
+        if not isinstance(payload, dict):
+            warnings.append("O conteúdo não é um objeto JSON, como se espera de um JWT.")
+    algorithm = header.get("alg")
+    return Decoded(
+        header=header,
+        payload=payload,
+        header_text=parts.header_text,
+        payload_text=payload_text,
+        declared_algorithm=_visible(algorithm) if isinstance(algorithm, str) else "",
+        warnings=tuple(warnings),
+        payload_is_json=content is not None,
+    )
