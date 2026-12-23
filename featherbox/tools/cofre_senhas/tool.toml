@@ -1,0 +1,9 @@
+id = "cofre_senhas"
+name = "Cofre de senhas"
+description = "Guarde senhas cifradas com uma senha-mestra, gere senhas fortes e copie sem deixar rastro no histórico."
+category = "Segurança"
+icon = "shield"
+entry = "ui:VaultPage"
+order = 10
+keywords = ["senha", "senhas", "cofre", "senha-mestra", "gerar senha", "login", "credenciais", "password"]
+output_types = ["texto"]
