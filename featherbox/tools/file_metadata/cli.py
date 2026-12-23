@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from featherbox_kit import cli
+from featherbox_kit.files import same_file
 
 from . import logic
 
@@ -32,17 +33,10 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _same_file(first: Path, second: Path) -> bool:
-    try:
-        return os.path.samefile(first, second)
-    except OSError:  # um dos dois não existe
-        return os.path.normcase(first.resolve()) == os.path.normcase(second.resolve())
-
-
 def _check_destination(args: argparse.Namespace) -> None:
     if args.saida is None:
         return
-    if any(_same_file(args.saida, path) for path in args.arquivos):
+    if any(same_file(args.saida, path) for path in args.arquivos):
         raise logic.MetadataError(
             f"{args.saida} é um dos arquivos lidos, que nunca são alterados. "
             "Escolha outro nome em --saida."
