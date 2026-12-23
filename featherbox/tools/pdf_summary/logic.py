@@ -80,7 +80,9 @@ def _too_big() -> SummaryError:
 def extract_pdf(data: bytes, source: str) -> Document:
     if len(data) > MAX_FILE_BYTES:
         raise _too_big()
-    from pypdf import PdfReader  # importado só quando um PDF é lido
+    # importado só quando um PDF é lido
+    from pypdf import PdfReader
+    from pypdf.errors import DependencyError
 
     parts: list[str] = []
     size = 0
@@ -100,6 +102,11 @@ def extract_pdf(data: bytes, source: str) -> Document:
         truncated = truncated or total > MAX_PDF_PAGES
     except SummaryError:
         raise
+    except DependencyError as error:  # AES; no Featherbox, o pacote já vem instalado
+        raise SummaryError(
+            "O PDF está cifrado ou protegido por senha. Para ler os que abrem sem senha, instale "
+            "o pacote cryptography."
+        ) from error
     except Exception as error:  # a biblioteca levanta tipos variados em arquivos corrompidos
         raise SummaryError(
             "Não foi possível ler o PDF (arquivo inválido ou corrompido)."
