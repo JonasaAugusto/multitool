@@ -81,7 +81,8 @@ class Vault:
     """O cofre guardado em ``data``. Começa bloqueado.
 
     Pode ser usado de mais de uma thread. As derivações (criar, abrir e trocar a senha) demoram e
-    ocorrem fora da trava, para que ``lock`` nunca espere por elas.
+    ocorrem fora da trava, para que ``lock`` nunca espere por elas; ele só espera uma gravação em
+    curso. Conferir e gravar é uma transação: outro programa não muda o cofre entre as duas coisas.
     """
 
     def __init__(self, data: DataStore, *, params: KdfParams = DEFAULT) -> None:
@@ -111,8 +112,9 @@ class Vault:
         if not fmt.same_key(fmt.open_header(header, password), key):
             raise VaultError("A conferência do cofre novo falhou. Nada foi gravado.")
         with self._guard:
-            self._check_absent()  # outra janela pode ter criado um enquanto a chave era derivada
-            self._data.set(HEADER, header)
+            with self._data.transaction():
+                self._check_absent()  # outra janela pode ter criado um durante a derivação
+                self._data.set(HEADER, header)
             self._open(header, key)
 
     def unlock(self, password: str) -> None:
@@ -150,10 +152,11 @@ class Vault:
         if not fmt.same_key(fmt.open_header(header, new), key):
             raise VaultError("A conferência da senha nova falhou. Nada foi gravado.")
         with self._guard:
-            self._check_header(stored)
-            if self.is_open:
-                self._check_header(self._header)
-            self._data.set(HEADER, header)
+            with self._data.transaction():
+                self._check_header(stored)
+                if self.is_open:
+                    self._check_header(self._header)
+                self._data.set(HEADER, header)
             if self.is_open:
                 self._header = header
 
@@ -234,24 +237,30 @@ class Vault:
     def add(self, entry: Entry) -> Entry:
         """Guarda um item novo e o devolve com o id e a data. O id recebido é ignorado."""
         with self._guard:
-            self._opened()
-            self._check_header(self._header)
-            return self._save(replace(entry, id=uuid.uuid4().hex))
+            with self._data.transaction():
+                self._opened()
+                self._check_header(self._header)
+                entry, record = self._put(replace(entry, id=uuid.uuid4().hex))
+            return self._remember(entry, record)
 
     def update(self, entry: Entry) -> Entry:
         """Troca o item de mesmo id e o devolve com a data nova."""
         with self._guard:
-            self._check_current(entry.id)
-            return self._save(entry)
+            with self._data.transaction():
+                self._check_current(entry.id)
+                entry, record = self._put(entry)
+            return self._remember(entry, record)
 
     def remove(self, entry_id: str) -> None:
         """Exclui de vez."""
         with self._guard:
-            self._check_current(entry_id)
-            self._data.remove(RECORDS, entry_id)
+            with self._data.transaction():
+                self._check_current(entry_id)
+                self._data.remove(RECORDS, entry_id)
             del self._records[entry_id], self._entries[entry_id]
 
-    def _save(self, entry: Entry) -> Entry:
+    def _put(self, entry: Entry) -> tuple[Entry, Any]:
+        """Cifra e grava. Só vale quando a transação termina: até lá, a lista não muda."""
         if not entry.title.strip():
             raise VaultError("Dê um título ao item.")
         entry = replace(entry, updated_at=time.time())
@@ -262,6 +271,9 @@ class Vault:
         if _entry(entry.id, fmt.open_record(key, vault_id, entry.id, record)) != entry:
             raise VaultError("A conferência do item falhou. Nada foi gravado.")
         self._data.put(RECORDS, entry.id, record)
+        return entry, record
+
+    def _remember(self, entry: Entry, record: Any) -> Entry:
         self._records[entry.id], self._entries[entry.id] = record, entry
         return entry
 

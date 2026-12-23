@@ -567,3 +567,98 @@ def test_two_windows_changing_the_password_at_once(data, vault, monkeypatch):
     with pytest.raises(VaultLocked):
         vault.change_password(PASSWORD, "terceira senha fictícia")
     assert len(reopened(data, NEW_PASSWORD).entries()) == 2
+
+
+# -- vários programas ao mesmo tempo --------------------------------------------------
+TOGETHER = """
+import sys
+from importlib import import_module
+from featherbox_kit.data import JsonData
+logic = import_module(sys.argv[1] + ".logic")
+vault = logic.Vault(JsonData(sys.argv[2], timeout=30), params=logic.KdfParams(65536, 3, 4))
+if sys.argv[3] == "add":
+    vault.unlock("senha-mestra fictícia")
+print("pronto", flush=True)
+sys.stdin.readline()
+if sys.argv[3] == "add":
+    try:
+        for n in range(1000):
+            entry = vault.add(logic.Entry("", f"Item {n}", password="segredo-de-teste"))
+            print(entry.id, flush=True)  # confirmado
+    except logic.VaultLocked:
+        print("bloqueado", flush=True)
+else:
+    vault.change_password("senha-mestra fictícia", "outra senha fictícia")
+"""
+
+
+@pytest.mark.parametrize("attempt", range(5))
+def test_password_change_while_other_programs_add_items(data, vault, attempt):
+    before = {entry.id for entry in vault.entries()}
+    programs = []
+    try:
+        for action in ("add", "add", "change"):  # um de cada vez: só uma derivação por vez
+            program = subprocess.Popen(
+                [sys.executable, "-X", "utf8", "-c", TOGETHER, PACKAGE, str(data.path), action],
+                cwd=ROOT,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+            )
+            programs.append(program)
+            assert program.stdout.readline() == "pronto\n", program.stderr.read()
+        for program in programs:
+            program.stdin.write("\n")
+            program.stdin.flush()
+        results = [program.communicate(timeout=60) for program in programs]
+    finally:
+        for program in programs:
+            program.kill()
+            program.wait()
+    assert [program.returncode for program in programs] == [0, 0, 0], results
+    confirmed = set()
+    for out, _ in results[:2]:
+        *ids, last = out.split()
+        assert last == "bloqueado"  # quem estava com a senha antiga parou de gravar
+        confirmed.update(ids)
+    after = reopened(data, NEW_PASSWORD)
+    assert confirmed and after.unreadable == 0
+    assert {entry.id for entry in after.entries()} == before | confirmed
+    with pytest.raises(WrongPassword):
+        reopened(data)
+
+
+def test_nobody_writes_between_the_check_and_the_change(data, vault, monkeypatch):
+    """Outro programa que tente gravar depois da conferência do cabeçalho tem de esperar."""
+    refused, real = [], Vault._check_header
+
+    def check(self, expected):
+        real(self, expected)
+        with pytest.raises(FileError, match="Outro programa"):
+            JsonData(data.path, timeout=0).set("cofre", "de outro programa")
+        refused.append(True)
+
+    monkeypatch.setattr(Vault, "_check_header", check)
+    bank = vault.entries()[0]
+    vault.update(vault.add(MAIL))
+    vault.remove(bank.id)
+    vault.change_password(PASSWORD, NEW_PASSWORD)
+    assert len(refused) == 5 and len(reopened(data, NEW_PASSWORD).entries()) == 2
+
+
+def test_vault_in_use_by_another_program_is_not_changed(data, vault):
+    data.timeout = 0
+    before, entries = data.path.read_bytes(), vault.entries()
+    with JsonData(data.path).transaction():
+        for action in (
+            lambda: vault.add(MAIL),
+            lambda: vault.update(replace(entries[0], title="Outro")),
+            lambda: vault.remove(entries[0].id),
+            lambda: vault.change_password(PASSWORD, NEW_PASSWORD),
+        ):
+            with pytest.raises(FileError, match="Nada foi gravado"):
+                action()
+        assert vault.is_open and vault.entries() == entries
+        assert reopened(JsonData(data.path)).entries() == entries  # abrir não espera
+    assert data.path.read_bytes() == before
