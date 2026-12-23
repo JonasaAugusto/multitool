@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import re
-import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
-from featherbox.services.deepseek import DeepSeekError
+from featherbox_kit.ai import AIClient, AIError, Usage, ask_json
+from featherbox_kit.prompts import Isolation, as_text, as_texts
 
 MAX_REVIEWS = 150
 MAX_CHARS = 20_000
@@ -31,7 +31,7 @@ class InputError(ValueError):
     pass
 
 
-class ResponseError(DeepSeekError):
+class ResponseError(AIError):
     pass
 
 
@@ -55,6 +55,7 @@ class Report:
     positives: tuple[Theme, ...]
     negatives: tuple[Theme, ...]
     suggestions: tuple[str, ...]
+    usage: Usage = Usage()
 
     @property
     def unclassified(self) -> int:
@@ -77,29 +78,25 @@ def prepare(text: str) -> Request:
             f"Volume grande demais (máximo de {MAX_REVIEWS} comentários e {MAX_CHARS} "
             "caracteres). Envie em lotes."
         )
-    nonce = secrets.token_hex(8)
+    isolation = Isolation()
     numbered = "\n".join(f"[{i}] {review}" for i, review in enumerate(reviews, 1))
     messages = [
-        {"role": "system", "content": _SYSTEM.format(nonce=nonce)},
-        {"role": "user", "content": f"<reviews-{nonce}>\n{numbered}\n</reviews-{nonce}>"},
+        {"role": "system", "content": _SYSTEM.format(nonce=isolation.nonce)},
+        {"role": "user", "content": isolation.wrap("reviews", numbered)},
     ]
     return Request(tuple(reviews), messages)
-
-
-def _string(value: Any) -> str:
-    return value.strip() if isinstance(value, str) else ""
 
 
 def _themes(value: Any, total: int) -> tuple[Theme, ...]:
     found = []
     for item in value if isinstance(value, list) else []:
-        if not isinstance(item, dict) or not _string(item.get("tema")):
+        if not isinstance(item, dict) or not as_text(item.get("tema")):
             continue
         raw = item.get("ids")
         ids = {i for i in (raw if isinstance(raw, list) else []) if type(i) is int}
         valid = tuple(sorted(i for i in ids if 1 <= i <= total))
         if valid:  # tema sem comentário que o sustente é descartado
-            found.append(Theme(_string(item["tema"]), valid))
+            found.append(Theme(as_text(item["tema"]), valid))
     return tuple(sorted(found, key=lambda t: -len(t.ids)))
 
 
@@ -109,26 +106,25 @@ def parse(data: Any, reviews: tuple[str, ...]) -> Report:
         raise ResponseError("A resposta veio em um formato inesperado. Tente de novo.")
     counts = dict.fromkeys(SENTIMENTS, 0)
     for number in range(1, len(reviews) + 1):
-        label = _string(data["classificacao"].get(str(number))).lower()
+        label = as_text(data["classificacao"].get(str(number))).lower()
         if label in counts:
             counts[label] += 1
     if not any(counts.values()):
         raise ResponseError("A resposta não classificou nenhum comentário. Tente de novo.")
-    suggestions = data.get("sugestoes")
-    suggestions = suggestions if isinstance(suggestions, list) else []
     return Report(
         reviews=reviews,
-        summary=_string(data.get("resumo")),
+        summary=as_text(data.get("resumo")),
         counts=counts,
         positives=_themes(data.get("positivos"), len(reviews)),
         negatives=_themes(data.get("negativos"), len(reviews)),
-        suggestions=tuple(filter(None, map(_string, suggestions))),
+        suggestions=as_texts(data.get("sugestoes")),
     )
 
 
-async def analyze(client: Any, model: str, request: Request) -> Report:
-    data = await client.chat_json(request.messages, model=model)
-    return parse(data, request.reviews)
+async def analyze(client: AIClient, model: str | None, request: Request) -> Report:
+    """Envia os comentários à IA. ``model`` None usa o modelo padrão do cliente."""
+    reply = await ask_json(client, request.messages, model=model)
+    return replace(parse(reply.data, request.reviews), usage=reply.usage)
 
 
 def render(report: Report) -> str:
