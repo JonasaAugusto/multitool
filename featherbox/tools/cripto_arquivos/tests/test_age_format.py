@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import io
 import json
 import zlib
@@ -14,6 +15,7 @@ from ..age_format import (
     HighCost,
     MacError,
     NotPassword,
+    PayloadError,
     WrongPassword,
 )
 
@@ -34,6 +36,24 @@ def named(*prefixes):
 
 def header_of(data):
     return age.read_header(ByteReader(io.BytesIO(data)))
+
+
+def open_with_file_key(source, file_key):
+    """Abre os vetores cifrados para chave pública, que a ferramenta não aceita."""
+    stream = ByteReader(source)
+    header = age.read_header(stream)
+    return age._reader(header, stream, bytes.fromhex(file_key))
+
+
+def released_by(reader):
+    """Tudo o que saiu do leitor e o erro que o parou, se houve."""
+    released = hashlib.sha256()
+    try:
+        while data := reader.read(50_000):
+            released.update(data)
+    except AgeError as error:
+        return released.hexdigest(), error
+    return released.hexdigest(), None
 
 
 def test_no_vector_is_missing():
@@ -172,3 +192,46 @@ def test_errors_never_carry_the_password():
         while error is not None:
             assert "segredo" not in f"{error} {error!r} {error.args}"
             error = error.__cause__ or error.__context__
+
+
+# -- leitura do conteúdo ------------------------------------------------------------
+
+
+@named("stream_")
+def test_stream_vectors(vector):
+    source = io.BytesIO(file_of(vector))
+    if vector["expect"] == "header failure":
+        with pytest.raises(HeaderError):
+            open_with_file_key(source, vector["file_key"])
+        return
+    reader = open_with_file_key(source, vector["file_key"])
+    released, error = released_by(reader)
+    assert released == vector["payload"]
+    if vector["expect"] == "success":
+        assert error is None
+        return
+    assert vector["expect"] == "payload failure"
+    assert type(error) is PayloadError
+    with pytest.raises(PayloadError):  # insistir não faz o arquivo passar por inteiro
+        reader.finish()
+
+
+@named(*HEADERS, "scrypt")
+def test_whole_file_vectors(vector):
+    def opened():
+        source = io.BytesIO(file_of(vector))
+        if "passphrases" in vector:
+            return age.decrypting(source, vector["passphrases"][0])
+        return open_with_file_key(source, vector["file_key"])
+
+    if vector["expect"] == "success":
+        assert released_by(opened()) == (vector["payload"], None)
+    else:
+        with pytest.raises(AgeError):
+            opened()
+
+
+@named("stanza_empty_body", "stream_two_chunks")
+def test_file_for_a_key_is_explained(vector):
+    with pytest.raises(NotPassword, match="chave"):
+        age.decrypting(io.BytesIO(file_of(vector)), "senha fictícia")

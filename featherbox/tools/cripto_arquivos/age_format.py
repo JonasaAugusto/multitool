@@ -28,6 +28,8 @@ _COLUMNS = 64
 _ARGUMENT = re.compile(rb"[!-~]+")
 _LOG_N = re.compile(rb"[1-9][0-9]*")
 _SCRYPT_LABEL = b"age-encryption.org/v1/scrypt"
+_NONCE = 16
+_TAG = 16
 _NO_NONCE = bytes(12)  # a chave de embrulho só é usada uma vez
 
 
@@ -41,6 +43,10 @@ class HeaderError(AgeError):
 
 class MacError(HeaderError):
     """O cabeçalho foi alterado depois de gravado."""
+
+
+class PayloadError(AgeError):
+    """O conteúdo está cortado ou foi alterado."""
 
 
 class WrongPassword(AgeError):
@@ -240,3 +246,86 @@ def unwrap(header: Header, password: str, *, allow_high_cost: bool = False) -> b
         return ChaCha20Poly1305(_wrap_key(password, salt, log_n)).decrypt(_NO_NONCE, body, None)
     except InvalidTag:
         raise WrongPassword("Senha errada, ou o começo do arquivo foi alterado.") from None
+
+
+def _chunk_nonce(counter: int, last: bool) -> bytes:
+    return counter.to_bytes(11, "big") + bytes([last])
+
+
+class Reader:
+    """O conteúdo decifrado, um bloco por vez. Só devolve bytes já autenticados.
+
+    O arquivo só está inteiro quando ``read`` devolve ``b""`` ou ``finish`` termina sem erro: até
+    lá, o que já saiu é autêntico, mas pode faltar o resto.
+    """
+
+    def __init__(self, source: ByteReader, file_key: bytes) -> None:
+        nonce = source.read(_NONCE)
+        if len(nonce) != _NONCE:
+            raise HeaderError("O arquivo está cortado: falta o conteúdo.")
+        self._source = source
+        self._cipher = ChaCha20Poly1305(_derive(file_key, b"payload", nonce))
+        self._counter = 0
+        self._chunk = memoryview(b"")
+        self._ended = False
+        self._error: AgeError | None = None
+
+    def read(self, size: int) -> bytes:
+        """De 1 a ``size`` bytes; ``b""`` só no fim, com o bloco final conferido."""
+        if size < 0:
+            raise ValueError("size não pode ser negativo")
+        while size and not self._chunk:
+            if self._error is not None:
+                raise self._error
+            if self._ended:
+                break
+            try:
+                self._next_chunk()
+            except AgeError as error:
+                self._error = error
+                raise
+        data = bytes(self._chunk[:size])
+        self._chunk = self._chunk[size:]
+        return data
+
+    def finish(self) -> None:
+        """Lê e descarta o que falta; levanta erro se o arquivo não estiver inteiro."""
+        while self.read(CHUNK):
+            pass
+
+    def _next_chunk(self) -> None:
+        sealed = self._source.read(CHUNK + _TAG)
+        if len(sealed) < _TAG:
+            raise PayloadError("O arquivo está cortado: falta o final.")
+        # Um bloco cheio pode ser do meio ou o último; um menor só pode ser o último.
+        chunk = self._decrypt(sealed, last=False) if len(sealed) == CHUNK + _TAG else None
+        if chunk is None:
+            chunk = self._decrypt(sealed, last=True)
+            if chunk is None:
+                raise PayloadError("O conteúdo do arquivo está cortado ou foi alterado.")
+            if not chunk and self._counter:
+                raise PayloadError("O conteúdo do arquivo é inválido: o bloco final está vazio.")
+            self._ended = True
+            if self._source.peek(1):
+                # Este bloco é autêntico e sai; o erro vem na leitura seguinte.
+                self._error = PayloadError("Há dados a mais depois do final do arquivo.")
+        self._counter += 1
+        self._chunk = memoryview(chunk)
+
+    def _decrypt(self, sealed: bytes, *, last: bool) -> bytes | None:
+        try:
+            return self._cipher.decrypt(_chunk_nonce(self._counter, last), sealed, None)
+        except InvalidTag:
+            return None
+
+
+def decrypting(source: BinaryIO, password: str, *, allow_high_cost: bool = False) -> Reader:
+    """Abre um arquivo cifrado com senha. Nada do conteúdo é lido antes de a senha servir."""
+    stream = ByteReader(source)
+    header = read_header(stream)
+    return _reader(header, stream, unwrap(header, password, allow_high_cost=allow_high_cost))
+
+
+def _reader(header: Header, stream: ByteReader, file_key: bytes) -> Reader:
+    check_mac(header, file_key)
+    return Reader(stream, file_key)
