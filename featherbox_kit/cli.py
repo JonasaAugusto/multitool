@@ -19,10 +19,13 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
 from .files import FileError, check_destination, saving_to
+
+_POLL = 0.2  # segundos entre as leituras do andamento
 
 
 def setup_streams() -> None:
@@ -66,6 +69,40 @@ def write_output(args: argparse.Namespace, data: bytes | str) -> None:
     with saving_to(args.saida, replace=args.substituir) as partial:
         partial.write_bytes(data)
     print(f"Salvo em {args.saida}", file=sys.stderr)
+
+
+def follow[T](
+    function: Callable[[], T],
+    cancel: threading.Event,
+    state: Callable[[], tuple[str, float]],
+    *,
+    show_zero: bool = True,
+) -> T:
+    """Executa ``function`` numa thread, mostra o andamento no stderr e devolve o resultado.
+
+    ``state`` informa (etapa, fração de 0 a 1); uma linha sai a cada etapa nova ou 10%. Etapa vazia
+    não aparece. ``show_zero=False`` omite o "0%", para etapas que não medem o andamento.
+    Ctrl+C aciona ``cancel``, espera ``function`` parar e segue adiante.
+    """
+    from concurrent import futures
+
+    shown: tuple = ()
+    with futures.ThreadPoolExecutor(1) as pool:
+        try:
+            future = pool.submit(function)
+            while True:
+                finished = futures.wait([future], _POLL).done
+                stage, fraction = state()
+                current = (stage, int(fraction * 10))
+                if stage and current != shown:
+                    shown = current
+                    percent = f" {fraction:.0%}" if fraction or show_zero else ""
+                    print(f"{stage}{percent}", file=sys.stderr, flush=True)
+                if finished:
+                    return future.result()
+        except BaseException:
+            cancel.set()
+            raise
 
 
 def fail(message: str) -> int:

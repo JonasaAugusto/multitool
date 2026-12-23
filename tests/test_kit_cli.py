@@ -7,6 +7,7 @@ import io
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -206,3 +207,60 @@ def test_redirected_streams_are_utf8():
 
 def test_import_does_not_bring_httpx():
     _python("import sys, featherbox_kit.cli; assert 'httpx' not in sys.modules")
+
+
+# -- follow --------------------------------------------------------------------
+class Steps:
+    """Trabalho em etapas: cada uma espera ser lida antes de passar à próxima."""
+
+    def __init__(self, *steps):
+        self.steps = steps
+        self.current = ("", 0.0)
+        self.seen = threading.Semaphore(0)
+
+    def __call__(self):
+        for step in self.steps:
+            self.current = step
+            self.seen.acquire(timeout=10)
+        return "pronto"
+
+    def state(self):
+        current = self.current
+        self.seen.release()
+        return current
+
+
+@pytest.mark.parametrize(("options", "first"), [({}, "Lendo 0%"), ({"show_zero": False}, "Lendo")])
+def test_follow_shows_each_stage_or_ten_percent_once(capsys, monkeypatch, options, first):
+    monkeypatch.setattr(cli, "_POLL", 0.01)
+    work = Steps(("Lendo", 0.0), ("Lendo", 0.0), ("", 0.5), ("Gravando", 0.5), ("Gravando", 0.99))
+    assert cli.follow(work, threading.Event(), work.state, **options) == "pronto"
+    output = capsys.readouterr()
+    lines = output.err.splitlines()
+    assert lines[0] == first and lines[-1] == "Gravando 99%" and not output.out
+    assert len(lines) == len(set(lines)) and set(lines) <= {first, "Gravando 50%", "Gravando 99%"}
+
+
+def test_follow_passes_the_error_on():
+    def broken():
+        raise FileError("não deu")
+
+    cancel = threading.Event()
+    with pytest.raises(FileError, match="não deu"):
+        cli.follow(broken, cancel, lambda: ("", 0.0))
+    assert cancel.is_set()
+
+
+def test_follow_cancels_and_waits_on_interruption():
+    cancel, stopped = threading.Event(), threading.Event()
+
+    def work():
+        assert cancel.wait(10)
+        stopped.set()
+
+    def interrupted():
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        cli.follow(work, cancel, interrupted)
+    assert stopped.is_set()
