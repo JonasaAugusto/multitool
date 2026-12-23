@@ -22,6 +22,7 @@ MAX_PDF_PAGES = 500
 MAX_TEXT_CHARS = 200_000
 MAX_FOCUS_CHARS = 500
 MAX_FILE_BYTES = fetch.MAX_BYTES
+_KINDS = {".pdf": "application/pdf", ".html": "text/html", ".htm": "text/html"}
 
 _SECTIONS = (
     ("pontos_principais", "Pontos principais"),
@@ -73,8 +74,8 @@ def _document(source: str, text: str, truncated: bool = False) -> Document:
     return Document(source, text, truncated)
 
 
-def _too_big() -> SummaryError:
-    return SummaryError(f"PDF grande demais (limite de {MAX_FILE_BYTES // 1048576} MB).")
+def _too_big(what: str = "PDF") -> SummaryError:
+    return SummaryError(f"{what} grande demais (limite de {MAX_FILE_BYTES // 1048576} MB).")
 
 
 def extract_pdf(data: bytes, source: str) -> Document:
@@ -193,36 +194,43 @@ def _public_name(url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
 
-def extract_download(download: Download) -> Document:
-    source = _public_name(download.url)
-    data, kind = download.data, download.content_type
+def extract_content(source: str, data: bytes, kind: str = "", charset: str = "") -> Document:
+    """Texto de um PDF, HTML ou texto; ``kind`` é o tipo MIME, se for conhecido."""
     if data[:1024].lstrip().startswith(b"%PDF-") or kind == "application/pdf":
         return extract_pdf(data, source)
     head = data[:1024].lstrip().lower()
     if kind in ("text/html", "application/xhtml+xml") or head.startswith(
         (b"<!doctype html", b"<html")
     ):
-        return _document(source, html_to_text(_decode(data, download.charset)))
+        return _document(source, html_to_text(_decode(data, charset)))
     textual = kind.startswith("text/") or kind in ("application/json", "application/xml", "")
     if textual and b"\x00" not in data[:4096]:
-        return _document(source, _decode(data, download.charset))
+        return _document(source, _decode(data, charset))
     raise SummaryError("Tipo de conteúdo não suportado (use PDF, página HTML ou texto).")
 
 
-def read_pdf_file(path: Path) -> Document:
+def extract_download(download: Download) -> Document:
+    return extract_content(
+        _public_name(download.url), download.data, download.content_type, download.charset
+    )
+
+
+def read_file(path: Path) -> Document:
+    """PDF, HTML ou texto deste computador."""
     path = Path(path)
     try:
         if path.stat().st_size > MAX_FILE_BYTES:
-            raise _too_big()
+            raise _too_big("PDF" if path.suffix.lower() == ".pdf" else "Arquivo")
         data = path.read_bytes()
     except OSError as error:
         raise SummaryError("Não foi possível abrir o arquivo.") from error
-    return extract_pdf(data, path.name)
+    data = data.removeprefix(codecs.BOM_UTF8)
+    return extract_content(path.name, data, _KINDS.get(path.suffix.lower(), ""))
 
 
 async def load(path: Path | None, url: str, **fetch_options: Any) -> Document:
     if path is not None:
-        return await asyncio.to_thread(read_pdf_file, path)
+        return await asyncio.to_thread(read_file, path)
     download = await fetch.fetch(url, **fetch_options)
     return await asyncio.to_thread(extract_download, download)
 

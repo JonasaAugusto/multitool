@@ -162,3 +162,29 @@ def test_encrypted_pdf_without_the_cryptography_package(monkeypatch):
 def test_pdf_without_text():
     with pytest.raises(logic.SummaryError, match="não tem texto extraível"):
         logic.extract_pdf(make_pdf(""), "a.pdf")
+
+
+def test_reads_local_files(tmp_path):
+    contents = {
+        "a.pdf": (make_pdf(), "documento de teste"),
+        "b.html": (b"\xef\xbb\xbf<p>Ol&aacute;</p><script>x</script>", "Olá"),
+        "c.txt": ("\ufeffação".encode(), "ação"),
+        "d.md": ("ação".encode("cp1252"), "ação"),
+    }
+    for name, (data, expected) in contents.items():
+        (tmp_path / name).write_bytes(data)
+        document = logic.read_file(tmp_path / name)
+        assert document.source == name and document.text.endswith(expected)
+    (tmp_path / "e.pdf").write_bytes(b"texto comum")
+    with pytest.raises(logic.SummaryError, match="ler o PDF"):
+        logic.read_file(tmp_path / "e.pdf")
+    (tmp_path / "f.docx").write_bytes(b"PK\x03\x04\x00\x00")
+    with pytest.raises(logic.SummaryError, match="não suportado"):
+        logic.read_file(tmp_path / "f.docx")
+
+
+def test_big_file_is_not_read(tmp_path, monkeypatch):
+    (tmp_path / "a.txt").write_bytes(b"x" * 11)
+    monkeypatch.setattr(logic, "MAX_FILE_BYTES", 10)
+    with pytest.raises(logic.SummaryError, match="grande demais"):
+        logic.read_file(tmp_path / "a.txt")
