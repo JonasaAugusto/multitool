@@ -243,6 +243,23 @@ def test_refused_change_keeps_the_file(run, saved, secrets):
     assert _digest(saved) == before
 
 
+# -- gerar --------------------------------------------------------------------------
+def test_generate(run):
+    code, out, err = run(["gerar"])
+    assert code == 0 and len(out.strip()) == 20 and err == ""
+    assert run(["gerar"])[1] != out
+
+    options = ["--sem-simbolos", "--sem-minusculas", "--sem-maiusculas", "--sem-ambiguos"]
+    out = run(["gerar", "--tamanho", 40, *options])[1].strip()
+    assert len(out) == 40 and set(out) <= set("23456789")
+
+
+@pytest.mark.parametrize("size", [7, 129])
+def test_generate_with_a_bad_size(run, size):
+    code, out, err = run(["gerar", "--tamanho", size])
+    assert code == 1 and out == "" and "entre 8 e 128" in err
+
+
 # -- senhas sem eco -----------------------------------------------------------------
 def test_password_that_would_be_echoed_is_refused(monkeypatch):
     """Sem como desligar o eco, o getpass avisa e lê mostrando; o cofre recusa."""

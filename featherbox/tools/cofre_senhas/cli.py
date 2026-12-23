@@ -225,6 +225,19 @@ def _change_password(args: argparse.Namespace) -> int:
     return 0
 
 
+def _generate(args: argparse.Namespace) -> int:
+    password = generate(
+        args.tamanho,
+        lower=not args.sem_minusculas,
+        upper=not args.sem_maiusculas,
+        digits=not args.sem_numeros,
+        symbols=not args.sem_simbolos,
+        avoid_ambiguous=args.sem_ambiguos,
+    )
+    _print(f"{password}\n")
+    return 0
+
+
 # -- opções -------------------------------------------------------------------------
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -280,6 +293,18 @@ def _parser() -> argparse.ArgumentParser:
     delete.add_argument("item", help="id ou título")
 
     command("trocar-senha", _change_password, "troca a senha-mestra")
+
+    text = "sorteia uma senha e a escreve na tela; não usa o cofre"
+    generator = commands.add_parser("gerar", help=text, description=text)
+    generator.add_argument("--tamanho", type=int, default=20, help="de 8 a 128 (padrão: 20)")
+    generator.add_argument("--sem-minusculas", action="store_true")
+    generator.add_argument("--sem-maiusculas", action="store_true")
+    generator.add_argument("--sem-numeros", action="store_true")
+    generator.add_argument("--sem-simbolos", action="store_true")
+    generator.add_argument(
+        "--sem-ambiguos", action="store_true", help="evita caracteres parecidos, como 0 e O"
+    )
+    generator.set_defaults(run=_generate)
     return parser
 
 
