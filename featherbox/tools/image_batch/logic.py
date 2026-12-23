@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from featherbox_kit import images
+
 IMAGE_TYPES = ("png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff")
 RESIZE_MODES = ("none", "fit", "exact", "percent")
 CROP_MODES = ("none", "aspect", "margins")
@@ -146,7 +148,7 @@ def _open(path: Path):
 
     name = Path(path).name
     try:
-        with Image.open(path) as source:
+        with Image.open(path, formats=images.FORMATS) as source:
             if source.width * source.height > MAX_PIXELS:
                 raise ImageError(f"{name}: imagem grande demais (limite de 100 megapixels).")
             if source.format not in _EXTENSIONS:
@@ -163,7 +165,7 @@ def _open(path: Path):
     except Image.DecompressionBombError as error:
         raise ImageError(f"{name}: imagem grande demais.") from error
     except (OSError, SyntaxError, ValueError) as error:
-        raise ImageError(f"{name}: não é uma imagem válida.") from error
+        raise ImageError(f"{name}: não foi possível abrir a imagem. {images.HINT}") from error
     return image, kind, icc
 
 
@@ -293,7 +295,7 @@ def describe(data: bytes) -> tuple[bytes, tuple[int, int]]:
     """Miniatura em PNG e tamanho real de um resultado, para a prévia."""
     from PIL import Image
 
-    with Image.open(io.BytesIO(data)) as source:
+    with Image.open(io.BytesIO(data), formats=images.FORMATS) as source:
         size = source.size
         image = source.convert("RGBA")
     image.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE))
