@@ -1,0 +1,175 @@
+"""Execução de programas externos pelo kit. O próprio Python faz o papel do programa."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+from featherbox.core.staging import StagingError
+from featherbox_kit.files import FileError
+from featherbox_kit.programs import (
+    ProgramCancelled,
+    ProgramError,
+    find_program,
+    run_program,
+)
+
+
+def python(code: str, *args: str) -> list[str]:
+    return [sys.executable, "-c", code, *args]
+
+
+# Pai que abre um neto, avisa o PID do neto e fica parado junto com ele.
+FAMILY = """
+import subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+print(child.pid, file=sys.stderr, flush=True)
+time.sleep(60)
+"""
+
+
+def is_running(pid: int) -> bool:
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+    listing = subprocess.run(
+        ["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], capture_output=True
+    ).stdout
+    return f'"{pid}"'.encode() in listing
+
+
+def wait_gone(pid: int) -> bool:
+    limit = time.monotonic() + 3
+    while time.monotonic() < limit:
+        if not is_running(pid):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+@pytest.mark.parametrize("command", ["ffmpeg -version", b"ffmpeg"])
+def test_refuses_single_string(command):
+    with pytest.raises(TypeError):
+        run_program(command)
+
+
+def test_arguments_are_literal_and_nonzero_exit_is_returned():
+    tricky = 'a b & echo "x" | %PATH% $(id) ção'
+    code = "import sys; sys.stdout.buffer.write(sys.argv[1].encode()); sys.exit(3)"
+    result = run_program(python(code, tricky))
+    assert result.returncode == 3
+    assert result.stdout.decode() == tricky
+
+
+def test_large_outputs_do_not_block():
+    code = (
+        "import sys\n"
+        "for _ in range(64):\n"
+        "    sys.stdout.buffer.write(bytes(range(256)) * 256)\n"
+        "    sys.stderr.write(('x' * 99 + '\\n') * 640)\n"
+    )
+    result = run_program(python(code), timeout=60)
+    assert result.returncode == 0
+    assert result.stdout == bytes(range(256)) * 256 * 64
+    assert result.stderr.count("\n") == 640 * 64
+
+
+def test_lines_arrive_during_execution():
+    code = (
+        "import sys, time\n"
+        "out = sys.stderr.buffer\n"
+        "for part in (b'tempo=1\\r', b'tempo=2\\r', 'ação\\r\\n'.encode(), b'fim'):\n"
+        "    out.write(part); out.flush(); time.sleep(0.4)\n"
+    )
+    seen = []
+    result = run_program(python(code), on_line=lambda line: seen.append((line, time.monotonic())))
+    assert [line for line, _ in seen] == ["tempo=1", "tempo=2", "ação", "fim"]
+    assert seen[-2][1] - seen[0][1] > 0.4
+    assert "ação" in result.stderr
+
+
+def test_cancel_ends_whole_tree():
+    cancel = threading.Event()
+    pids, moment = [], []
+
+    def on_line(line):
+        pids.append(int(line))
+        moment.append(time.monotonic())
+        cancel.set()
+
+    with pytest.raises(ProgramCancelled):
+        run_program(python(FAMILY), on_line=on_line, cancel=cancel)
+    assert time.monotonic() - moment[0] < 3
+    assert wait_gone(pids[0])
+
+
+def test_cancel_before_start():
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(ProgramCancelled):
+        run_program(["programa-que-nao-existe"], cancel=cancel)
+
+
+def test_timeout_ends_whole_tree():
+    pids = []
+    with pytest.raises(ProgramError, match="demorou") as caught:
+        run_program(python(FAMILY), on_line=lambda line: pids.append(int(line)), timeout=2)
+    assert not isinstance(caught.value, ProgramCancelled)
+    assert wait_gone(pids[0])
+
+
+def test_error_in_callback_ends_program():
+    pids = []
+
+    def on_line(line):
+        pids.append(int(line))
+        raise RuntimeError("tela fechada")
+
+    with pytest.raises(RuntimeError):
+        run_program(python(FAMILY), on_line=on_line)
+    assert wait_gone(pids[0])
+
+
+def test_missing_program(tmp_path):
+    with pytest.raises(ProgramError):
+        run_program(["programa-que-nao-existe"])
+    with pytest.raises(ProgramError):
+        run_program([str(tmp_path / "nada.exe")])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="regra do Windows")
+def test_batch_script_is_refused(tmp_path):
+    script = tmp_path / "ferramenta.cmd"
+    script.write_text("@echo oi", encoding="ascii")
+    with pytest.raises(ProgramError, match="lote"):
+        run_program([str(script)])
+
+
+def test_find_program(tmp_path):
+    suffix = ".exe" if os.name == "nt" else ""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    program = folder / f"exemplo{suffix}"
+    program.write_bytes(b"")
+    program.chmod(0o755)
+    found = find_program("exemplo", {"PATH": str(folder)})
+    assert found and os.path.normcase(found) == os.path.normcase(str(program))
+    assert find_program("exemplo", {"PATH": "."}) is None
+
+    links = tmp_path / "Microsoft" / "WinGet" / "Links"
+    links.mkdir(parents=True)
+    (links / "outro.exe").write_bytes(b"")
+    env = {"PATH": "", "LOCALAPPDATA": str(tmp_path)}
+    assert find_program("outro", env) == str(links / "outro.exe")
+
+
+def test_staging_error_is_a_file_error():
+    assert issubclass(StagingError, FileError)

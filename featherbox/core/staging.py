@@ -24,6 +24,7 @@ from loguru import logger
 from featherbox.core.crypto import Cipher, CryptoError
 from featherbox.core.db import Database
 from featherbox.core.events import Event
+from featherbox_kit.files import FileError
 
 PENDING = "pendente"
 SAVED = "salvo"
@@ -38,7 +39,7 @@ _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10))} | {
 }
 
 
-class StagingError(Exception):
+class StagingError(FileError):
     pass
 
 
