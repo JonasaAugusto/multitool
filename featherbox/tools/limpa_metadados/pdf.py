@@ -18,6 +18,7 @@ import mmap
 import os
 import re
 import time
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -25,6 +26,7 @@ from typing import Any
 
 from featherbox_kit.processes import ProcessCancelled, ProcessError, run_process
 
+from .embedded import clean_embedded
 from .report import Cancelled, CleanError, Finding, NeedsConsent, Report
 
 MAX_BYTES = 300 * 1024 * 1024
@@ -243,7 +245,8 @@ def _rewrite(source: Path, partial: Path, accept_loss: bool) -> Report:
         writer.metadata = None
         writer._ID = None  # ``metadata = None`` não tira o identificador
         _strip(writer, draft, accept_loss)
-        original = _digest(list(reader.pages), pages)
+        swapped = _clean_images(writer, draft)
+        original = _digest(list(reader.pages), pages, swapped)
         with partial.open("xb") as output:
             writer.write(output)
             output.flush()
@@ -253,8 +256,9 @@ def _rewrite(source: Path, partial: Path, accept_loss: bool) -> Report:
     with partial.open("rb") as stream:
         copy = PdfReader(stream)
         _verify(copy, len(pages), original, written)
+        remaining = _remaining(copy)
     warnings = dict.fromkeys([*draft.warnings, CONTENT])
-    return Report("pdf", _tidy(draft.removed), (), tuple(warnings))
+    return Report("pdf", _tidy(draft.removed), _tidy(remaining), tuple(warnings))
 
 
 def _check_ending(stream: Any) -> None:
@@ -341,6 +345,48 @@ def _strip(writer: Any, draft: _Draft, accept_loss: bool) -> None:
     for index in range(len(writer._objects)):
         if index + 1 not in reached:
             writer._objects[index] = None
+
+
+def _clean_images(writer: Any, draft: _Draft) -> dict[bytes, bytes]:
+    """Limpa os JPEG sem recodificar. Devolve o resumo de cada um antes e depois da limpeza."""
+    swapped: dict[bytes, bytes] = {}
+    counts: Counter[str] = Counter()
+    for image in _jpegs(writer.root_object):
+        result = clean_embedded(image._data)
+        if result.data != image._data:
+            swapped[_sha(image._data)] = _sha(result.data)
+            image._data = result.data
+            counts.update(result.removed)
+    draft.removed += [
+        Finding(f"{name}, em imagem do PDF", _images(count)) for name, count in counts.items()
+    ]
+    return swapped
+
+
+def _jpegs(root: Any) -> Iterator[Any]:
+    """Imagens guardadas como um arquivo JPEG inteiro, sem outra compressão por cima."""
+    for _name, _reference, target in _walk(root, set()):
+        if _is_image(target) and _filters(target) in (["/DCTDecode"], ["/DCT"]):
+            yield target
+
+
+def _is_image(target: Any) -> bool:
+    from pypdf.generic import StreamObject
+
+    return isinstance(target, StreamObject) and target.get("/Subtype") == "/Image"
+
+
+def _filters(stream: Any) -> list[str]:
+    value = _resolve(stream.get("/Filter"))
+    return [value] if isinstance(value, str) else [_resolve(item) for item in value or ()]
+
+
+def _images(count: int) -> str:
+    return "1 imagem" if count == 1 else f"{count} imagens"
+
+
+def _sha(data: bytes) -> bytes:
+    return hashlib.sha256(data).digest()
 
 
 def _unwanted(key: Any, target: Any, number: Any, pages: frozenset[int]) -> str | None:
@@ -444,10 +490,15 @@ def _walk(root: Any, seen: set[tuple[int, int]]) -> Iterator[tuple[Any, Any, Any
 _PAGE_KEYS = ("/MediaBox", "/CropBox", "/Rotate", "/UserUnit", "/Contents", "/Resources")
 
 
-def _digest(roots: list[Any], pages: frozenset[int] | None = None) -> str:
+def _digest(
+    roots: list[Any],
+    pages: frozenset[int] | None = None,
+    swapped: dict[bytes, bytes] | None = None,
+) -> str:
     """Resumo do que está em ``roots``, igual para dois arquivos que só diferem na numeração.
 
-    Com ``pages``, resume só o que desenha cada página, na ordem, sem os metadados.
+    Com ``pages``, resume só o que desenha cada página, na ordem, sem os metadados. ``swapped``
+    troca o resumo de cada imagem pelo da versão limpa dela, já conferida pelo limpador de imagens.
     """
     from pypdf.generic import DictionaryObject, StreamObject
 
@@ -488,7 +539,8 @@ def _digest(roots: list[Any], pages: frozenset[int] | None = None) -> str:
                 continue
             stack += [item, str(key).encode("utf-8", "surrogatepass")]
         if isinstance(target, StreamObject):
-            digest.update(hashlib.sha256(target._data).digest())
+            data = _sha(target._data)
+            digest.update((swapped or {}).get(data, data))
     return digest.hexdigest()
 
 
@@ -522,6 +574,25 @@ def _verify(copy: Any, count: int, original: str, written: str) -> None:
     )
     if not same:
         raise CleanError(_NOT_VERIFIED)
+
+
+def _remaining(copy: Any) -> list[Finding]:
+    """O que continua no arquivo gravado e pode identificar alguém."""
+    found: list[Finding] = []
+    counts: Counter[str] = Counter()
+    refused = 0
+    for image in _jpegs(copy.root_object):
+        result = clean_embedded(image._data)
+        if result.data != image._data:
+            raise CleanError("A conferência ainda achou dados numa imagem do PDF.")
+        refused += result.refused
+        counts.update(result.remaining)
+    if refused:
+        found.append(Finding("Imagem que não pôde ser limpa", _images(refused)))
+    found += [
+        Finding(f"{name}, em imagem do PDF", _images(count)) for name, count in counts.items()
+    ]
+    return found
 
 
 def _tidy(findings: list[Finding]) -> tuple[Finding, ...]:

@@ -294,6 +294,41 @@ def test_damaged_copy_is_refused(tmp_path, monkeypatch):
         clean(tmp_path, saved(document()))
 
 
+# -- imagens -----------------------------------------------------------------
+def with_images(*pictures):
+    """Uma página por imagem; cada imagem é (dados, filtro)."""
+    writer = document(len(pictures))
+    for page, (data, filters) in zip(writer.pages, pictures, strict=True):
+        image = stream(data, Type=name("/XObject"), Subtype=name("/Image"), Filter=filters)
+        image.update(dictionary(Width=NumberObject(40), Height=NumberObject(24)))
+        page["/Resources"][name("/XObject")] = dictionary(Im=writer._add_object(image))
+    return saved(writer)
+
+
+def test_jpeg_inside_the_document_is_cleaned_without_recompression(tmp_path):
+    base = IMAGES["jpeg_simples"]
+    comment = b"\xff\xfe\x00\x12SEGREDO Fulana!!"
+    photo = base[:20] + comment + base[20:]
+    dct = name("/DCTDecode")
+    data = with_images((photo, dct), (photo + b"SEGREDO", ArrayObject([dct])), (base, dct))
+    assert personal(data) == 3
+    result, report = clean(tmp_path, data)
+    assert not personal(result) and result.count(base) == 3
+    details = {finding.name: finding.detail for finding in report.removed}
+    assert details["Comentário, em imagem do PDF"] == "2 imagens"
+    assert "Dados depois do fim da imagem, em imagem do PDF" in details
+    assert "Perfil de cor, em imagem do PDF" in names(report.remaining)
+
+
+def test_image_that_the_cleaner_refuses_is_kept_and_listed(tmp_path):
+    broken = b"\xff\xd8\xff\xe0 isto nao e um JPEG"
+    result, report = clean(tmp_path, with_images((broken, name("/DCTDecode"))))
+    assert broken in result
+    assert [(f.name, f.detail) for f in report.remaining] == [
+        ("Imagem que não pôde ser limpa", "1 imagem")
+    ]
+
+
 # -- processo separado -------------------------------------------------------
 def test_logic_cleans_in_another_process(tmp_path):
     source, partial = tmp_path / "doc.pdf", tmp_path / "copia.pdf"
