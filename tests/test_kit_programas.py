@@ -171,5 +171,21 @@ def test_find_program(tmp_path):
     assert find_program("outro", env) == str(links / "outro.exe")
 
 
+@pytest.mark.skipif(os.name != "nt", reason="atalhos .cmd são do Windows")
+def test_executable_is_preferred_to_the_shortcut(tmp_path):
+    shortcuts, real = tmp_path / "atalhos", tmp_path / "real"
+    links = tmp_path / "Microsoft" / "WinGet" / "Links"
+    for folder in (shortcuts, real, links):
+        folder.mkdir(parents=True)
+    (shortcuts / "exemplo.cmd").write_bytes(b"")
+    env = {"PATH": str(shortcuts), "LOCALAPPDATA": str(tmp_path)}
+    assert find_program("exemplo", env).lower().endswith("exemplo.cmd")  # não há outro
+    (links / "exemplo.exe").write_bytes(b"")
+    assert find_program("exemplo", env) == str(links / "exemplo.exe")
+    (real / "exemplo.exe").write_bytes(b"")
+    found = find_program("exemplo", {**env, "PATH": os.pathsep.join((str(shortcuts), str(real)))})
+    assert os.path.normcase(found) == os.path.normcase(str(real / "exemplo.exe"))
+
+
 def test_staging_error_is_a_file_error():
     assert issubclass(StagingError, FileError)

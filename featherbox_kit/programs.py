@@ -37,15 +37,31 @@ class ProgramResult:
 
 
 def find_program(name: str, env: Mapping[str, str] | None = None) -> str | None:
-    """Procura no PATH e no atalho do winget (o PATH do app pode ser anterior à instalação)."""
+    """Procura no PATH e no atalho do winget (o PATH do app pode ser anterior à instalação).
+
+    No Windows, prefere o .exe a um atalho .cmd ou .bat, que ``run_program`` não executa; o atalho
+    só é devolvido quando não há outro.
+    """
     env = os.environ if env is None else env
+    found = _search(name, env)
+    if found and is_script(found):
+        return _search(f"{name}.exe", env) or found
+    return found
+
+
+def is_script(program: str) -> bool:
+    """Se é um script de lote, que o Windows abriria pelo cmd.exe."""
+    return program.rstrip(". ").lower().endswith((".bat", ".cmd"))
+
+
+def _search(name: str, env: Mapping[str, str]) -> str | None:
     # No Windows, which(nome) também olha a pasta atual: aqui só valem entradas absolutas do PATH.
     for folder in env.get("PATH", "").split(os.pathsep):
         if Path(folder).is_absolute() and (found := shutil.which(os.path.join(folder, name))):
             return found
     local = env.get("LOCALAPPDATA")
     if local:
-        link = Path(local) / "Microsoft" / "WinGet" / "Links" / f"{name}.exe"
+        link = Path(local) / "Microsoft" / "WinGet" / "Links" / f"{name.removesuffix('.exe')}.exe"
         if link.is_file():
             return str(link)
     return None
@@ -136,7 +152,7 @@ def _resolve(program: str) -> str:
         if not found:
             raise ProgramError(f"{program} não foi encontrado neste computador.")
     # O Windows abre .bat e .cmd pelo cmd.exe, que interpretaria os argumentos como comandos.
-    if _WINDOWS and found.rstrip(". ").lower().endswith((".bat", ".cmd")):
+    if _WINDOWS and is_script(found):
         raise ProgramError(f"{Path(found).name} é um script de lote e não pode ser executado.")
     return found
 
