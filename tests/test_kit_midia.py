@@ -166,6 +166,44 @@ def test_any_file_name_is_only_a_name(tools, clip, tmp_path, monkeypatch, name):
     assert media.probe(tools, Path(name)).video
 
 
+# -- pacotes ------------------------------------------------------------------
+@needs_ffmpeg
+@pytest.mark.parametrize("kind", ["mp4", "ts", "mkv"])
+def test_packets_have_times_and_key_frames(tools, clip, tmp_path, kind):
+    path = tmp_path / f"copia.{kind}"
+    ffmpeg("-i", clip, "-c", "copy", path)
+    info = media.probe(tools, path)
+    found = media.packets(tools, path, info.video)
+    assert len(found) == 25
+    keys = [time - info.video.start for time, flags in found if "K" in flags]
+    assert keys == pytest.approx([0, 0.4, 0.8], abs=0.01)
+    assert len(media.packets(tools, path, info.audios[0])) > 40
+
+
+@needs_ffmpeg
+def test_packets_without_time_are_none(tools, tmp_path):
+    path = tmp_path / "antigo.avi"
+    ffmpeg(*picture(), "-c:v", "mpeg4", "-bf", "2", path)
+    found = media.packets(tools, path, media.probe(tools, path).video)
+    assert len(found) >= 25 and None in {time for time, _ in found}
+
+
+@needs_ffmpeg
+def test_too_many_packets_are_refused(tools, clip, monkeypatch):
+    video = media.probe(tools, clip).video
+    monkeypatch.setattr(media, "MAX_PACKETS", 25)
+    assert len(media.packets(tools, clip, video)) == 25
+    monkeypatch.setattr(media, "MAX_PACKETS", 24)
+    with pytest.raises(media.MediaError, match="pacotes demais"):
+        media.packets(tools, clip, video)
+
+
+@needs_ffmpeg
+def test_packets_do_not_follow_a_disguised_list(tools, clip, disguised):
+    with pytest.raises(media.MediaError, match="aceito"):
+        media.packets(tools, disguised, media.probe(tools, clip).video)
+
+
 # -- entrada hostil -----------------------------------------------------------
 @pytest.fixture(params=["ffconcat", "hls"])
 def disguised(request, tmp_path) -> Path:

@@ -28,6 +28,7 @@ INSTALL_FFMPEG = "winget install --id Gyan.FFmpeg -e"
 _QUERY_SECONDS = 60
 MAX_STREAMS = 64
 MAX_SECONDS = 24 * 3600
+MAX_PACKETS = 5_000_000
 
 # Leitores aceitos. De fora ficam os que abrem outros arquivos a partir de uma lista (concat, hls,
 # dash, image2): um texto "ffconcat" com nome de vídeo passaria só pelo limite de protocolos.
@@ -180,6 +181,32 @@ def probe(tools: Tools, source: Path, cancel: threading.Event | None = None) -> 
         size=source.stat().st_size,
         streams=tuple(_stream(track) for track in tracks),
     )
+
+
+def packets(
+    tools: Tools, source: Path, stream: Stream, cancel: threading.Event | None = None
+) -> list[tuple[float | None, str]]:
+    """Instante, em segundos, e marcas de cada pacote de ``stream``, na ordem do arquivo.
+
+    O instante é None quando o arquivo não informa (comum em AVI). Nas marcas, "K" é quadro-chave
+    e "D" é pacote que não deve ser mostrado. Não decodifica, mas lê o arquivo inteiro.
+    """
+    source = _existing(source)
+    args = [tools.ffprobe, "-v", "error", "-select_streams", str(stream.index)]
+    # Um a mais que o limite, para saber que passou; o ffprobe para ali, sem encher a memória.
+    args += ["-read_intervals", f"%+#{MAX_PACKETS + 1}"]
+    args += ["-show_entries", "packet=pts_time,flags", "-of", "compact=p=0"]
+    seconds = _QUERY_SECONDS + source.stat().st_size / 10_000_000
+    result = _execute([*args, *input_arguments(source)], cancel, timeout=seconds)
+    if result.returncode:
+        raise MediaError(_UNREADABLE)
+    found = [
+        (_number(match[1].decode()), match[2].decode())
+        for match in re.finditer(rb"^pts_time=([^|\s]*)\|flags=(\w+)", result.stdout, re.M | re.A)
+    ]
+    if len(found) > MAX_PACKETS:
+        raise MediaError("O arquivo tem pacotes demais para ser analisado.")
+    return found
 
 
 def _existing(source: Path) -> Path:
