@@ -1,11 +1,15 @@
 """Limpeza de imagens por blocos, sem recodificar: os dados da imagem são copiados como estão.
 
-Vale a lista do que fica. Um bloco que não está nela sai, mesmo desconhecido.
+Vale a lista do que fica. Um bloco que não está nela sai, mesmo desconhecido. Depois de gravada, a
+cópia é relida por outro leitor (``_inspect``), que percorre os blocos por conta própria: ele confere
+se os dados da imagem são os do original e conta o que restou. Só a leitura do EXIF e a do perfil de
+cor são comuns aos dois.
 """
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import re
 import struct
@@ -13,6 +17,7 @@ import zlib
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from .report import CleanError, Finding, Report
 
@@ -33,6 +38,7 @@ UNREADABLE_EXIF = "O EXIF estava ilegível e foi removido; se a foto aparecer vi
 HDR = "O mapa de brilho HDR foi removido; em telas HDR a foto pode parecer menos brilhante."
 
 _CUT = "O arquivo está cortado ou corrompido. Nada foi salvo."
+_NOT_VERIFIED = "A conferência da cópia contra a imagem original falhou. Nada foi salvo."
 _TOO_MANY = "A imagem tem blocos demais. Nada foi salvo."
 Check = Callable[[], None]
 Piece = bytes | memoryview
@@ -51,6 +57,17 @@ class _Draft:
         self.removed.append(Finding(name, detail))
 
 
+@dataclass
+class _Inspection:
+    """O que há num arquivo pronto. No original, ``unexpected`` é o que se espera tirar."""
+
+    image: Any = field(default_factory=hashlib.sha256)  # resumo dos dados da imagem, em ordem
+    orientation: int = 1
+    profile: bytes | None = None
+    remaining: list[Finding] = field(default_factory=list)
+    unexpected: list[str] = field(default_factory=list)
+
+
 def detect(head: bytes) -> str | None:
     """Tipo da imagem pelos primeiros 12 bytes: ``jpeg``, ``png``, ``webp`` ou ``None``."""
     if head.startswith(b"\xff\xd8\xff"):
@@ -63,16 +80,26 @@ def detect(head: bytes) -> str | None:
 
 
 def clean_image(source: Path, partial: Path, check: Check = lambda: None) -> Report:
-    """Grava em ``partial``, que não pode existir, a cópia limpa de ``source``."""
+    """Grava em ``partial``, que não pode existir, a cópia limpa e conferida de ``source``."""
     with source.open("rb") as stream:
         data = stream.read(MAX_BYTES + 1)
     kind, draft = _clean(data, check)
+    original = _inspect(kind, data, check)
     with partial.open("xb") as stream:
         for piece in draft.pieces:
             stream.write(piece)
         stream.flush()
         os.fsync(stream.fileno())
-    return _report(kind, draft)
+    draft.pieces.clear()
+    del data, piece  # libera o original antes de carregar a cópia
+    return _verified(kind, draft, original, partial.read_bytes(), check)
+
+
+def clean_data(data: bytes, check: Check = lambda: None) -> tuple[bytes, Report]:
+    """O mesmo para uma imagem que está dentro de outro arquivo."""
+    kind, draft = _clean(data, check)
+    result = b"".join(draft.pieces)
+    return result, _verified(kind, draft, _inspect(kind, data, check), result, check)
 
 
 def _clean(data: bytes, check: Check) -> tuple[str, _Draft]:
@@ -84,9 +111,22 @@ def _clean(data: bytes, check: Check) -> tuple[str, _Draft]:
     return kind, _CLEANERS[kind](data, check)
 
 
-def _report(kind: str, draft: _Draft) -> Report:
+def _verified(
+    kind: str, draft: _Draft, original: _Inspection, result: bytes, check: Check
+) -> Report:
+    """Confere a cópia contra o original e monta o relatório; se algo não bater, levanta erro."""
+    copy = _inspect(kind, result, check)
+    if copy.unexpected:
+        raise CleanError(f"A conferência ainda achou dados na cópia ({copy.unexpected[0]}).")
+    same = (
+        copy.image.digest() == original.image.digest()
+        and copy.orientation == original.orientation
+        and copy.profile == original.profile
+    )
+    if not same:
+        raise CleanError(_NOT_VERIFIED)
     warnings = dict.fromkeys([*draft.warnings, VISIBLE])
-    return Report(kind, _tidy(draft.removed), (), tuple(warnings))
+    return Report(kind, _tidy(draft.removed), _tidy(copy.remaining), tuple(warnings))
 
 
 def _tidy(findings: Iterable[Finding]) -> tuple[Finding, ...]:
@@ -599,3 +639,196 @@ _CLEANERS: dict[str, Callable[[bytes, Check], _Draft]] = {
     "png": _clean_png,
     "webp": _clean_webp,
 }
+
+
+# -- conferência -------------------------------------------------------------
+_TURNS = {
+    2: "espelhada",
+    3: "girar 180°",
+    4: "espelhada, girar 180°",
+    5: "espelhada, girar 90° à esquerda",
+    6: "girar 90° à direita",
+    7: "espelhada, girar 90° à direita",
+    8: "girar 90° à esquerda",
+}
+_COLOR_CHUNKS = {b"gAMA", b"cHRM", b"sRGB", b"sBIT", b"bKGD", b"cICP", b"mDCV", b"cLLI"}
+
+
+def _inspect(kind: str, data: bytes, check: Check) -> _Inspection:
+    seen = _Inspection()
+    check()
+    reader = {"jpeg": _inspect_jpeg, "png": _inspect_png, "webp": _inspect_webp}[kind]
+    try:
+        reader(data, seen, check)
+    except (IndexError, ValueError, struct.error) as error:
+        raise CleanError(_NOT_VERIFIED) from error
+    if seen.profile is not None:
+        seen.remaining.append(Finding("Perfil de cor", _profile_name(seen.profile)))
+    if seen.orientation > 1:
+        seen.remaining.append(Finding("Orientação da foto", _TURNS[seen.orientation]))
+    return seen
+
+
+def _see_exif(seen: _Inspection, tiff: bytes) -> None:
+    exif = _read_exif(tiff)
+    if exif is not None and seen.orientation == 1:
+        seen.orientation = exif.orientation
+    if exif is None or exif.orientation == 1 or tiff != _minimal_exif(exif.orientation):
+        seen.unexpected.append("EXIF")
+
+
+def _see_density(seen: _Inspection, across: int, down: int, unit: str) -> None:
+    seen.remaining.append(Finding("Resolução de impressão", f"{across} x {down} {unit}"))
+
+
+def _profile_name(profile: bytes) -> str:
+    """Descrição gravada no perfil; é um texto que o usuário deve ver, pois continua no arquivo."""
+    with contextlib.suppress(struct.error):
+        (count,) = struct.unpack_from(">I", profile, 128)
+        for number in range(min(count, 100)):
+            tag, start, _ = struct.unpack_from(">4sII", profile, 132 + 12 * number)
+            if tag != b"desc":
+                continue
+            if profile[start : start + 4] == b"mluc":
+                size, offset = struct.unpack_from(">II", profile, start + 20)
+                raw = profile[start + offset : start + offset + min(size, 400)]
+                return raw.decode("utf-16-be", "replace")
+            (size,) = struct.unpack_from(">I", profile, start + 8)
+            return profile[start + 12 : start + 12 + min(size, 400)].decode("latin-1")
+    return "sem descrição"
+
+
+def _inspect_jpeg(data: bytes, seen: _Inspection, check: Check) -> None:
+    at, parts, jfif = 2, {}, False
+    while True:
+        while data[at + 1] == 0xFF:
+            at += 1
+        marker = data[at + 1]
+        if data[at] != 0xFF:
+            raise ValueError("marcador fora do lugar")
+        if marker == 0xD9:
+            break
+        body = data[at + 4 : at + 2 + int.from_bytes(data[at + 2 : at + 4], "big")]
+        at += 4 + len(body)
+        if marker == 0xE0 and body[:5] == b"JFIF\0" and len(body) >= 14 and not jfif:
+            jfif = True
+            seen.image.update(body[:12])
+            across, down = struct.unpack_from(">HH", body, 8)
+            if body[7]:
+                unit = "pontos por polegada" if body[7] == 1 else "pontos por centímetro"
+                _see_density(seen, across, down, unit)
+            if body[12:] != b"\0\0":
+                seen.unexpected.append("miniatura")
+        elif marker == 0xEE and body[:5] == b"Adobe" and len(body) >= 12:
+            seen.image.update(body[:12])
+            if len(body) > 12:
+                seen.unexpected.append("APP14")
+        elif marker == 0xE2 and body[:12] == b"ICC_PROFILE\0":
+            parts.setdefault(body[12:14], []).append(body[14:])
+        elif marker == 0xE1 and body[:4] == b"Exif":
+            _see_exif(seen, body[6:])
+        elif marker >= 0xE0:
+            seen.unexpected.append(f"marcador {marker:02X}")
+        else:
+            seen.image.update(bytes([marker]) + body)
+        if marker == 0xDA:
+            end = _after_scan(data, at, check)
+            seen.image.update(memoryview(data)[at:end])
+            at = end
+    if len(data) != at + 2:
+        seen.unexpected.append("dados depois do fim")
+    if parts:
+        profile = b"".join(parts[key][0] for key in sorted(parts))
+        whole = [bytes([number + 1, len(parts)]) for number in range(len(parts))]
+        single = all(len(copies) == 1 for copies in parts.values())
+        if sorted(parts) == whole and single and _valid_profile(profile):
+            seen.profile = profile
+        else:
+            seen.unexpected.append("perfil de cor inválido")
+
+
+def _after_scan(data: bytes, at: int, check: Check) -> int:
+    count = 0
+    while True:
+        count += 1
+        if count % 100_000 == 0:
+            check()
+        at = data.index(b"\xff", at)
+        following = data[at + 1]
+        if following == 0xFF:
+            at += 1
+        elif following == 0 or 0xD0 <= following <= 0xD7:
+            at += 2
+        else:
+            return at
+
+
+def _inspect_png(data: bytes, seen: _Inspection, check: Check) -> None:
+    at, kind, colors = 8, b"", []
+    while kind != b"IEND":
+        size, kind = struct.unpack_from(">I4s", data, at)
+        body = memoryview(data)[at + 8 : at + 8 + size]
+        (crc,) = struct.unpack_from(">I", data, at + 8 + size)
+        if crc != zlib.crc32(body, zlib.crc32(kind)):
+            raise ValueError("CRC errado")
+        at += 12 + size
+        if kind in _PNG_IMAGE:
+            seen.image.update(struct.pack(">I", size) + kind)
+            seen.image.update(body)
+        elif kind == b"pHYs" and size == 9:
+            across, down, metric = struct.unpack(">IIB", body)
+            if metric == 1:
+                across, down = round(across * 0.0254), round(down * 0.0254)
+            _see_density(
+                seen, across, down, "pontos por polegada" if metric == 1 else "(proporção)"
+            )
+        elif kind == b"iCCP" and _png_profile(bytes(body)) is not None:
+            seen.profile = _png_profile(bytes(body))
+        elif kind == b"eXIf":
+            _see_exif(seen, bytes(body).removeprefix(b"Exif\0\0"))
+        elif kind in _COLOR_CHUNKS:
+            colors.append(kind.decode())
+        else:
+            seen.unexpected.append(kind.decode("latin-1"))
+    if colors:
+        seen.remaining.append(Finding("Ajustes de cor", ", ".join(dict.fromkeys(colors))))
+    if at != len(data):
+        seen.unexpected.append("dados depois do fim")
+
+
+def _inspect_webp(data: bytes, seen: _Inspection, check: Check) -> None:
+    end = 8 + struct.unpack_from("<I", data, 4)[0]
+    if end != len(data):
+        seen.unexpected.append("dados depois do fim")
+    # Pilha de trechos a ler, para entrar nos quadros da animação sem recursão.
+    pending, flags, expected = [(12, end)], None, 0
+    while pending:
+        at, stop = pending.pop()
+        if at >= stop:
+            continue
+        kind, size = struct.unpack_from("<4sI", data, at)
+        body, following = at + 8, at + 8 + size + size % 2
+        pending.append((following, stop))
+        if kind == b"VP8X" and at == 12:
+            flags = data[body]
+            seen.image.update(bytes([flags & 0x12]) + data[body + 4 : body + 10])
+        elif kind in (b"VP8 ", b"VP8L", b"ALPH", b"ANIM"):
+            seen.image.update(kind + struct.pack("<I", size))
+            seen.image.update(memoryview(data)[body : body + size])
+        elif kind == b"ANMF" and flags is not None:
+            seen.image.update(kind + data[body : body + 16])
+            pending.append((body + 16, body + size))
+        elif kind == b"ICCP" and seen.profile is None and flags is not None:
+            profile = data[body : body + size]
+            if _valid_profile(profile):
+                seen.profile = profile
+                expected |= 0x20
+            else:
+                seen.unexpected.append("perfil de cor inválido")
+        elif kind == b"EXIF" and flags is not None:
+            _see_exif(seen, data[body : body + size].removeprefix(b"Exif\0\0"))
+            expected |= 0x08
+        else:
+            seen.unexpected.append(kind.decode("latin-1"))
+    if flags is not None and flags & ~0x12 != expected:
+        seen.unexpected.append("indicadores do cabeçalho")

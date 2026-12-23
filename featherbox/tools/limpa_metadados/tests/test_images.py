@@ -466,3 +466,82 @@ def test_webp_with_too_many_blocks_is_refused(tmp_path, monkeypatch):
     for bad in (webp(IMAGES["webp_simples"][12:], notes), inside):
         with pytest.raises(CleanError, match="blocos demais"):
             clean(tmp_path, bad, ".webp")
+
+
+# -- conferência -------------------------------------------------------------
+def test_remaining_lists_what_is_left(tmp_path):
+    def left(name, suffix, dirty, order):
+        report = clean(tmp_path, dirty(IMAGES[name], tiff(order)), suffix)[1]
+        return {item.name: item.detail for item in report.remaining}
+
+    jpeg = left("jpeg_simples", ".jpg", dirty_jpeg, 6)
+    assert "sRGB" in jpeg.pop("Perfil de cor")
+    assert jpeg == {"Orientação da foto": "girar 90° à direita"}
+    assert left("jpeg_progressivo", ".jpg", dirty_jpeg, 1) == {}
+    png = left("png_transparente", ".png", dirty_png, 3)
+    assert png["Resolução de impressão"] == "300 x 300 pontos por polegada"
+    assert png["Orientação da foto"] == "girar 180°"
+    assert "sRGB" in png["Perfil de cor"]
+    assert left("webp_animado", ".webp", dirty_webp, 8) == {
+        "Orientação da foto": "girar 90° à esquerda"
+    }
+    assert left("webp_simples", ".webp", dirty_webp, 1) == {}
+
+
+SAMPLES = [("jpeg_simples", ".jpg"), ("png_animado", ".png"), ("webp_animado", ".webp")]
+DIRTY = {".jpg": dirty_jpeg, ".png": dirty_png, ".webp": dirty_webp}
+
+
+@pytest.mark.parametrize(("name", "suffix"), SAMPLES)
+def test_a_faulty_cleaning_is_never_delivered(tmp_path, monkeypatch, name, suffix):
+    """Se a limpeza deixasse passar algo, o segundo leitor teria de perceber."""
+    base = IMAGES[name]
+    kind = logic.images.detect(base[:12])
+
+    def deliver(content):
+        fake = {kind: lambda data, check: logic.images._Draft([content])}
+        monkeypatch.setattr(logic.images, "_CLEANERS", fake)
+        return clean(tmp_path, base, suffix)
+
+    assert deliver(base)[0] == base
+    with pytest.raises(CleanError, match="ainda achou dados"):
+        deliver(DIRTY[suffix](base))
+    with pytest.raises(CleanError, match="ainda achou dados"):
+        deliver(base + b"SEGREDO")
+    middle = len(base) * 3 // 4
+    changed = base[:middle] + bytes([base[middle] ^ 1]) + base[middle + 1 :]
+    for bad in (changed, base[:middle], b""):
+        with pytest.raises(CleanError):
+            deliver(bad)
+
+
+@pytest.mark.parametrize(("name", "suffix"), SAMPLES)
+def test_a_copy_damaged_on_disk_is_never_delivered(tmp_path, monkeypatch, name, suffix):
+    def damage(handle):
+        logic.images.os.ftruncate(handle, len(IMAGES[name]) - 20)
+
+    monkeypatch.setattr(logic.images.os, "fsync", damage)
+    with pytest.raises(CleanError):
+        clean(tmp_path, IMAGES[name], suffix)
+
+
+@pytest.mark.parametrize(("name", "suffix"), SAMPLES)
+def test_image_inside_another_file(name, suffix):
+    result, report = logic.images.clean_data(DIRTY[suffix](IMAGES[name]))
+    assert result == IMAGES[name]
+    assert "Autor" in names(report.removed)
+    with pytest.raises(CleanError, match="não é uma imagem"):
+        logic.images.clean_data(b"GIF89a")
+
+
+@pytest.mark.parametrize(("name", "suffix"), SAMPLES)
+def test_damaged_bytes_never_escape_as_another_error(name, suffix):
+    dirty = DIRTY[suffix](IMAGES[name], tiff(6))
+    for position in range(0, len(dirty), 3):
+        for value in (0x00, 0xFF):
+            bad = dirty[:position] + bytes([value]) + dirty[position + 1 :]
+            try:
+                result, _ = logic.images.clean_data(bad)
+            except CleanError:
+                continue
+            assert SECRET.encode() not in result
