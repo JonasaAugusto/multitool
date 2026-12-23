@@ -255,3 +255,19 @@ def test_new_analysis_drops_the_pending_opinion(make_page, wait, loop, fake_deep
     page.shutdown()
     wait(pending)
     assert pending.cancelled()
+
+
+def test_inside_the_app(qtbot, make_services, wait, fake_deepseek, ai, caplog):
+    services = make_services(deepseek_base_url=fake_deepseek.url, deepseek_api_key="chave-de-teste")
+    ctx = services.tool_context("link_suspeito")
+    page = ctx.app.registry.page_class("link_suspeito")(ctx)
+    qtbot.addWidget(page)
+    page.apply_params({"url": "http://banco.com.br.exemplo.xyz/entrar"})
+    wait(page.analyze_link())
+    page.prepare_ai()
+    assert fake_deepseek.requests == []
+    wait(page.ask_ai())
+    assert [request["model"] for request in fake_deepseek.requests] == ["deepseek-flash"]
+    assert "Pede" in page.opinion.text() and ctx.files.pending() == []
+    assert "exemplo.xyz" not in caplog.text and "Pede" not in caplog.text
+    page.shutdown()

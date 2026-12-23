@@ -1,0 +1,13 @@
+id = "link_suspeito"
+name = "Link suspeito"
+description = "Procura indícios de golpe em um link ou e-mail, sem abrir nada. Não achar indício não quer dizer que é seguro."
+category = "Segurança"
+icon = "search"
+entry = "ui:SuspectPage"
+order = 30
+ai_model = "flash"
+keywords = ["link", "suspeito", "golpe", "phishing", "e-mail", "eml", "fraude", "vírus", "url", "site falso"]
+output_types = ["texto"]
+
+[params]
+url = { type = "string", description = "Link a analisar; só preenche o campo" }
