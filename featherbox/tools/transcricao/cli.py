@@ -6,11 +6,9 @@ import argparse
 import multiprocessing
 import sys
 import threading
-from collections.abc import Callable
-from concurrent import futures
 from pathlib import Path
-from typing import Any
 
+from featherbox_kit import cli
 from featherbox_kit.download import (
     DownloadCancelled,
     ModelError,
@@ -21,8 +19,6 @@ from featherbox_kit.download import (
 from featherbox_kit.transcription import cuda, model, system
 
 from . import logic
-
-_POLL = 0.2  # segundos entre as leituras do andamento
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -77,26 +73,6 @@ def _fail(message: str) -> int:
     return 1
 
 
-def _follow(function: Callable[[], Any], cancel: threading.Event, state: Callable[[], tuple]):
-    """Roda numa thread e mostra o andamento a cada etapa nova ou 10%. Ctrl+C cancela e espera."""
-    with futures.ThreadPoolExecutor(1) as pool:
-        future = pool.submit(function)
-        shown: tuple = ()
-        try:
-            while True:
-                finished = futures.wait([future], _POLL).done
-                stage, fraction = state()
-                current = (stage, int(fraction * 10))
-                if stage and current != shown:
-                    shown = current
-                    _show(f"{stage} {fraction:.0%}")
-                if finished:
-                    return future.result()
-        except BaseException:
-            cancel.set()
-            raise
-
-
 def _download(models_dir: Path) -> None:
     folder = models_dir / model.FOLDER
     _show(
@@ -104,7 +80,7 @@ def _download(models_dir: Path) -> None:
         f"Origem: https://huggingface.co/{model.REPOSITORY}\nDestino: {folder}"
     )
     progress, cancel = Progress(), threading.Event()
-    _follow(
+    cli.follow(
         lambda: model.download(folder, progress, cancel),
         cancel,
         lambda: (progress.stage, progress.fraction),
@@ -119,7 +95,7 @@ def _transcribe(source: Path, folder: Path, ffmpeg: str, models_dir: Path, args)
     )
     _show(f"Usando {device.note}")
     status, cancel = logic.Status(), threading.Event()
-    return _follow(
+    return cli.follow(
         lambda: logic.transcribe(
             source,
             folder,

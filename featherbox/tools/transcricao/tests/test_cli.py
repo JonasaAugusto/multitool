@@ -171,15 +171,13 @@ def test_wrong_use(machine, source):
 
 def test_ctrl_c_ends_the_child_process(machine, source, monkeypatch, capsys):
     use_worker(monkeypatch, slow_worker)
-    show = cli._show
 
-    def interrupted(text):
-        show(text)
+    def interrupted(text, **options):
         if "Transcrevendo" in text:  # o processo filho já está rodando
             assert multiprocessing.active_children()
             raise KeyboardInterrupt
 
-    monkeypatch.setattr(cli, "_show", interrupted)
+    monkeypatch.setattr(cli.cli, "print", interrupted, raising=False)
     assert cli.main([source]) == 130
     assert not multiprocessing.active_children()
     assert capsys.readouterr().out == ""
@@ -214,12 +212,12 @@ def test_interrupted_download(machine, tmp_path, monkeypatch, capsys):
         stopped.set()
         raise cli.DownloadCancelled("Download interrompido.")
 
-    def interrupted(text):
+    def interrupted(text, **options):
         if "Baixando" in text:
             raise KeyboardInterrupt
 
     monkeypatch.setattr(cli.model, "download", download)
-    monkeypatch.setattr(cli, "_show", interrupted)
+    monkeypatch.setattr(cli.cli, "print", interrupted, raising=False)
     assert cli.main(["--baixar-modelo", "--modelos", str(tmp_path / "n")]) == 130
     assert stopped.is_set()
 
