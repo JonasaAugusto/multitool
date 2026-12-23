@@ -1,0 +1,9 @@
+id = "limpa_metadados"
+name = "Limpar metadados"
+description = "Tira autor, local, data e outros dados escondidos de fotos, PDF, Office, áudio e vídeo, em cópias novas."
+category = "Segurança"
+icon = "shield"
+entry = "ui:CleanerPage"
+order = 330
+keywords = ["metadados", "exif", "gps", "localização", "autor", "privacidade", "limpar", "foto", "pdf", "word", "docx", "xlsx", "pptx", "vídeo", "áudio", "mp3", "mp4"]
+output_types = ["arquivo:jpg", "arquivo:png", "arquivo:webp", "arquivo:pdf", "arquivo:docx", "arquivo:xlsx", "arquivo:pptx", "arquivo:mp3", "arquivo:m4a", "arquivo:flac", "arquivo:ogg", "arquivo:opus", "arquivo:wav", "arquivo:mp4", "arquivo:m4v", "arquivo:mov", "arquivo:mkv", "arquivo:webm"]
