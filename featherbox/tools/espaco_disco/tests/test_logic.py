@@ -1,5 +1,7 @@
 import os
 import sys
+import threading
+import time
 
 import pytest
 
@@ -21,7 +23,7 @@ def write(path, size):
 
 
 def scan(root):
-    return logic.scan(root, logic.Progress())
+    return logic.scan(root, logic.Progress(), threading.Event())
 
 
 def child(folder, name):
@@ -67,7 +69,7 @@ def test_adds_up_subfolders(tmp_path):
     write(tmp_path / "sub" / "b.bin", CLUSTER + 1)
     write(tmp_path / "sub" / "fundo" / "c.bin", CLUSTER)
     progress = logic.Progress()
-    report = logic.scan(tmp_path, progress)
+    report = logic.scan(tmp_path, progress, threading.Event())
     root, sub = report.root, child(report.root, "sub")
     assert (root.file_count, root.logical) == (4, 10 + 2 * CLUSTER + 1)
     assert (sub.file_count, sub.logical) == (2, 2 * CLUSTER + 1)
@@ -307,3 +309,50 @@ def test_hard_links_are_only_looked_up_in_large_local_files(tmp_path, monkeypatc
     monkeypatch.setattr(logic, "_size_on_disk", lambda path: 0)
     monkeypatch.setattr(logic, "_stat", lambda *args, **kwargs: pytest.fail("não precisava"))
     assert scan(tmp_path).root.file_count == 2
+
+
+def test_cancelling_between_folders_keeps_what_was_added(tmp_path, monkeypatch):
+    write(tmp_path / "a.bin", 10)
+    write(tmp_path / "x" / "b.bin", 10)
+    write(tmp_path / "y" / "c.bin", 10)
+    cancel = threading.Event()
+
+    def scandir(path):
+        if path != logic._long(str(tmp_path)):
+            cancel.set()
+        return os.scandir(path)
+
+    monkeypatch.setattr(logic, "_scandir", scandir)
+    report = logic.scan(tmp_path, logic.Progress(), cancel)
+    assert report.cancelled and report.root.partial
+    assert report.root.file_count == 2 and report.error_count == 0
+    assert sorted(item.partial for item in report.root.folders) == [False, True]
+
+
+def test_cancelling_inside_a_huge_folder_stops_early(tmp_path, monkeypatch):
+    entry = next(os.scandir(write(tmp_path / "a.bin", 10).parent))
+    cancel = threading.Event()
+
+    class Endless:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return entry
+
+    monkeypatch.setattr(logic, "_scandir", lambda path: Endless())
+    reports = []
+    worker = threading.Thread(
+        target=lambda: reports.append(logic.scan(tmp_path, logic.Progress(), cancel)), daemon=True
+    )
+    worker.start()
+    time.sleep(0.1)
+    cancel.set()
+    worker.join(1)
+    assert not worker.is_alive() and reports[0].cancelled and reports[0].root.file_count > 0

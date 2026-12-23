@@ -10,6 +10,7 @@ import functools
 import heapq
 import os
 import stat
+import threading
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,7 @@ from pathlib import Path
 LARGEST_PER_FOLDER = 20
 LARGEST_FILES = 500
 MAX_ERRORS = 200
+_CHECK_EVERY = 256  # itens entre as consultas ao cancelamento
 _WINDOWS = os.name == "nt"
 _REPARSE_POINT = 0x400
 _NAME_SURROGATE = 0x20000000  # a entrada só aponta para outro lugar (junção, link)
@@ -123,15 +125,16 @@ class Report:
     error_count: int
     links_skipped: int
     online_only_logical: int  # conteúdo que está só na nuvem
+    cancelled: bool  # parou no meio: as somas são só do que já tinha sido lido
 
 
-def scan(root: Path, progress: Progress) -> Report:
+def scan(root: Path, progress: Progress, cancel: threading.Event) -> Report:
     """Soma o que há em ``root``. Links e junções são contados, mas nunca percorridos.
 
     Um arquivo com vários nomes (link físico) entra uma vez só, a partir de 1 MB; os menores podem
-    contar em dobro.
+    contar em dobro. Com ``cancel`` acionado, para logo e devolve o que já somou.
     """
-    return _Scan(_checked_root(root), progress).run()
+    return _Scan(_checked_root(root), progress, cancel).run()
 
 
 # Acesso ao sistema, em pontos que os testes trocam.
@@ -230,9 +233,11 @@ def _reason(error: OSError) -> str:
 
 
 class _Scan:
-    def __init__(self, root: str, progress: Progress) -> None:
+    def __init__(self, root: str, progress: Progress, cancel: threading.Event) -> None:
         self.root = root
         self.progress = progress
+        self.cancel = cancel
+        self.cancelled = False
         self.cluster = _cluster_size(root)
         self.errors: list[str] = []
         self.error_count = 0
@@ -250,7 +255,10 @@ class _Scan:
         while pending:
             folder, path = pending.pop()
             visited.append(folder)
-            self._read(folder, path, pending)
+            if self._stopped():
+                folder.partial = True
+            else:
+                self._read(folder, path, pending)
         for folder in reversed(visited):  # cada pasta vem depois da que a contém
             parent = folder.parent
             if parent is not None:
@@ -268,7 +276,12 @@ class _Scan:
             error_count=self.error_count,
             links_skipped=self.links,
             online_only_logical=self.online_only_logical,
+            cancelled=self.cancelled,
         )
+
+    def _stopped(self) -> bool:
+        self.cancelled = self.cancelled or self.cancel.is_set()
+        return self.cancelled
 
     def _read(self, folder: Folder, path: str, pending: list[tuple[Folder, str]]) -> None:
         self.progress.current = _shown(path)
@@ -276,7 +289,10 @@ class _Scan:
         direct: list[tuple[int, int, FileItem]] = []
         try:
             with _scandir(path) as entries:
-                for entry in entries:
+                for number, entry in enumerate(entries, 1):
+                    if number % _CHECK_EVERY == 0 and self._stopped():
+                        folder.partial = True
+                        break
                     try:
                         self._add(entry, folder, direct, pending)
                     except OSError as error:
