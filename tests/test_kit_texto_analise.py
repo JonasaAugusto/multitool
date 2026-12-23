@@ -8,6 +8,7 @@ import time
 import pytest
 
 from featherbox_kit.chunks import split_text
+from featherbox_kit.textdiff import Edit, apply, diff
 
 ADVERSE_SIZE = 200_000
 
@@ -94,3 +95,73 @@ def test_split_is_fast_with_adverse_text(piece):
     begin = time.perf_counter()
     assert "".join(split_text(text, 1000)) == text
     assert time.perf_counter() - begin < 1
+
+
+# -- diff ----------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("", ""),
+        ("", "novo\n"),
+        ("antigo\n", ""),
+        ("Nos vamos a reunião.\r\n", "Nós vamos à reunião.\n"),
+        ("a\n\nb 🎉 c\n", "a\nb 👍🏽 c d"),
+        ("cafe\u0301 _x_ \ud800", "café _y_"),
+        ("um dois três", "quatro cinco\nseis"),
+    ],
+)
+def test_diff_goes_both_ways(before, after):
+    edits = diff(before, after)
+    assert apply(before, edits) == after and apply(before, []) == before
+    assert all(before[e.start : e.end] == e.before != e.after for e in edits)
+
+
+def test_diff_goes_both_ways_with_random_texts():
+    rng = random.Random(7)
+    pieces = ["a", "b", "casa", " ", " ", "\n", "\r\n", ".", "1,5", "🎉", "\u2028"]
+    for _ in range(300):
+        before, after = ("".join(rng.choices(pieces, k=rng.randrange(40))) for _ in range(2))
+        edits = diff(before, after)
+        assert apply(before, edits) == after and apply(before, []) == before
+        # Qualquer subconjunto é aplicável, em qualquer ordem.
+        some = [edit for edit in edits if rng.random() < 0.5]
+        assert apply(before, some[::-1]) == apply(before, some)
+
+
+def test_diff_by_word_and_by_line():
+    before = "igual\nNos pagamos 1.250,00 reais\nsai\n"
+    after = "igual\nNós pagamos 1.350,00 reais\nsai\nentra\n"
+    assert diff(before, after) == [
+        Edit("replace", "Nos", "Nós", 6, 9),
+        Edit("replace", "1.250,00", "1.350,00", 18, 26),
+        Edit("insert", "", "entra\n", 37, 37),
+    ]
+
+
+def test_apply_only_the_accepted_edits():
+    before = "Nos vamos a praia"
+    first, second = diff(before, "Nós vamos à praia")
+    assert apply(before, [first]) == "Nós vamos a praia"
+    assert apply(before, [second]) == "Nos vamos à praia"
+
+
+def test_apply_refuses_edits_from_another_text():
+    edits = diff("um dois", "um três")
+    with pytest.raises(ValueError, match="não correspondem"):
+        apply("outro texto", edits)
+    with pytest.raises(ValueError, match="não correspondem"):
+        apply("um dois", edits * 2)
+
+
+def test_huge_line_is_compared_whole():
+    before = "a " * 11_000
+    (edit,) = diff(before, before + "b")
+    assert (edit.before, edit.after) == (before, before + "b")
+
+
+def test_diff_of_long_texts_is_fast():
+    words = [f"palavra{n % 997}" for n in range(9_000)]
+    before, after = " ".join(words[:4_500]), " ".join(words[4_400:8_900])
+    begin = time.perf_counter()
+    assert apply(before, diff(before, after)) == after
+    assert time.perf_counter() - begin < 5
