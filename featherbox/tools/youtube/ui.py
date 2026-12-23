@@ -20,8 +20,8 @@ from PySide6.QtWidgets import (
     QRadioButton,
 )
 
-from featherbox.core.staging import StagingError
-from featherbox.ui.api import (
+from featherbox_kit.files import FileError
+from featherbox_kit.qt.widgets import (
     Card,
     SaveButton,
     StatusLabel,
@@ -217,7 +217,7 @@ class YoutubePage(ToolPage):
             path = await asyncio.to_thread(
                 self.ctx.files.save_to, artifact.id, logic.free_path(target, artifact.name)
             )
-        except (OSError, StagingError) as error:
+        except (OSError, FileError) as error:
             return artifact, outcome, None, str(error)
         return artifact, outcome, path, ""
 
@@ -273,3 +273,9 @@ class YoutubePage(ToolPage):
     def shutdown(self) -> None:
         self._cancel.set()
         self._timer.stop()
+
+
+if __name__ == "__main__":  # python -m youtube.ui
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    raise SystemExit(run_page(YoutubePage, StandaloneContext("youtube"), title="Baixar do YouTube"))

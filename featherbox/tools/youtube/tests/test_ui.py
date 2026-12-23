@@ -3,7 +3,7 @@
 import pytest
 
 from .. import logic
-from .test_logic import URL, fake_client_fixture  # noqa: F401
+from .test_logic import URL, fake_client_fixture, local_video_fixture  # noqa: F401
 
 
 @pytest.fixture
@@ -95,3 +95,20 @@ def test_page_shows_failure(page):
     assert page.status.text() == "Este vídeo é privado." and not page.save_button.isEnabled()
     page._failed(logic.Cancelled("x"))
     assert page.status.text() == "Cancelado."
+
+
+def test_page_downloads_outside_the_app(qtbot, tmp_path, local_video, monkeypatch):
+    from featherbox_kit.qt.host import StandaloneContext
+
+    from ..ui import YoutubePage
+
+    context = StandaloneContext("youtube")
+    context.data.set("pasta", str(tmp_path))
+    widget = YoutubePage(context)
+    qtbot.addWidget(widget)
+    assert widget.folder == tmp_path
+    _download(widget, monkeypatch)
+    assert (tmp_path / "clipe.mp3").stat().st_size > 1000, widget.status.text()
+    assert "Salvo em" in widget.status.text()
+    widget.shutdown()
+    context.close()
