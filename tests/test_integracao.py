@@ -38,6 +38,20 @@ def test_extras_match_tool_requirements():
     assert declared == expected, "rode scripts/lock.ps1"
 
 
+def test_sync_extras_help_changes_nothing(tmp_path, monkeypatch, capsys):
+    text = f"{extras.START}\nantigo = []\n{extras.END}\n"
+    (tmp_path / "pyproject.toml").write_text(text, "utf-8")
+    monkeypatch.setattr(extras, "ROOT", tmp_path)
+    for argument, code in (("--help", 0), ("--nao-existe", 2)):
+        with pytest.raises(SystemExit) as stop:
+            extras.main([argument])
+        assert stop.value.code == code
+        assert (tmp_path / "pyproject.toml").read_text("utf-8") == text
+    assert "pyproject.toml" in capsys.readouterr().out
+    extras.main([])
+    assert "antigo" not in (tmp_path / "pyproject.toml").read_text("utf-8")
+
+
 @pytest.mark.parametrize("lock", ["requirements.txt", "requirements-dev.txt"])
 def test_locks_cover_every_declared_pin_with_hashes(lock):
     versions = _lock(lock)

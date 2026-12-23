@@ -11,11 +11,13 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy
 
 ROOT = Path(SPECPATH).parent
 TOOLS = ROOT / "featherbox" / "tools"
+KIT = ROOT / "featherbox_kit"
 SKIP_PARTS = {"tests", "__pycache__"}
 SKIP_NAMES = {"requirements.txt", "README.md"}
 
+# Do kit vão a tabela de dependências e os avisos de licença (LICENCAS.md).
 datas = []
-for file in TOOLS.rglob("*"):
+for file in [*TOOLS.rglob("*"), *KIT.rglob("*")]:
     relative = file.relative_to(ROOT)
     if (
         file.is_file()
@@ -35,6 +37,8 @@ datas += copy_metadata("apscheduler")
 datas += collect_data_files("rapidocr")
 
 hiddenimports = collect_submodules("featherbox", filter=lambda name: ".tests" not in name)
+# Os apelidos em featherbox/ui e a carga sob demanda escondem o kit da análise.
+hiddenimports += collect_submodules("featherbox_kit")
 # O RapidOCR importa partes por nome; só o motor ONNX Runtime é usado.
 UNUSED_ENGINES = ("openvino", "paddle", "pytorch", "tensorrt", "mnn")
 hiddenimports += collect_submodules(

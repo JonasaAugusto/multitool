@@ -6,6 +6,7 @@ editar arquivos centrais; a sincronização é feita na integração (scripts/lo
 
 from __future__ import annotations
 
+import argparse
 import re
 from pathlib import Path
 
@@ -36,7 +37,10 @@ def render(extras: dict[str, list[str]]) -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    argparse.ArgumentParser(
+        description="Regenera os extras de ferramentas no pyproject.toml. Sem opções, grava."
+    ).parse_args(argv)
     pyproject = ROOT / "pyproject.toml"
     text = pyproject.read_text("utf-8")
     pattern = re.compile(re.escape(START) + ".*?" + re.escape(END), re.DOTALL)

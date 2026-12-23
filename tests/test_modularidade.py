@@ -6,6 +6,8 @@ A prova completa é ``python scripts/portao_exportacao.py``.
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -39,6 +41,24 @@ def test_every_tool_is_pending_or_exportable():
 
 def test_gate_sees_the_same_tools_as_the_app():
     assert set(export.discover()) == set(ToolRegistry().manifests)
+
+
+def test_app_opens_without_heavy_modules(tmp_path):
+    code = """
+import sys
+import featherbox.app
+from featherbox.core.registry import ToolRegistry
+from featherbox.selftest import HEAVY_MODULES
+assert ToolRegistry().manifests
+heavy = (*HEAVY_MODULES, "featherbox_kit.transcription")
+loaded = [name for name in heavy if name in sys.modules]
+assert not loaded, loaded
+"""
+    env = {**os.environ, "FEATHERBOX_DATA_DIR": str(tmp_path), "QT_QPA_PLATFORM": "offscreen"}
+    done = subprocess.run(
+        [sys.executable, "-c", code], cwd=export.ROOT, env=env, capture_output=True, timeout=60
+    )
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
 
 
 def test_logic_requirements_never_bring_pyside():

@@ -18,14 +18,11 @@ ping
 pitch_outline
 project_diagram
 prompt_assistant
-proofreader
 qr_batch
-qr_code
 regex_sql_review
 review_sentiment
 snippets
 task_extractor
 tech_translator
 tone_checker
-transcricao
 youtube
