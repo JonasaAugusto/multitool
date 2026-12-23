@@ -1,3 +1,7 @@
+import base64
+import copy
+import json
+
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
@@ -6,6 +10,7 @@ from .. import vault_format as fmt
 
 MINIMUM = fmt.KdfParams(memory_kib=65_536, iterations=3, lanes=4)
 SALT = bytes(range(16))
+PASSWORD = "senha-mestra fictícia"
 
 
 @pytest.fixture
@@ -128,3 +133,175 @@ def test_invalid_text_does_not_leak_through_the_error(no_derivation):
         fmt.derive_key("segredo\ud800", SALT, MINIMUM)
     assert "segredo" not in repr(caught.value)
     assert caught.value.__context__ is None  # o UnicodeEncodeError guardaria a senha
+
+
+# -- cabeçalho ----------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def vault():
+    """(cabeçalho, chave) de um cofre pronto; uma derivação só para todos os testes."""
+    return fmt.new_header(PASSWORD, MINIMUM)
+
+
+def _flip(encoded, index=0):
+    data = bytearray(base64.b64decode(encoded))
+    data[index] ^= 1
+    return base64.b64encode(data).decode()
+
+
+def _changed(header, path, value):
+    header = copy.deepcopy(header)
+    *parents, last = path
+    place = header
+    for name in parents:
+        place = place[name]
+    place[last] = value(place[last]) if callable(value) else value
+    return header
+
+
+def test_header_round_trip(vault):
+    header, key = vault
+    stored = json.loads(json.dumps(header))
+    assert fmt.open_header(stored, PASSWORD) == key and len(key) == 32
+    assert header["versao"] == 1 and header["formato"] == "featherbox-cofre"
+    assert header["kdf"] | {"sal": ""} == {
+        "nome": "argon2id",
+        "memoria_kib": 65_536,
+        "iteracoes": 3,
+        "vias": 4,
+        "sal": "",
+    }
+    assert bytes(key) not in base64.b64decode(header["chave"]["dados"])
+
+
+def test_header_layout_is_the_documented_one(vault):
+    """Abre o cabeçalho sem usar o código do cofre: o formato não pode mudar por descuido."""
+    header, key = vault
+    kdf = header["kdf"]
+    derived = Argon2id(
+        salt=base64.b64decode(kdf["sal"]), length=32, iterations=3, lanes=4, memory_cost=65_536
+    ).derive(PASSWORD.encode())
+    associated = (
+        f'["featherbox-cofre",1,"{header["id"]}","argon2id",65536,3,4,"{kdf["sal"]}"]'
+    ).encode()
+    nonce, sealed = (base64.b64decode(header["chave"][name]) for name in ("nonce", "dados"))
+    assert ChaCha20Poly1305(derived).decrypt(nonce, sealed, associated) == key
+
+
+@pytest.mark.parametrize(
+    "password", ["", "senha-mestra ficticia", PASSWORD + " ", PASSWORD.upper()]
+)
+def test_wrong_password(vault, password):
+    with pytest.raises(fmt.WrongPassword, match="Senha-mestra incorreta ou cofre danificado"):
+        fmt.open_header(vault[0], password)
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("id",), "0" * 32),
+        (("kdf", "memoria_kib"), 65_537),
+        (("kdf", "iteracoes"), 4),
+        (("kdf", "vias"), 3),
+        (("kdf", "sal"), _flip),
+        (("chave", "nonce"), _flip),
+        (("chave", "dados"), _flip),
+        (("chave", "dados"), lambda value: _flip(value, 47)),  # etiqueta
+    ],
+)
+def test_well_formed_change_fails_authentication(vault, path, value):
+    with pytest.raises(fmt.WrongPassword):
+        fmt.open_header(_changed(vault[0], path, value), PASSWORD)
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("formato",), "featherbox-cofrf"),
+        (("versao",), 0),
+        (("versao",), True),
+        (("versao",), 1.0),
+        (("versao",), "1"),
+        (("id",), "A" * 32),
+        (("id",), "0" * 31),
+        (("id",), "0" * 32 + "\n"),
+        (("id",), None),
+        (("kdf",), None),
+        (("kdf", "nome"), "argon2i"),
+        (("kdf", "memoria_kib"), 4 * 1024**3),
+        (("kdf", "memoria_kib"), 8),
+        (("kdf", "memoria_kib"), "65536"),
+        (("kdf", "iteracoes"), 0),
+        (("kdf", "vias"), 10_000),
+        (("kdf", "vias"), True),
+        (("kdf", "sal"), base64.b64encode(bytes(15)).decode()),
+        (("kdf", "sal"), base64.b64encode(bytes(65)).decode()),
+        (("kdf", "sal"), lambda value: value + "\n"),
+        (("kdf", "sal"), lambda value: value.rstrip("=")),
+        (("kdf", "sal"), "ção="),
+        (("kdf", "sal"), ["AAAA"]),
+        (("chave",), []),
+        (("chave", "nonce"), base64.b64encode(bytes(11)).decode()),
+        (("chave", "dados"), base64.b64encode(bytes(47)).decode()),
+        (("chave", "dados"), ""),
+        (("extra",), 1),
+        (("kdf", "extra"), 1),
+        (("chave", "extra"), 1),
+    ],
+)
+def test_malformed_header_is_refused_before_deriving(vault, no_derivation, path, value):
+    header = copy.deepcopy(vault[0])
+    if path[-1] == "extra":
+        place = header if len(path) == 1 else header[path[0]]
+        place["extra"] = value
+    else:
+        header = _changed(header, path, value)
+    with pytest.raises(fmt.VaultDamaged):
+        fmt.open_header(header, PASSWORD)
+
+
+@pytest.mark.parametrize("header", [None, [], "texto", {}, {"formato": "featherbox-cofre"}])
+def test_header_of_another_kind(no_derivation, header):
+    with pytest.raises(fmt.VaultDamaged):
+        fmt.open_header(header, PASSWORD)
+
+
+def test_each_missing_field_is_refused(vault, no_derivation):
+    header = vault[0]
+    for name in header:
+        with pytest.raises(fmt.VaultDamaged):
+            fmt.open_header({k: v for k, v in header.items() if k != name}, PASSWORD)
+    for group in ("kdf", "chave"):
+        for name in header[group]:
+            partial = {k: v for k, v in header[group].items() if k != name}
+            with pytest.raises(fmt.VaultDamaged):
+                fmt.open_header(header | {group: partial}, PASSWORD)
+
+
+def test_base64_with_leftover_bits_is_refused(no_derivation, vault):
+    """ "AA==" e "AB==" decodificam igual; só a primeira escrita vale."""
+    salt = base64.b64encode(bytes(16)).decode()
+    assert salt.endswith("A==")
+    with pytest.raises(fmt.VaultDamaged):
+        fmt.open_header(_changed(vault[0], ("kdf", "sal"), salt[:-3] + "B=="), PASSWORD)
+
+
+def test_newer_version_asks_for_an_update(vault, no_derivation):
+    with pytest.raises(fmt.VaultError, match="Atualize o programa"):
+        fmt.open_header(vault[0] | {"versao": 2, "novidade": 1}, PASSWORD)
+
+
+def test_rewrap_keeps_the_vault_and_changes_the_password(vault):
+    header, key = vault
+    changed = fmt.rewrap(header, key, "outra senha fictícia", MINIMUM)
+    assert changed["id"] == header["id"]
+    assert changed["kdf"]["sal"] != header["kdf"]["sal"]
+    assert changed["chave"]["nonce"] != header["chave"]["nonce"]
+    assert fmt.same_key(fmt.open_header(changed, "outra senha fictícia"), key)
+    with pytest.raises(fmt.WrongPassword):
+        fmt.open_header(changed, PASSWORD)
+
+
+def test_two_vaults_share_nothing(vault):
+    header, key = fmt.new_header(PASSWORD, MINIMUM)
+    assert header["id"] != vault[0]["id"] and key != vault[1]
+    assert header["kdf"]["sal"] != vault[0]["kdf"]["sal"]
