@@ -202,6 +202,62 @@ def _documents(work: Path) -> str:
     return f"conversões {', '.join(steps)}; juntar PDF; metadados; QR PIX"
 
 
+def _security(work: Path) -> str:
+    from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+    from PIL import Image
+
+    from featherbox.tools.cofre_senhas import logic as vault
+    from featherbox.tools.cripto_arquivos import logic as crypto
+    from featherbox.tools.limpa_metadados import logic as metadata
+    from featherbox.tools.link_suspeito import logic as link
+    from featherbox_kit.data import MemoryData
+
+    kdf = Argon2id(
+        salt=b"\x02" * 16,
+        length=32,
+        iterations=3,
+        lanes=4,
+        memory_cost=32,
+        ad=b"\x04" * 12,
+        secret=b"\x03" * 8,
+    )
+    expected = "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"
+    assert kdf.derive(b"\x01" * 32).hex() == expected, "Argon2id difere da RFC 9106"
+
+    password = "senha-do-autoteste"
+    data = MemoryData()
+    safe = vault.Vault(data)
+    safe.create(password)
+    safe.add(vault.Entry("", "Item do autoteste", password="guardada-no-autoteste"))
+    safe.lock()
+    assert "autoteste" not in str(data.items(vault.RECORDS)), "o cofre gravou texto legível"
+    safe = vault.Vault(data)
+    safe.unlock(password)
+    assert [entry.password for entry in safe.entries()] == ["guardada-no-autoteste"]
+    safe.lock()
+
+    plain, sealed, opened = work / "nota.txt", work / "nota.txt.age", work / "aberta.txt"
+    plain.write_text("Conteúdo do autoteste", "utf-8")
+    crypto.save_encrypted(plain, sealed, password)
+    assert sealed.read_bytes().startswith(b"age-encryption.org/v1\n")
+    crypto.save_decrypted(sealed, opened, password)
+    assert opened.read_bytes() == plain.read_bytes()
+
+    photo, clean = work / "foto.jpg", work / "limpa.jpg"
+    exif = Image.Exif()
+    exif[0x013B] = "Autora do autoteste"
+    Image.new("RGB", (32, 24), "red").save(photo, exif=exif)
+    assert metadata.clean(photo, clean).removed
+    assert b"Autora" in photo.read_bytes() and b"Autora" not in clean.read_bytes()
+
+    # O domínio usa a lista de sufixos; a letra cirílica, a tabela de caracteres parecidos.
+    found = link.analyze_link("http://banco.com.br.exemplo.co.uk/entrar")
+    assert found.domain == "exemplo.co.uk", found.domain
+    lookalike = link.analyze_link("https://p\u0430ypal.com/")
+    assert lookalike.verdict != link.NOTHING, "letra parecida não foi notada"
+    return "Argon2id, cofre, arquivo age, foto sem metadados e análise de link"
+
+
 def _transcription(work: Path) -> str:
     from featherbox.tools.transcricao import logic
     from featherbox_kit.transcription import runner
@@ -516,6 +572,7 @@ async def _steps(shell, out: Path, report: dict) -> None:
         ("vss", vss),
         ("certificados", certificates),
         ("imagens_e_documentos", local(images_and_documents)),
+        ("seguranca", local(_security)),
         ("transcricao", local(_transcription)),
         ("youtube", local(_youtube)),
         ("busca_semantica", semantic),
