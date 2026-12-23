@@ -5,9 +5,12 @@ Todo payload é cifrado em repouso e entra no backup. Não crie tabelas própria
 
 from __future__ import annotations
 
+import contextlib
 import json
+import threading
 import time
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 from loguru import logger
@@ -23,6 +26,7 @@ class ToolData:
         self._db = db
         self._cipher = cipher
         self.tool_id = tool_id
+        self._owner: int | None = None  # a thread que está em uma transação
 
     # -- chave/valor --------------------------------------------------------
     def get(self, key: str, default: Any = None) -> Any:
@@ -72,6 +76,19 @@ class ToolData:
             "DELETE FROM tool_data WHERE tool_id=? AND collection=? AND item_id=?",
             [self.tool_id, collection, item_id],
         )
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Veja ``featherbox_kit.data.DataStore``. O banco já é de um programa só."""
+        if self._owner == threading.get_ident():
+            yield
+            return
+        with self._db.transaction():
+            self._owner = threading.get_ident()
+            try:
+                yield
+            finally:
+                self._owner = None
 
     def _decode(self, payload: str) -> Any:
         try:
