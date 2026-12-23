@@ -11,9 +11,21 @@ import asyncio
 import logging
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
-from PySide6.QtWidgets import QCheckBox, QFormLayout, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPlainTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
 
 from featherbox_kit.data import MemoryData
 from featherbox_kit.files import FileError
@@ -22,8 +34,10 @@ from featherbox_kit.qt.password_field import PasswordField
 from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
 
 from . import logic
-from .dialogs import wipe
+from .dialogs import ConfirmDialog, SecretDialog, wipe
 
+_ID_ROLE = Qt.ItemDataRole.UserRole
+_NEW = logic.Entry(id="", title="")
 _log = logging.getLogger(__name__)
 _EXPECTED = (logic.VaultError, PasswordError, FileError)  # a mensagem pode ir para a tela
 
@@ -37,6 +51,10 @@ class VaultPage(ToolPage):
         self._session = 0  # muda a cada bloqueio: o que começou antes não chega mais à tela
         self._jobs = 0  # trabalhos em outra thread
         self._closed = False
+        self._dialog: SecretDialog | None = None
+        self._shown: dict[str, logic.Entry] = {}  # itens na lista, por id
+        self._entry = _NEW  # o item no formulário
+        self._loaded: dict[str, str] = {}  # os campos dele, como a tela os mostrou
 
         if type(ctx.data) is MemoryData:
             temporary = StatusLabel()
@@ -129,7 +147,53 @@ class VaultPage(ToolPage):
         self.lock_button = button("Bloquear agora", icon="shield")
         self.lock_button.clicked.connect(lambda: self.lock())
         layout.addLayout(row(self.lock_button))
+        self.unreadable = StatusLabel()
+        layout.addWidget(self.unreadable)
+        self.content = QWidget()
+        columns = QHBoxLayout(self.content)
+        columns.setContentsMargins(0, 0, 0, 0)
+        columns.setSpacing(12)
+        columns.addWidget(self._build_list(), 1)
+        columns.addWidget(self._build_form(), 2)
+        layout.addWidget(self.content, 1)
         return panel
+
+    def _build_list(self) -> QWidget:
+        card = Card("Itens")
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Buscar por título, usuário, endereço ou notas")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(lambda _: self.refresh_list())
+        card.body.addWidget(self.search)
+        self.list = QListWidget()
+        self.list.setMinimumHeight(240)
+        self.list.currentItemChanged.connect(self._selected)
+        card.body.addWidget(self.list, 1)
+        self.count = muted("")
+        card.body.addWidget(self.count)
+        self.new_button = button("Novo item")
+        self.new_button.clicked.connect(self.new_entry)
+        card.body.addLayout(row(self.new_button))
+        return card
+
+    def _build_form(self) -> QWidget:
+        card = Card("Item")
+        self.title, self.username, self.url = QLineEdit(), QLineEdit(), QLineEdit()
+        self.item_password = PasswordField()
+        self.notes = QPlainTextEdit()
+        self.notes.setMinimumHeight(90)
+        self.notes.setTabChangesFocus(True)
+        form = QFormLayout()
+        form.addRow("Título", self.title)
+        form.addRow("Usuário", self.username)
+        form.addRow("Senha", self.item_password)
+        form.addRow("Endereço", self.url)
+        form.addRow("Notas", self.notes)
+        card.body.addLayout(form)
+        self.save_button = button("Salvar item", "primary", "save")
+        self.save_button.clicked.connect(self.save_entry)
+        card.body.addLayout(row(self.save_button))
+        return card
 
     # -- estados ------------------------------------------------------------
     def on_show(self) -> None:
@@ -177,7 +241,7 @@ class VaultPage(ToolPage):
     def lock(self, reason: str = "") -> None:
         """Bloqueia já, mesmo com uma gravação em andamento, que termina sozinha."""
         self._session += 1
-        interrupted = self.vault.is_open or self._jobs > 0
+        interrupted = self._jobs > 0 or not self.open_panel.isHidden()
         old, self.vault = self.vault, self._new_vault()
         self._clear_screen()
         if self._jobs:
@@ -194,7 +258,15 @@ class VaultPage(ToolPage):
 
     def _clear_screen(self) -> None:
         """Nada do cofre nem senha digitada fica em campo, lista, mensagem ou janela."""
+        if self._dialog is not None:
+            self._dialog.dismiss()
+        self._shown, self._entry, self._loaded = {}, _NEW, {}
+        self.list.blockSignals(True)
+        self.list.clear()
+        self.list.blockSignals(False)
         wipe(self)
+        for label in (self.count, self.unreadable):
+            label.clear()
         self.understood.setChecked(False)
         self.status.clear()
 
@@ -255,7 +327,7 @@ class VaultPage(ToolPage):
         self.ctx.run_async(asyncio.to_thread(work), on_done, on_error)
 
     def _update_busy(self) -> None:
-        for panel in (self.create_panel, self.unlock_panel):
+        for panel in (self.create_panel, self.unlock_panel, self.content):
             panel.setEnabled(not self._jobs)
 
     # -- criar e abrir ------------------------------------------------------
@@ -294,6 +366,14 @@ class VaultPage(ToolPage):
 
     def _opened(self) -> None:
         self.understood.setChecked(False)
+        if self.vault.unreadable:
+            self.unreadable.show_message(
+                f"{self.vault.unreadable} item(ns) não puderam ser lidos e não aparecem na lista. "
+                "Eles continuam guardados; uma cópia de segurança anterior pode recuperá-los.",
+                "warn",
+            )
+        self._load(_NEW)
+        self.refresh_list()
         self._show(self.open_panel)
 
     def _not_opened(self, error: Exception, message: str) -> None:
@@ -303,3 +383,142 @@ class VaultPage(ToolPage):
         self.refresh_state()
         self.status.show_message(message, "error")
         self._focus()
+
+    # -- lista e formulário -------------------------------------------------
+    def refresh_list(self) -> None:
+        if not self.vault.is_open or self._jobs:
+            return
+        found = self.vault.search(self.search.text())
+        self._shown = {entry.id: entry for entry in found}
+        self.list.blockSignals(True)
+        self.list.clear()
+        for entry in found:
+            text = f"{entry.title}  ·  {entry.username}" if entry.username else entry.title
+            item = QListWidgetItem(text)
+            item.setData(_ID_ROLE, entry.id)
+            self.list.addItem(item)
+            if entry.id == self._entry.id:
+                self.list.setCurrentItem(item)
+        self.list.blockSignals(False)
+        total = len(self.vault.entries())
+        if not total:
+            self.count.setText("O cofre está vazio. Preencha ao lado e salve.")
+        else:
+            self.count.setText(f"{len(found)} de {total}" if found else "Nada encontrado.")
+
+    def _widgets(self) -> dict[str, QLineEdit | QPlainTextEdit]:
+        return {
+            "title": self.title,
+            "username": self.username,
+            "password": self.item_password,
+            "url": self.url,
+            "notes": self.notes,
+        }
+
+    def _values(self) -> dict[str, str]:
+        return {
+            name: field.toPlainText() if isinstance(field, QPlainTextEdit) else field.text()
+            for name, field in self._widgets().items()
+        }
+
+    def _edits(self) -> dict[str, str]:
+        """Só o que a pessoa mudou: a tela pode mostrar um texto de forma diferente da guardada."""
+        return {k: text for k, text in self._values().items() if text != self._loaded.get(k, "")}
+
+    def _fill(self, name: str, text: str) -> None:
+        field = self._widgets()[name]
+        if isinstance(field, QPlainTextEdit):
+            field.setPlainText(text)
+        else:
+            field.setText(text)
+            field.setCursorPosition(0)
+
+    def _load(self, entry: logic.Entry) -> None:
+        self._entry = entry
+        for name in self._widgets():
+            self._fill(name, getattr(entry, name))
+        self._loaded = self._values()
+        self.status.clear()
+
+    def _selected(self, item: QListWidgetItem | None, _previous: Any = None) -> None:
+        if item is None or item.data(_ID_ROLE) == self._entry.id:
+            return
+        entry = self._shown[item.data(_ID_ROLE)]
+        if self._edits():
+            # A lista ainda está processando o clique: a seleção volta depois.
+            QTimer.singleShot(0, self, self.refresh_list)
+        self._leave_form(entry)
+
+    def new_entry(self) -> None:
+        self._leave_form(_NEW)
+
+    def _leave_form(self, entry: logic.Entry) -> None:
+        """Troca o item do formulário, perguntando antes se há algo não salvo."""
+
+        def leave() -> None:
+            self._load(entry)
+            self.refresh_list()
+            if entry is _NEW:
+                self.title.setFocus()
+
+        if self._edits():
+            self._open_dialog(
+                ConfirmDialog(
+                    "Alterações não salvas",
+                    "Descartar o que você editou?",
+                    "Descartar",
+                    leave,
+                    self,
+                )
+            )
+        else:
+            leave()
+
+    def _open_dialog(self, dialog: SecretDialog) -> None:
+        if self._dialog is not None:
+            self._dialog.dismiss()
+        self._dialog = dialog
+        dialog.finished.connect(self._dialog_closed)
+        dialog.open()
+
+    def _dialog_closed(self) -> None:
+        self._dialog = None
+
+    def save_entry(self) -> None:
+        if self._jobs or not self.vault.is_open:
+            return
+        edits = self._edits()
+        if self._entry.id and not edits:
+            self.status.show_message("Nada mudou neste item.")
+            return
+        entry = replace(self._entry, **edits)
+        self._run(
+            "Salvando…",
+            lambda vault: vault.update(entry) if entry.id else vault.add(entry),
+            self._saved,
+            self._not_saved,
+            saves=True,
+            late=("O item foi salvo antes do bloqueio.", "A última alteração não foi salva."),
+        )
+
+    def _saved(self, entry: logic.Entry) -> None:
+        self._load(entry)
+        self.refresh_list()
+        self.status.show_message("Item salvo.", "ok")
+
+    def _not_saved(self, error: Exception, message: str) -> None:
+        if isinstance(error, logic.VaultLocked):
+            self.lock(message)
+            return
+        # Outra janela pode ter mudado ou excluído o item: mostra o que está guardado, com o que a
+        # pessoa editou por cima.
+        edits = self._edits()
+        current = {entry.id: entry for entry in self.vault.entries()}.get(self._entry.id, _NEW)
+        if current != self._entry:
+            if current is _NEW:
+                edits = self._values()
+            self._load(current)
+            for name, text in edits.items():
+                self._fill(name, text)
+        self.refresh_list()
+        self.status.show_message(message, "error")

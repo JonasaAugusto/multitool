@@ -282,3 +282,158 @@ def test_screen_locks_at_once_while_a_write_waits(make_page, tmp_path):
     deliver()
     assert_locked(page)
     assert page.vault.exists
+
+
+# -- itens --------------------------------------------------------------------------
+def fill(page, entry):
+    page.title.setText(entry.title)
+    page.username.setText(entry.username)
+    page.item_password.setText(entry.password)
+    page.url.setText(entry.url)
+    page.notes.setPlainText(entry.notes)
+
+
+def titles(page):
+    return [page.list.item(i).text().split("  ·  ")[0] for i in range(page.list.count())]
+
+
+def stored(page):
+    """O que outra pessoa com a senha-mestra leria dos dados."""
+    vault = Vault(page.ctx.data, params=MINIMUM)
+    vault.unlock(MASTER)
+    return {entry.title: entry for entry in vault.entries()}
+
+
+@pytest.fixture
+def page(make_page):
+    page = make_page(filled(MemoryData(), BANK, MAIL))
+    open_vault(page)
+    return page
+
+
+def test_add_search_and_edit(make_page):
+    page = make_page(filled(MemoryData()))
+    open_vault(page)
+    assert "vazio" in page.count.text()
+    for entry in (MAIL, BANK):
+        page.new_entry()
+        fill(page, entry)
+        page.save_button.click()
+        assert page.status.text() == "Item salvo."
+    assert titles(page) == [BANK.title, MAIL.title] and page.ctx.changes == [1, 1]
+    saved = stored(page)[BANK.title]
+    assert (saved.username, saved.password, saved.url, saved.notes) == (
+        BANK.username,
+        BANK.password,
+        BANK.url,
+        BANK.notes,
+    )
+
+    page.search.setText("imaginario")  # sem acento
+    assert titles(page) == [MAIL.title] and page.count.text() == "1 de 2"
+    page.search.setText(BANK.password)
+    assert titles(page) == [] and page.count.text() == "Nada encontrado."
+    page.search.setText("")
+
+    page.list.setCurrentRow(0)
+    assert page.item_password.text() == BANK.password
+    assert page.item_password.echoMode() == QLineEdit.EchoMode.Password
+    page.username.setText("outra.pessoa")
+    page.save_entry()
+    assert stored(page)[BANK.title].username == "outra.pessoa" and len(stored(page)) == 2
+
+
+def test_item_needs_a_title_and_keeps_what_was_typed(page):
+    page.item_password.setText("digitada")
+    page.save_entry()
+    assert "título" in page.status.text() and page.item_password.text() == "digitada"
+    assert len(stored(page)) == 2
+
+
+def test_saving_without_changes_writes_nothing(page):
+    page.list.setCurrentRow(0)
+    page.save_entry()
+    assert page.status.text() == "Nada mudou neste item." and page.ctx.changes == []
+
+
+def test_fields_the_screen_shows_differently_are_not_changed(make_page):
+    notes = "linha\r\ncom espaço\u00a0fixo"
+    page = make_page(filled(MemoryData(), Entry("", "Exemplo", notes=notes)))
+    open_vault(page)
+    page.list.setCurrentRow(0)
+    page.username.setText("novo")
+    page.save_entry()
+    assert stored(page)["Exemplo"].notes == notes
+
+
+def test_unsaved_edits_ask_before_leaving(page, qtbot):
+    page.list.setCurrentRow(0)
+    page.title.setText("Editado")
+    page.list.setCurrentRow(1)
+    assert page._dialog is not None and page.title.text() == "Editado"
+    qtbot.waitUntil(lambda: page.list.currentRow() == 0)
+    page._dialog.reject()
+    assert page.title.text() == "Editado" and page._dialog is None
+    page.new_entry()
+    page._dialog.confirm_button.click()
+    assert page.title.text() == "" and page.list.currentRow() == -1
+    assert set(stored(page)) == {BANK.title, MAIL.title}
+
+
+def test_change_in_another_window_is_merged_not_lost(page):
+    page.list.setCurrentRow(0)
+    other = Vault(page.ctx.data, params=MINIMUM)
+    other.unlock(MASTER)
+    entry = next(e for e in other.entries() if e.title == BANK.title)
+    other.update(ui.replace(entry, password="mais-nova"))
+    page.username.setText("meu.usuario")
+    page.save_entry()
+    assert "outra janela" in page.status.text()
+    assert page.item_password.text() == "mais-nova" and page.username.text() == "meu.usuario"
+    page.save_entry()
+    saved = stored(page)[BANK.title]
+    assert (saved.username, saved.password) == ("meu.usuario", "mais-nova")
+
+
+def test_unreadable_items_are_counted(make_page):
+    data = filled(MemoryData(), BANK, MAIL)
+    item_id, record = data.items("registros")[0]
+    data.put("registros", item_id, record | {"c": record["n"]})
+    page = make_page(data)
+    open_vault(page)
+    assert page.list.count() == 1 and page.unreadable.text().startswith("1 item(ns)")
+
+
+def test_locking_with_everything_on_screen_leaves_nothing(page):
+    page.search.setText("banco")
+    page.list.setCurrentRow(0)
+    page.notes.setPlainText(BANK.notes + " editado")
+    page.new_entry()  # abre a pergunta
+    assert BANK.password in everything(page)
+    page.lock()
+    assert_locked(page)
+    assert page.search.text() == "" and page._dialog is None
+
+
+def test_header_changed_elsewhere_locks_the_screen(page):
+    header = page.ctx.data.get("cofre")
+    page.list.setCurrentRow(0)
+    page.username.setText("x")
+    page.ctx.data.set("cofre", header | {"id": "0" * 32})
+    page.save_entry()
+    assert_locked(page)
+    assert "mudou" in page.status.text()
+
+
+def test_lock_during_a_save_says_if_it_was_saved(page):
+    page.ctx.runner.hold = True
+    fill(page, Entry("", "Terceiro"))
+    page.save_entry()
+    assert not page.content.isEnabled() and page.lock_button.isEnabled()
+    deliver = page.ctx.runner.start()
+    time.sleep(0.5)  # a gravação terminou, mas a tela ainda não soube
+    page.lock()
+    deliver()
+    assert_locked(page)
+    assert "salvo antes do bloqueio" in page.status.text() and page.ctx.changes == [1]
+    assert "Terceiro" in stored(page) and "Terceiro" not in everything(page)
