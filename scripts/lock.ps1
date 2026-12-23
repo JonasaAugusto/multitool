@@ -11,7 +11,11 @@ $env:UV_SYSTEM_CERTS = "1"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 $tools = Get-ChildItem featherbox\tools -Directory |
-    Where-Object { Test-Path (Join-Path $_.FullName "requirements.txt") } |
+    # Requisitos só com comentário não geram extra, e o uv recusa um extra que não existe.
+    Where-Object {
+        $file = Join-Path $_.FullName "requirements.txt"
+        (Test-Path $file) -and (Select-String -Path $file -Pattern '^\s*[^#\s-]' -Quiet)
+    } |
     ForEach-Object { "--extra", $_.Name }
 $common = "--generate-hashes", "--python-version", "3.12", "--python-platform", "windows",
     "--exclude-newer", $ExcludeNewer, "--custom-compile-command", "scripts/lock.ps1",
