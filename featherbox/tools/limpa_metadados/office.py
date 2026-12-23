@@ -94,6 +94,7 @@ _NAMES = {
     "HyperlinkBase": "Endereço de base dos links",
 }
 Check = Callable[[], None]
+Start = Callable[[str, dict[str, str]], None]
 
 
 # -- ZIP ---------------------------------------------------------------------
@@ -216,19 +217,15 @@ def _part_name(attributes: dict[str, str]) -> str:
 class _Reader:
     """Recebe o XML em fluxo, sem montar a árvore, e recusa DOCTYPE antes das entidades."""
 
-    def __init__(self, start: Callable[[str, dict[str, str]], None]) -> None:
-        self._start, self.depth, self.root = start, 0, ""
+    def __init__(self, start: Start, text: Callable[[str], None] = lambda _: None) -> None:
+        self._start, self.data, self.root = start, text, ""
 
     def doctype(self, *_details: Any) -> None:
         raise CleanError(_DOCTYPE)
 
     def start(self, tag: str, attributes: dict[str, str]) -> None:
-        self.depth += 1
         self.root = self.root or tag
         self._start(tag, attributes)
-
-    def end(self, _tag: str) -> None:
-        self.depth -= 1
 
     def close(self) -> str:
         return self.root
@@ -245,9 +242,9 @@ def _attributes(data: bytes) -> list[tuple[str, dict[str, str]]]:
     return found[1:]
 
 
-def _parse(data: bytes, start: Callable[[str, dict[str, str]], None]) -> str:
+def _parse(data: bytes, start: Start, text: Callable[[str], None] = lambda _: None) -> str:
     """Percorre o XML e devolve o nome da raiz."""
-    parser = ElementTree.XMLParser(target=_Reader(start))
+    parser = ElementTree.XMLParser(target=_Reader(start, text))
     try:
         parser.feed(data)
         return parser.close()
@@ -453,6 +450,144 @@ def _verify(
         raise CleanError(_NOT_VERIFIED)
 
 
+# Partes que são outro arquivo ou guardam dados próprios: contadas pelo nome.
+_PARTS = (
+    (r".*/vbaproject\.bin", "Macros"),
+    (r".*/activex/activex\d*\.xml", "Controle ActiveX"),
+    (r"customxml/item\d+\.xml", "Dados XML personalizados"),
+    (r".*/printersettings/.*", "Configuração de impressora, que pode ter o nome dela"),
+    (r"docmetadata/labelinfo\.xml", "Rótulo de confidencialidade da empresa"),
+    (r"xl/connections\.xml", "Conexões com fontes de dados"),
+    (r"ppt/notesslides/[^/]*\.xml", "Anotações do apresentador"),
+)
+# Só dados das células e aparência; podem ser enormes e não dizem quem fez o quê.
+_PLAIN = re.compile(
+    r"xl/(worksheets/[^/]*|sharedstrings|styles|calcchain|pivotcache/pivotcacherecords\d*)\.xml"
+    r"|.*/theme/[^/]*"
+)
+
+
+class _Look:
+    """O que se achou no XML do documento."""
+
+    def __init__(self) -> None:
+        self.comments: Counter[str] = Counter()  # por autor, ou pelo número dele em ``people``
+        self.revisions: Counter[str] = Counter()
+        self.people: dict[str, str] = {}
+        self.counts: Counter[str] = Counter()
+        self.items: list[Finding] = []
+        self._authors: list[str] = []  # numerados dentro de cada parte do XLSX
+        self._cells: list[str] = []
+        self._open = False
+
+    def part(self, kind: str, data: bytes) -> None:
+        self._authors, self._cells, self._open = [], [], False
+        look = {"docx": self._word, "xlsx": self._excel, "pptx": self._powerpoint}[kind]
+
+        def start(tag: str, attributes: dict[str, str]) -> None:
+            self._open = False
+            values = {_local(key): value for key, value in attributes.items()}
+            name = _local(tag)
+            if name in ("docPr", "cNvPr") and values.get("descr"):
+                self.counts["Texto alternativo de imagem"] += 1
+            look(name, values)
+
+        _parse(data, start, self._text)
+        for number in self._cells:
+            known = number.isdecimal() and int(number) < len(self._authors)
+            author = self._authors[int(number)].strip() if known else ""
+            if not author.startswith("tc="):  # cópia de um comentário em conversa, já contado
+                self.comments[author] += 1
+
+    def _text(self, text: str) -> None:
+        if self._open:
+            self._authors[-1] += text
+
+    def _word(self, name: str, values: dict[str, str]) -> None:
+        if name == "person":
+            self.people[f"pessoa {len(self.people)}"] = values.get("author", "")
+        elif name == "comment":
+            self.comments[values.get("author", "")] += 1
+        elif "author" in values:  # inserção, exclusão, mudança de formato ou de tabela
+            self.revisions[values["author"]] += 1
+        elif name == "rsid":
+            self.counts["Código de sessão de edição (rsid)"] += 1
+        elif name == "docVar":
+            self.items.append(Finding("Variável do documento", values.get("name", "")))
+
+    def _excel(self, name: str, values: dict[str, str]) -> None:
+        if name == "author":
+            self._authors.append("")
+            self._open = True
+        elif name == "comment":
+            self._cells.append(values.get("authorId", ""))
+        elif name == "threadedComment":
+            self.comments[values.get("personId", "")] += 1
+        elif name == "person":
+            self.people[values.get("id", "")] = values.get("displayName", "")
+        elif name == "sheet" and values.get("state") in ("hidden", "veryHidden"):
+            self.items.append(Finding("Planilha oculta", values.get("name", "")))
+        elif name == "absPath":
+            self.items.append(Finding("Pasta em que foi salvo", values.get("url", "")))
+        elif name == "header" and "userName" in values:
+            self.revisions[values["userName"]] += 1
+        elif name == "fileSharing" and values.get("userName"):
+            self.items.append(Finding("Quem protegeu o arquivo", values["userName"]))
+        elif name == "pivotCacheDefinition" and values.get("refreshedBy"):
+            self.items.append(Finding("Quem atualizou a tabela dinâmica", values["refreshedBy"]))
+
+    def _powerpoint(self, name: str, values: dict[str, str]) -> None:
+        if name in ("cmAuthor", "author"):
+            self.people[values.get("id", "")] = values.get("name", "")
+        elif name == "cm":
+            self.comments[values.get("authorId", "")] += 1
+        elif name == "sld" and values.get("show") in ("0", "false"):
+            self.counts["Slide oculto"] += 1
+
+    def links(self, data: bytes) -> None:
+        for _tag, attributes in _attributes(data):
+            target = attributes.get("Target", "")
+            web = attributes.get("Type", "").endswith("/hyperlink") and re.match(
+                r"(?i)(https?|mailto):", target
+            )
+            if attributes.get("TargetMode") == "External" and not web:
+                self.items.append(Finding("Vínculo externo", target))
+
+    def findings(self) -> list[Finding]:
+        found = []
+        for title, authors in (("Comentários", self.comments), ("Revisões", self.revisions)):
+            for author, count in authors.items():
+                person = self.people.pop(author, author)
+                detail = f"{count}, de {person}" if person else str(count)
+                found.append(Finding(title, detail))
+        used = {finding.detail.partition(", de ")[2] for finding in found}
+        people = [name for name in dict.fromkeys(self.people.values()) if name not in used]
+        found += [Finding("Pessoa na lista de autores", name) for name in people if name]
+        found += self.items
+        return found + [Finding(name, str(count)) for name, count in self.counts.items()]
+
+
+def _examine(copy: _Package) -> list[Finding]:
+    look = _Look()
+    for entry in copy.entries:
+        name = entry.filename.lower()
+        if entry.is_dir():
+            continue
+        if "/embeddings/" in name and not name.endswith(".rels"):
+            title = "Arquivo incorporado, com os metadados dele"
+            look.items.append(Finding(title, entry.filename.rpartition("/")[2]))
+        look.counts.update(title for part, title in _PARTS if re.fullmatch(part, name))
+        if not _is_xml(name) or name == _TYPES.lower() or _PLAIN.fullmatch(name):
+            continue
+        if entry.file_size > MAX_XML:
+            look.items.append(Finding("Parte grande demais para ser examinada", entry.filename))
+        elif name.endswith(".rels"):
+            look.links(copy.read(entry.filename))
+        elif name.startswith(("word/", "xl/", "ppt/")) and not name.endswith(".vml"):
+            look.part(copy.kind, copy.read(entry.filename))
+    return look.findings()
+
+
 def _remaining(copy: _Package) -> list[Finding]:
     """O que continua no arquivo gravado e pode identificar alguém."""
     counts: Counter[str] = Counter()
@@ -468,7 +603,7 @@ def _remaining(copy: _Package) -> list[Finding]:
             raise CleanError("A conferência ainda achou dados numa imagem do documento.")
         refused += result.refused
         counts.update(result.remaining)
-    found = _pictures(counts)
+    found = _examine(copy) + _pictures(counts)
     if refused:
         text = _amount(refused, "arquivo", "arquivos")
         found.append(Finding("Imagem ou mídia que não foi limpa por dentro", text))

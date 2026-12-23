@@ -236,6 +236,122 @@ def test_pictures_are_cleaned_and_the_refused_ones_listed(tmp_path):
     }
 
 
+# -- o que restou ------------------------------------------------------------
+def remaining(tmp_path, kind, extra):
+    data = packed(parts(kind, extra))
+    before, (result, report) = unpacked(data), clean(tmp_path, kind, data)
+    after = unpacked(result)
+    assert all(after[name] == before[name] for name in extra)
+    return {(finding.name, finding.detail) for finding in report.remaining}
+
+
+def test_plain_documents_leave_nothing_behind(tmp_path):
+    for kind in KINDS:
+        assert remaining(tmp_path, kind, {}) == set()
+
+
+def test_word_comments_revisions_and_the_rest_are_listed(tmp_path):
+    w = f'xmlns:w="{W}"'
+    change = '<w:{0} w:id="1" w:author="{1}" w:date="2024-01-31T12:00:00Z"/>'
+    link = f"{OFFICE}/relationships/"
+    found = remaining(
+        tmp_path,
+        "docx",
+        {
+            "word/comments.xml": f'<w:comments {w}><w:comment w:id="0" w:author="Fulana Teste"/>'
+            '<w:comment w:id="1" w:author="Fulana Teste"/><w:comment w:id="2"/></w:comments>',
+            "word/header1.xml": f"<w:hdr {w}>{change.format('ins', 'Beltrano')}"
+            f"{change.format('del', 'Beltrano')}</w:hdr>",
+            "word/people.xml": '<x:people xmlns:x="u"><x:person x:author="Fulana Teste"/>'
+            '<x:person x:author="Sicrana"/></x:people>',
+            "word/settings.xml": f'<w:settings {w}><w:rsids><w:rsid w:val="00A1"/></w:rsids>'
+            '<w:docVars><w:docVar w:name="Cliente" w:val="x"/></w:docVars></w:settings>',
+            "word/_rels/settings.xml.rels": rels(
+                (link + "attachedTemplate", "file:///C:/Users/fulana/m.dotx", "External"),
+                (link + "hyperlink", "https://exemplo.invalid", "External"),
+                (link + "image", "media/a.png"),
+            ),
+            "word/embeddings/tabela.xlsx": b"outro arquivo",
+            "customXml/item1.xml": "<a/>",
+            "docMetadata/LabelInfo.xml": "<a/>",
+        },
+    )
+    assert found == {
+        ("Comentários", "2, de Fulana Teste"),
+        ("Comentários", "1"),
+        ("Revisões", "2, de Beltrano"),
+        ("Pessoa na lista de autores", "Sicrana"),
+        ("Código de sessão de edição (rsid)", "1"),
+        ("Variável do documento", "Cliente"),
+        ("Vínculo externo", "file:///C:/Users/fulana/m.dotx"),
+        ("Arquivo incorporado, com os metadados dele", "tabela.xlsx"),
+        ("Dados XML personalizados", "1"),
+        ("Rótulo de confidencialidade da empresa", "1"),
+    }
+
+
+def test_excel_comments_hidden_sheets_and_folder_are_listed(tmp_path):
+    workbook = KINDS["xlsx"][2]["xl/workbook.xml"]
+    extra = (
+        '<x:absPath xmlns:x="u" url="C:\\Users\\fulana\\"/><sheets>'
+        '<sheet name="Salários" sheetId="2" state="veryHidden"/>'
+    )
+    found = remaining(
+        tmp_path,
+        "xlsx",
+        {
+            "xl/workbook.xml": workbook.replace("<sheets>", extra),
+            "xl/comments1.xml": f'<comments xmlns="{S}"><authors><author>Fulana &amp; Cia</author>'
+            '<author>tc={1}</author></authors><commentList><comment ref="A1" authorId="0"/>'
+            '<comment ref="A2" authorId="1"/></commentList></comments>',
+            "xl/threadedComments/threadedComment1.xml": '<t xmlns="u">'
+            '<threadedComment ref="A2" personId="{P}"/></t>',
+            "xl/persons/person.xml": '<l xmlns="u"><person displayName="Beltrano" id="{P}"/></l>',
+            "xl/pivotCache/pivotCacheDefinition1.xml": f'<pivotCacheDefinition xmlns="{S}" '
+            'refreshedBy="Sicrana"/>',
+        },
+    )
+    assert found == {
+        ("Pasta em que foi salvo", "C:\\Users\\fulana\\"),
+        ("Planilha oculta", "Salários"),
+        ("Comentários", "1, de Fulana & Cia"),
+        ("Comentários", "1, de Beltrano"),
+        ("Quem atualizou a tabela dinâmica", "Sicrana"),
+    }
+
+
+def test_powerpoint_comments_notes_and_hidden_slides_are_listed(tmp_path):
+    p = f'xmlns:p="{P}"'
+    found = remaining(
+        tmp_path,
+        "pptx",
+        {
+            "ppt/commentAuthors.xml": f'<p:cmAuthorLst {p}><p:cmAuthor id="0" name="Fulana"/>'
+            '<p:cmAuthor id="1" name="Beltrano"/></p:cmAuthorLst>',
+            "ppt/comments/comment1.xml": f'<p:cmLst {p}><p:cm authorId="0"/></p:cmLst>',
+            "ppt/slides/slide2.xml": f'<p:sld {p} show="0"><p:cNvPr id="1" name="a" '
+            'descr="C:/Users/fulana/foto.jpg"/></p:sld>',
+            "ppt/notesSlides/notesSlide1.xml": f"<p:notes {p}/>",
+        },
+    )
+    assert found == {
+        ("Comentários", "1, de Fulana"),
+        ("Pessoa na lista de autores", "Beltrano"),
+        ("Slide oculto", "1"),
+        ("Texto alternativo de imagem", "1"),
+        ("Anotações do apresentador", "1"),
+    }
+
+
+def test_part_too_big_to_examine_is_copied_and_listed(tmp_path, monkeypatch):
+    monkeypatch.setattr(office, "MAX_XML", 2000)
+    monkeypatch.setattr(office._Package.read, "__defaults__", (2000,))
+    notes = {"word/footnotes.xml": f'<w:footnotes xmlns:w="{W}">{" " * 3000}</w:footnotes>'}
+    assert remaining(tmp_path, "docx", notes) == {
+        ("Parte grande demais para ser examinada", "word/footnotes.xml")
+    }
+
+
 # -- arquivo hostil ----------------------------------------------------------
 def test_macros_old_formats_and_password_are_explained(tmp_path):
     macro = "application/vnd.ms-word.document.macroEnabled.main+xml"
