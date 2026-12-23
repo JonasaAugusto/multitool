@@ -7,6 +7,7 @@ levada para outro projeto com um comando. Modelos prontos:
 - `qr_code`: caso simples, gera um arquivo;
 - `proofreader`: usa IA recebida por parâmetro;
 - `ping`: dados salvos e serviço em segundo plano;
+- `cofre_senhas`: senhas, com bloqueio automático e cópia protegida;
 - `transcricao`: modelo local, download e processo separado.
 
 ## Regras para trabalho em paralelo
@@ -303,9 +304,12 @@ Outra ferramenta que precise disso exige mudar este contrato antes do código.
 | `chunks` | `split_text`: divide sem perder nada e sem cortar bloco de código |
 | `textdiff` | `diff` e `apply`: mudanças para aceitar uma a uma, até 100 mil caracteres e 5 mil linhas |
 | `sensitive` | `find_sensitive`: aponta segredos antes do envio; é aviso, não garantia |
+| `passwords` | `generate` (sorteio seguro) e `check_new` (regra para senha nova); sem Qt |
 | `ocr` | texto de imagens, sem internet, em processo separado |
 | `transcription` | motor Whisper em processo separado (`runner`, `model`, `audio`, `system`, `cuda`) |
 | `qt.widgets`, `qt.dialogs`, `qt.icons`, `qt.theme` | peças de tela; só em `ui.py` |
+| `qt.password_field` | `PasswordField`: campo com botão de mostrar; `take()` lê e esvazia, `wipe()` só esvazia |
+| `qt.clipboard` | `SecretClipboard`: copia um segredo fora do histórico do Windows e o apaga no fim do prazo |
 | `qt.ai_panel` | `AIPanel`: privacidade, enviar, cancelar, andamento e tokens |
 | `qt.host` | `StandaloneContext` e `run_page`: a tela fora do app |
 
@@ -406,7 +410,7 @@ def saved(data: DataStore) -> list[tuple[str, dict]]:
   backups de quem já usa dependem deles. Precisa de outro formato? Continue lendo o antigo.
   `tests/test_dados_salvos.py` confere isso com um backup da v0.1; nunca o altere.
 - Só guarde o que o usuário mandou guardar, e diga na tela onde fica. **`JsonData` não é cifrado**:
-  não guarde senhas nele, e avise na ajuda do `--dados`.
+  avise na ajuda do `--dados`. Senha só entra nele já cifrada pela ferramenta, como no `cofre_senhas`.
 - Um backup pode trocar os dados com a tela aberta. Recarregue e cancele a inscrição ao sair:
 
 ```text
@@ -423,6 +427,33 @@ self._unsubscribe()  # no shutdown()
   trava não passa pela sincronização (OneDrive, Dropbox), e em pasta de rede depende do servidor.
 - Na tela avulsa, `--dados arquivo.json` abre com `StandaloneContext("minha_tool",
   data=JsonData(caminho))`; sem a opção, nada vai para o disco. Exemplo: o fim de `ping/ui.py`.
+
+## Senhas e segredos
+
+Vale para senha, chave, token e texto decifrado:
+
+- **Linha de comando:** a senha vem de `getpass`, que não a mostra, ou da entrada padrão, por uma opção
+  explícita. Nunca por argumento nem por variável de ambiente criada pela ferramenta: outros programas
+  e o histórico do terminal os veem. A chave da API de IA continua como em [IA](#ia).
+- **Tela:** `PasswordField`, lido com `take()` ao usar. No `shutdown()`, chame `wipe()` nos campos.
+- **Copiar:** sempre `SecretClipboard`. A cópia comum vai para o histórico do Windows (Win+V) e pode ir
+  para a nuvem. Chame `clear_now()` no `shutdown()`: o prazo só corre enquanto a tela existir.
+- **Gravar:** nada decifrado passa por `ctx.files.create`, `writing`, `adopt` ou `temp_dir`, que deixam
+  cópia legível na Lixeira ou na pasta temporária. Use `ctx.files.saving_to`, no destino que o usuário
+  escolheu.
+- **`on_error` é obrigatório** em todo `ctx.run_async`: sem ele, o app registra a exceção inteira, com
+  o que houver na mensagem.
+- **Mensagens de erro e log sem o valor.** De um erro inesperado, mostre e registre só o tipo:
+  `type(error).__name__`.
+- Segredo também não vai para `repr`, nome de arquivo, `ctx.settings`, `[params]` nem IA. Se o texto
+  que o usuário manda para a IA pode ter um, confira antes com `find_sensitive`.
+- Criptografia só com `cryptography` e formato já publicado; sorteio, com `secrets`, nunca `random`.
+- Senha criada pelo usuário passa por `check_new`, e a tela avisa, antes, que senha perdida não tem
+  recuperação.
+
+`tests/test_seguranca_fase3.py` usa as ferramentas de segurança com segredos inventados e os procura no
+log, na Lixeira, no banco, nas pastas temporárias e no backup decifrado. Ferramenta nova que lide com
+segredos entra nele: quem integra faz isso.
 
 ## Serviço em segundo plano
 
