@@ -7,10 +7,10 @@ import io
 import json
 import re
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from featherbox.services.deepseek import DeepSeekError
+from featherbox_kit.ai import AIClient, AIResponseError, Usage, parse_json
 
 MAX_PROMPT_CHARS = 8_000
 MAX_RECORDS = 500
@@ -43,6 +43,7 @@ class FakeDataError(ValueError):
 class Reply:
     message: str
     records: list[dict[str, Any]] = field(default_factory=list)
+    usage: Usage = Usage()
 
 
 @dataclass
@@ -112,15 +113,17 @@ def parse_reply(data: Any) -> Reply:
     return Reply(message, records)
 
 
-async def generate(client: Any, model: str, messages: list[dict[str, str]]) -> Reply:
+async def generate(client: AIClient, model: str | None, messages: list[dict[str, str]]) -> Reply:
+    """Envia o pedido à IA. ``model`` None usa o modelo padrão do cliente."""
     try:
-        data = await client.chat_json(messages, model=model)
-    except DeepSeekError as error:
+        result = await client.chat(messages, model=model, json_mode=True)
+        data = parse_json(result)
+    except AIResponseError as error:
         if "cortada" in str(error):
             hint = "A resposta foi cortada. Peça menos registros ou campos."
             raise FakeDataError(hint) from error
         raise
-    return parse_reply(data)
+    return replace(parse_reply(data), usage=result.usage)
 
 
 def to_json(records: list[dict[str, Any]]) -> str:
