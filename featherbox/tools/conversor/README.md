@@ -23,7 +23,8 @@ resultado não ficar menor, nada é gerado e a tela explica.
 
 ## Dependências
 
-- Python (`requirements.txt`): Pillow (MIT-CMU), pypdf (BSD), pypdfium2 (Apache-2.0/BSD, inclui o
+- Python (`requirements.txt`): Pillow (MIT-CMU), pypdf (BSD), cryptography (Apache-2.0/BSD, que o
+  pypdf usa em PDF cifrado com AES), pypdfium2 (Apache-2.0/BSD, inclui o
   PDFium), python-docx (MIT, usa lxml, BSD), reportlab (BSD), markdown-it-py (MIT).
 - **ffmpeg** (programa externo, só para áudio e vídeo; não acompanha o app):
   `winget install --id Gyan.FFmpeg -e`. As compilações completas do ffmpeg são GPL; o app apenas

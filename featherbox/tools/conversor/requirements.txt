@@ -1,3 +1,4 @@
+cryptography==50.0.2  # o pypdf precisa dele para abrir PDF cifrado com AES
 pillow==13.0.0
 pypdf==7.0.1
 pypdfium2==5.15.2

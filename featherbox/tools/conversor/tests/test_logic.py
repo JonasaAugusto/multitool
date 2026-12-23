@@ -317,3 +317,21 @@ def test_worker_leaves_ctrl_c_to_the_main_program(tmp_path):
     finally:
         signal.signal(signal.SIGINT, before)
     assert messages.get_nowait() == ("done", str(tmp_path / "s.md"))
+
+
+# AES-256 depende do pacote cryptography, que o pypdf não instala sozinho.
+@pytest.mark.parametrize("algorithm", ["RC4-128", "AES-128", "AES-256"])
+def test_encrypted_pdf(tmp_path, algorithm):
+    from pypdf import PdfWriter
+
+    for name, password in (("aberto", ""), ("fechado", "segredo")):
+        writer = PdfWriter()
+        writer.add_blank_page(100, 100)
+        writer.encrypt(password, owner_password="dono", algorithm=algorithm)
+        source = tmp_path / f"{name}.pdf"
+        writer.write(source)
+        with pytest.raises(logic.ConversionError, match="protegido por senha"):
+            run(tmp_path, [source], "pdf", mode="compactar")
+    with pytest.raises(logic.ConversionError, match="protegido por senha"):
+        run(tmp_path, [tmp_path / "fechado.pdf"], "png")
+    assert run(tmp_path, [tmp_path / "aberto.pdf"], "png").path.stat().st_size > 0
