@@ -30,6 +30,15 @@ def check_destination(destination: Path, *, replace: bool = False) -> None:
         raise FileError(f"{destination} não é um arquivo comum e não pode ser trocado.")
 
 
+def same_file(first: Path, second: Path) -> bool:
+    """Se os dois caminhos são o mesmo arquivo, mesmo que um deles (ou os dois) não exista."""
+    try:
+        return os.path.samefile(first, second)
+    except OSError:  # um dos dois não existe
+        first, second = Path(first).resolve(), Path(second).resolve()
+        return os.path.normcase(first) == os.path.normcase(second)
+
+
 @contextlib.contextmanager
 def saving_to(destination: Path, *, replace: bool = False) -> Iterator[Path]:
     """Entrega um caminho parcial, na pasta e com a extensão do destino, para gravar nele.

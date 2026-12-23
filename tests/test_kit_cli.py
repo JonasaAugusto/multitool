@@ -12,9 +12,24 @@ from pathlib import Path
 import pytest
 
 from featherbox_kit import cli
-from featherbox_kit.files import FileError, saving_to
+from featherbox_kit.files import FileError, same_file, saving_to
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+# -- same_file -----------------------------------------------------------------
+def test_same_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    original, other = tmp_path / "a.txt", tmp_path / "b.txt"
+    original.write_bytes(b"x")
+    assert same_file(original, Path("a.txt")) and same_file("pasta/../a.txt", original)
+    assert not same_file(original, other)
+    other.write_bytes(b"x")  # mesmo conteúdo não é o mesmo arquivo
+    assert not same_file(original, other)
+    os.link(original, tmp_path / "atalho.txt")
+    assert same_file(original, tmp_path / "atalho.txt")
+    assert same_file("novo.txt", tmp_path / "novo.txt")  # nenhum dos dois existe
+    assert same_file("NOVO.txt", "novo.txt") is (os.name == "nt")
 
 
 # -- saving_to -----------------------------------------------------------------
