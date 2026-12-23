@@ -11,8 +11,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from featherbox.tools.qr_batch import payloads
-from featherbox.tools.qr_batch.payloads import PayloadError
+from . import payloads
+from .payloads import PayloadError
 
 KINDS = ("wifi", "vcard", "pix")
 FORMATS = ("png", "svg")
