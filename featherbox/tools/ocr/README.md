@@ -60,13 +60,13 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         picture = Path(folder) / "aviso.png"
         image = Image.new("RGB", (760, 120), "white")
-        font = ImageFont.load_default(40)
-        ImageDraw.Draw(image).text((30, 35), "Reunião de manutenção às 14h", "black", font)
+        font = ImageFont.load_default(40)  # a fonte que vem no Pillow não tem acentos
+        ImageDraw.Draw(image).text((30, 35), "Total do recibo: R$ 1.234,56", "black", font)
         image.save(picture)
 
         documents = logic.extract([picture])
         text = logic.to_text(documents)
-        assert "manutenção" in text
+        assert "1.234,56" in text
         print(text)
 
         try:
