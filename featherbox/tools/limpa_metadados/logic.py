@@ -9,7 +9,7 @@ from typing import Any
 
 from featherbox_kit.files import same_file
 
-from . import images, office, pdf
+from . import images, media, office, pdf
 from .report import Cancelled, CleanError, Report
 
 EXTENSIONS = {
@@ -23,6 +23,8 @@ EXTENSIONS = {
 }
 NAMES = {"jpeg": "JPEG", "png": "PNG", "webp": "WebP", "pdf": "PDF"}
 NAMES |= {"docx": "DOCX", "xlsx": "XLSX", "pptx": "PPTX"}
+EXTENSIONS |= {kind: (f".{kind}",) for kind in media.FORMATS}
+NAMES |= {kind: kind.upper() for kind in media.FORMATS} | {"webm": "WebM", "opus": "Opus"}
 MACROS = (".docm", ".xlsm", ".pptm", ".dotm", ".xltm", ".xlsb", ".potm", ".ppsm")
 OLD = (".doc", ".xls", ".ppt", ".dot", ".pps")
 
@@ -40,7 +42,7 @@ def clean(source: Path, partial: Path, *, accept_loss: bool = False, cancel: Any
     definitivo se nada falhar. Em erro (``CleanError``) ou cancelamento, ele é apagado.
     ``cancel`` é um ``threading.Event``. ``accept_loss`` aceita a perda que ``NeedsConsent`` avisa,
     como a da assinatura digital; imagens nunca a pedem. PDF é limpo em outro processo: o programa
-    que chama precisa da guarda ``if __name__ == "__main__":``.
+    que chama precisa da guarda ``if __name__ == "__main__":``. Áudio e vídeo usam o ffmpeg.
     """
     source, partial = Path(source), Path(partial)
 
@@ -59,6 +61,8 @@ def clean(source: Path, partial: Path, *, accept_loss: bool = False, cancel: Any
                 return pdf.clean_pdf(source, partial, accept_loss=accept_loss, cancel=cancel)
             if kind in ("docx", "xlsx", "pptx"):
                 return office.clean_office(source, partial, accept_loss=accept_loss, check=check)
+            if kind in media.FORMATS:
+                return media.clean_media(source, partial, kind, cancel)
             return images.clean_image(source, partial, check)
         except BaseException:
             with contextlib.suppress(OSError):
@@ -81,12 +85,15 @@ def identify(source: Path) -> str:
         raise CleanError(f"{source.name} não existe ou não é um arquivo comum.")
     if source.stat().st_size == 0:
         raise CleanError(f"{source.name} está vazio.")
-    if source.stat().st_size > images.MAX_BYTES:
-        raise CleanError(f"{source.name} passa do limite de 500 MB.")
+    suffix = source.suffix.lower()
     with source.open("rb") as stream:
         head = stream.read(1024)
-    kind = "pdf" if b"%PDF-" in head else images.detect(head[:12])
-    suffix = source.suffix.lower()
+    kind = "pdf" if b"%PDF-" in head else images.detect(head[:12]) or media.detect(head, suffix)
+    limit, amount = (
+        (media.MAX_BYTES, "20 GB") if kind in media.FORMATS else (images.MAX_BYTES, "500 MB")
+    )
+    if source.stat().st_size > limit:
+        raise CleanError(f"{source.name} passa do limite de {amount}.")
     if suffix in MACROS:
         raise CleanError(
             "Arquivos do Office com macros não são aceitos. Salve uma cópia sem macros, como "
