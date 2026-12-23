@@ -1,0 +1,145 @@
+"""Parte rápida do portão de exportação: sem rede e sem ambiente virtual.
+
+A prova completa é ``python scripts/portao_exportacao.py``.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from featherbox import export
+from featherbox.core.registry import ToolRegistry
+
+
+def _load_gate():
+    file = export.ROOT / "scripts" / "portao_exportacao.py"
+    spec = importlib.util.spec_from_file_location("portao_exportacao", file)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+gate = _load_gate()
+
+
+@pytest.fixture
+def repo(fake_repo):
+    """Repositório fictício com a lista de pendentes vazia."""
+    fake_repo.write(fake_repo.root, {"scripts/ferramentas_pendentes.txt": "# nenhuma\n"})
+    return fake_repo
+
+
+def test_every_tool_is_pending_or_exportable():
+    assert gate.list_problems() == []
+
+
+def test_gate_sees_the_same_tools_as_the_app():
+    assert set(export.discover()) == set(ToolRegistry().manifests)
+
+
+def test_logic_requirements_never_bring_pyside():
+    waiting = gate.pending()
+    for tool_id, folder in export.discover().items():
+        if tool_id not in waiting:
+            result = export.closure(folder, export.ROOT / export.KIT)
+            names = [r.name for r in (*result.logic.requirements, *result.tests.requirements)]
+            assert not [n for n in names if n.startswith(("pyside6", "shiboken6"))], tool_id
+
+
+def test_kit_modules_can_all_be_exported(repo):
+    """Import do app ou pacote fora da tabela no kit aparece aqui, antes de travar alguém."""
+    kit = export.ROOT / export.KIT
+    names = [
+        ".".join((export.KIT, *file.relative_to(kit).with_suffix("").parts))
+        for file in kit.rglob("*.py")
+        if file.name != "__init__.py"
+    ]
+    screen = [n for n in names if n.startswith(f"{export.KIT_QT}.")]
+    logic = [n for n in names if n not in screen]
+    repo.write(
+        repo.tool,
+        {
+            "logic.py": "".join(f"import {n}\n" for n in logic) + "shout = str.upper\n",
+            "ui.py": "".join(f"import {n}\n" for n in screen),
+        },
+    )
+    assert export.check(repo.tool, kit) == []
+
+
+def test_converted_tool_passes(repo):
+    assert gate.list_problems(repo.root) == []
+
+
+def test_new_tool_out_of_format_fails(repo):
+    repo.write(repo.root / "featherbox/tools/nova", {"tool.toml": 'id = "nova"\n'})
+    found = gate.list_problems(repo.root)
+    assert "nova/logic.py: arquivo obrigatório ausente" in found
+    repo.write(repo.root, {"scripts/ferramentas_pendentes.txt": "nova  # em conversão\n"})
+    assert gate.list_problems(repo.root) == []
+
+
+def test_pending_id_without_folder_fails(repo, capsys):
+    repo.write(repo.root, {"scripts/ferramentas_pendentes.txt": "demo\nsumiu\n"})
+    message = "ferramentas_pendentes.txt: sumiu não existe em featherbox/tools"
+    assert gate.list_problems(repo.root) == [message]
+    assert gate.main([], repo.root) == 1
+    assert message in capsys.readouterr().out
+
+
+def test_pyside_added_to_the_logic_of_a_converted_tool_fails(repo, capsys):
+    logic = repo.tool / "logic.py"
+    logic.write_text("import PySide6\n" + logic.read_text("utf-8"), "utf-8")
+    assert gate.list_problems(repo.root) == [
+        "demo/logic.py:1: importa PySide6; só a tela (ui.py) pode"
+    ]
+    assert gate.main([], repo.root) == 1
+    assert "demo/logic.py:1: importa PySide6" in capsys.readouterr().out
+
+
+def test_gate_discovers_converted_tools_and_accepts_pending_ones_by_name(repo, monkeypatch):
+    checked = []
+    monkeypatch.setattr(gate, "verify", lambda tool_id, *_a, **_k: checked.append(tool_id) or True)
+    assert gate.main([], repo.root) == 0
+    repo.write(repo.root, {"scripts/ferramentas_pendentes.txt": "demo\n"})
+    assert gate.main([], repo.root) == 0
+    assert checked == ["demo"]
+    assert gate.main(["demo"], repo.root) == 0
+    assert checked == ["demo", "demo"]
+
+
+def test_environment_of_the_gate_has_no_secrets(monkeypatch):
+    removed = ("PYTHONPATH", "VIRTUAL_ENV", "FEATHERBOX_X", "DEEPSEEK_API_KEY", "OUTRA_API_KEY")
+    for name in removed:
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setenv("UV_CACHE_DIR", "x")
+    env = {name.upper() for name in gate.clean_environment()}
+    assert not env & set(removed)
+    assert {"PATH", "UV_CACHE_DIR"} <= env
+
+
+def test_step_failure_and_timeout_stop_the_gate(tmp_path, monkeypatch):
+    env = gate.clean_environment()
+    with pytest.raises(gate.GateError, match="código 3\nmotivo"):
+        gate.run("etapa", [sys.executable, "-c", "print('motivo'); exit(3)"], tmp_path, env)
+    monkeypatch.setattr(gate, "TIMEOUT", 0.5)
+    with pytest.raises(gate.GateError, match="passou de"):
+        gate.run("etapa", [sys.executable, "-c", "import time; time.sleep(60)"], tmp_path, env)
+
+
+def test_temporary_folders_are_removed_unless_asked(repo, tmp_path, monkeypatch):
+    work = tmp_path / "trabalho"
+
+    def mkdtemp(prefix):
+        work.mkdir()
+        return str(work)
+
+    monkeypatch.setattr(gate, "tempfile", SimpleNamespace(mkdtemp=mkdtemp))
+    monkeypatch.setattr(gate, "_verify", lambda *_a: None)
+    assert gate.verify("demo", repo.root)
+    assert not work.exists()
+    assert gate.verify("demo", repo.root, keep=True)
+    assert work.exists()
