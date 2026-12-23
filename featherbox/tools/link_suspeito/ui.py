@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from featherbox_kit.qt.ai_panel import AIPanel
 from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
@@ -29,9 +30,14 @@ from featherbox_kit.qt.widgets import (
     subtitle,
 )
 
-from . import logic
+from . import ai_review, logic
 from .findings import unlink
 
+PRIVACY = (
+    "Ao clicar no botão abaixo, o texto da caixa, como estiver, é enviado à API da DeepSeek e sai "
+    "deste computador. Parâmetros de link, e-mails e números longos já foram trocados, mas a "
+    "limpeza não reconhece tudo: apague nomes, endereços, senhas e o que mais for pessoal."
+)
 MAX_SHOWN = 30  # links listados
 LEVELS = {1: "Leve", 2: "Médio", 3: "Grave"}
 _FINDING_COLORS = {1: "", 2: "warn", 3: "error"}
@@ -120,6 +126,31 @@ class SuspectPage(ToolPage):
         self.result_card.body.addWidget(self.details)
         self.result_card.hide()
         self.body.addWidget(self.result_card)
+
+        self.ai_card = Card("Segunda opinião da IA (opcional)")
+        self.ai_card.body.addWidget(
+            muted(
+                "A IA pode notar o que a análise local não vê, mas também erra. O resultado acima "
+                "não muda. Nada é enviado antes de você ver o texto e mandar."
+            )
+        )
+        self.prepare_button = button("Preparar texto para a IA")
+        self.prepare_button.clicked.connect(self.prepare_ai)
+        self.ai_card.body.addLayout(row(self.prepare_button))
+        self.outgoing = QPlainTextEdit()
+        self.outgoing.setAccessibleName("Texto que será enviado à IA")
+        self.outgoing.setTabChangesFocus(True)
+        self.outgoing.setMinimumHeight(220)
+        self.outgoing.hide()
+        self.ai_card.body.addWidget(self.outgoing)
+        self.ai = AIPanel(ctx, PRIVACY, "Enviar este texto à DeepSeek")
+        self.ai.run_button.clicked.connect(self.ask_ai)
+        self.ai.hide()
+        self.ai_card.body.addWidget(self.ai)
+        self.opinion = StatusLabel()
+        self.ai_card.body.addWidget(self.opinion)
+        self.ai_card.hide()
+        self.body.addWidget(self.ai_card)
         self.body.addStretch(1)
 
     def apply_params(self, params: dict[str, Any]) -> None:
@@ -128,15 +159,27 @@ class SuspectPage(ToolPage):
             self.link.setText(params["url"])
 
     def shutdown(self) -> None:
+        self.ai.shutdown()
+        self._stop()
+
+    def _stop(self) -> None:
         task, self._task = self._task, None
         if task is not None and not task.get_loop().is_closed():
             task.cancel()
 
     def reset(self) -> None:
         """Um resultado antigo ao lado de outro link enganaria."""
-        self.shutdown()
+        self._stop()
+        self.ai.cancel()
         self.result = None
         self.result_card.hide()
+        self.ai_card.hide()
+        self.outgoing.clear()
+        self.outgoing.hide()
+        self.ai.hide()
+        self.ai.status.clear()
+        self.ai.show_usage(None)
+        self.opinion.clear()
         self.run_button.setEnabled(True)
         self.status.clear()
 
@@ -230,10 +273,40 @@ class SuspectPage(ToolPage):
         self.details.deleteLater()
         self.details = details
         self.result_card.show()
+        self.ai_card.show()
+
+    def prepare_ai(self) -> None:
+        """Mostra o texto, já sem o que se sabe reconhecer como pessoal. Não envia."""
+        if self.result is None:
+            return
+        self.outgoing.setPlainText(ai_review.prepare(self.result))
+        self.outgoing.show()
+        self.ai.show()
+
+    def ask_ai(self) -> asyncio.Task | None:
+        if self.result is None or not self.ai.run_button.isEnabled():
+            return None
+        self.opinion.clear()
+        text = self.outgoing.toPlainText()
+        try:
+            ai_review.check_outgoing(text)
+        except logic.InputError as error:
+            self.ai.status.show_message(str(error), "error")
+            return None
+        local = self.result.verdict
+
+        def show(opinion: ai_review.Opinion) -> None:
+            self.ai.show_usage(opinion.usage)
+            raised = ai_review.combined(local, opinion) != local
+            self.opinion.show_message(ai_review.render(local, opinion), "warn" if raised else "")
+
+        return self.ai.start(lambda: ai_review.review(self.ctx.ai, self.ctx.ai_model, text), show)
 
 
 if __name__ == "__main__":
     from featherbox_kit.qt.host import StandaloneContext, run_page
 
-    context = StandaloneContext("link_suspeito")
+    from .cli import deepseek_client
+
+    context = StandaloneContext("link_suspeito", ai=deepseek_client())
     raise SystemExit(run_page(SuspectPage, context, title="Link suspeito"))

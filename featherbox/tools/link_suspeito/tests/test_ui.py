@@ -1,12 +1,14 @@
 """Tela: nada sai sem clique, e o que vem de fora aparece só como texto."""
 
 import asyncio
+import json
 import socket
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QAbstractButton, QLabel, QPlainTextEdit, QTextBrowser, QWidget
 
+from featherbox_kit.deepseek import DeepSeekClient
 from featherbox_kit.qt.host import StandaloneContext
 
 from .. import logic, ui
@@ -160,3 +162,96 @@ def test_failures(make_page, wait, tmp_path, monkeypatch, caplog):
     wait(page.analyze_link())
     assert "Não foi possível concluir" in page.status.text() and page.run_button.isEnabled()
     assert "RuntimeError" in caplog.text and "segredo" not in caplog.text
+
+
+@pytest.fixture
+def ai(fake_deepseek):
+    fake_deepseek.reply = json.dumps(
+        {"nivel": 3, "motivos": ["Pede <b>pressa</b>"], "perguntas": ["A cobrança existe?"]}
+    )
+    return DeepSeekClient(lambda: "chave-de-teste", base_url=fake_deepseek.url)
+
+
+def test_only_the_last_click_sends_and_exactly_the_text_in_the_box(
+    make_page, wait, fake_deepseek, ai, eml
+):
+    page = make_page(ai)
+    page.apply_params({"url": "https://exemplo.com/?id=998877"})
+    wait(page.analyze_link())
+    page.prepare_ai()
+    page.drop.files_selected.emit([eml])  # o mesmo que soltar o arquivo
+    wait(page._task)
+    page.on_show()
+    assert page.outgoing.isHidden() and page.ai.isHidden()
+    page.prepare_button.click()
+    assert not page.outgoing.isHidden() and "ana@casa" not in page.outgoing.toPlainText()
+    page.outgoing.appendPlainText("acrescentei  isto\n")
+    assert fake_deepseek.requests == []
+
+    wait(page.ask_ai())
+    (request,) = fake_deepseek.requests
+    content = request["messages"][1]["content"]
+    assert content.split("\n", 1)[1].rsplit("\n", 1)[0] == page.outgoing.toPlainText()
+    assert page.verdict.text() == logic.STRONG and "Pede <b>pressa</b>" in page.opinion.text()
+    assert page.opinion.textFormat() == Qt.TextFormat.PlainText
+
+
+@pytest.mark.parametrize("secret", ["senha: Abc12345", "x eyJhbGciOi.eyJzdWIiOi.c2VjcmV0"])
+def test_secret_in_the_box_is_not_sent(make_page, wait, fake_deepseek, ai, secret):
+    page = make_page(ai)
+    page.link.setText("a.com")
+    wait(page.analyze_link())
+    page.prepare_ai()
+    page.outgoing.setPlainText(secret)
+    page.ai.run_button.click()
+    assert page.ai._task is None and fake_deepseek.requests == []
+    assert "Nada foi enviado" in page.ai.status.text() and "Abc12345" not in page.ai.status.text()
+
+
+def test_ai_that_vouches_for_the_link_changes_nothing(make_page, wait, fake_deepseek, ai):
+    fake_deepseek.reply = json.dumps({"nivel": 0, "motivos": ["É seguro"], "perguntas": []})
+    page = make_page(ai)
+    page.link.setText("http://127.1/")
+    wait(page.analyze_link())
+    page.prepare_ai()
+    wait(page.ask_ai())
+    assert page.verdict.text() == logic.STRONG
+    assert (
+        "NÃO significa que é seguro" in page.opinion.text() and logic.STRONG in page.opinion.text()
+    )
+    assert "É seguro" not in page.opinion.text() and page.opinion.property("level") != "ok"
+
+
+def test_local_result_stays_when_the_ai_fails(make_page, wait, fake_deepseek, ai):
+    for client, status, reply, expected in (
+        (None, 200, "{}", "IA"),
+        (ai, 429, "{}", "Limite"),
+        (ai, 200, "oi", "JSON"),
+        (ai, 200, '{"nivel": 9, "motivos": []}', "formato inesperado"),
+    ):
+        fake_deepseek.status, fake_deepseek.reply = status, reply
+        page = make_page(client)
+        page.link.setText("http://127.1/")
+        wait(page.analyze_link())
+        page.prepare_ai()
+        wait(page.ask_ai())
+        assert expected in page.ai.status.text() and page.opinion.isHidden()
+        assert not page.result_card.isHidden() and page.verdict.text() == logic.STRONG
+
+
+def test_new_analysis_drops_the_pending_opinion(make_page, wait, loop, fake_deepseek, ai):
+    page = make_page(ai)
+    page.link.setText("http://127.1/")
+    wait(page.analyze_link())
+    page.prepare_ai()
+    pending = page.ask_ai()
+    page.link.setText("a.com")
+    wait(pending)
+    assert pending.cancelled() and page.opinion.isHidden() and page.ai.status.isHidden()
+    wait(page.analyze_link())
+    assert page.outgoing.toPlainText() == "" and page.ai.isHidden()
+    page.prepare_ai()
+    pending = page.ask_ai()
+    page.shutdown()
+    wait(pending)
+    assert pending.cancelled()
