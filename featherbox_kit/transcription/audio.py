@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from featherbox_kit.media import input_arguments
 from featherbox_kit.programs import run_program
 
 SAMPLE_RATE = 16000
@@ -44,11 +45,7 @@ def command(ffmpeg: str, source: Path) -> list[str]:
         "-hide_banner",
         "-loglevel",
         "error",
-        # Só arquivos locais: uma lista de reprodução disfarçada não acessa a rede.
-        "-protocol_whitelist",
-        "file,pipe",
-        "-i",
-        str(source.resolve()),
+        *input_arguments(source),
         "-map",
         "0:a:0",
         "-ac",

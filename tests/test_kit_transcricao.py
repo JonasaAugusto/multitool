@@ -440,6 +440,28 @@ def test_decode(tmp_path):
         audio.decode(FFMPEG, tmp_path / "nao-existe.wav")
 
 
+@needs_ffmpeg
+@pytest.mark.parametrize("kind", ["ffconcat", "dash"])
+def test_decode_never_opens_another_file(tmp_path, kind):
+    pytest.importorskip("numpy")
+    tone = ["-f", "lavfi", "-i", "sine=duration=1", "-c:a", "aac"]
+    other = tmp_path / ("outro.ts" if kind == "ffconcat" else "outro.m4a")
+    subprocess.run([FFMPEG, "-loglevel", "error", *tone, str(other)], check=True)
+    address = other.as_posix()  # o endereço relativo não funciona no Windows
+    text = {
+        "ffconcat": "ffconcat version 1.0\nfile outro.ts\n",
+        "dash": '<?xml version="1.0"?>\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" '
+        'mediaPresentationDuration="PT1S" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">'
+        '<Period><AdaptationSet mimeType="audio/mp4">'
+        f'<Representation id="0" bandwidth="1000"><BaseURL>{address}</BaseURL></Representation>'
+        "</AdaptationSet></Period></MPD>",
+    }
+    source = tmp_path / "reuniao.mp4"
+    source.write_text(text[kind], "utf-8", newline="\n")
+    with pytest.raises(audio.AudioError, match="corrompido"):
+        audio.decode(FFMPEG, source)
+
+
 # -- modelo real ----------------------------------------------------------------
 @pytest.mark.skipif(
     not os.environ.get("FEATHERBOX_TEST_WHISPER_MODEL"), reason="modelo real não informado"
