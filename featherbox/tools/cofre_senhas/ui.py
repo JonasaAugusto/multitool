@@ -221,7 +221,7 @@ class VaultPage(ToolPage):
         self.item_password = PasswordField()
         self._reveal = self.item_password.actions()[0]  # o botão de mostrar e ocultar
         self._reveal_timer = QTimer(self, singleShot=True, interval=_REVEAL_MS)
-        self._reveal_timer.timeout.connect(lambda: self._reveal.setChecked(False))
+        self._reveal_timer.timeout.connect(self._hide_password)
         self._reveal.toggled.connect(self._password_revealed)
         self.notes = QPlainTextEdit()
         self.notes.setMinimumHeight(90)
@@ -349,7 +349,7 @@ class VaultPage(ToolPage):
         self.list.blockSignals(True)
         self.list.clear()
         self.list.blockSignals(False)
-        self._reveal.setChecked(False)
+        self._hide_password()
         wipe(self)
         for label in (self.count, self.unreadable, self.warning):
             label.clear()
@@ -559,7 +559,7 @@ class VaultPage(ToolPage):
 
     def _load(self, entry: logic.Entry) -> None:
         self._entry = entry
-        self._reveal.setChecked(False)
+        self._hide_password()
         for name in self._widgets():
             self._fill(name, getattr(entry, name))
         self._loaded = self._values()
@@ -690,6 +690,11 @@ class VaultPage(ToolPage):
         self.status.show_message(
             f"Senha copiada, fora do histórico do Windows. Será apagada em {_COPY_SECONDS} s.", "ok"
         )
+
+    def _hide_password(self) -> None:
+        # Pela lista do campo: se o programa termina com a tela aberta, o botão some antes dele.
+        for action in self.item_password.actions():
+            action.setChecked(False)
 
     def _password_revealed(self, visible: bool) -> None:
         if visible:

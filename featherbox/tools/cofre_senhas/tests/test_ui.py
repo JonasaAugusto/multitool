@@ -1,8 +1,12 @@
 """Tela do cofre. Só senhas fictícias; área de transferência e sessão do Windows simuladas."""
 
 import asyncio
+import os
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
@@ -775,3 +779,29 @@ def test_locking_closes_the_change_dialog(page):
     page._dialog.new.setText(OTHER)
     page.lock()
     assert_locked(page)
+
+
+def test_program_that_ends_with_the_screen_open_has_no_error():
+    script = """
+from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
+from featherbox.tools.cofre_senhas.ui import VaultPage
+from featherbox_kit.qt.host import StandaloneContext
+
+app = QApplication([])
+window = QWidget()
+page = VaultPage(StandaloneContext("cofre_senhas"))
+QVBoxLayout(window).addWidget(page)
+window.show()
+page.vault.create("mestra-ficticia-123")
+page._opened()
+app.processEvents()
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[4],
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0 and result.stderr == ""
