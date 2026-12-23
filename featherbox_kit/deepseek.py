@@ -40,7 +40,7 @@ class DeepSeekModel(StrEnum):
     PRO = "deepseek-v4-pro"
 
 
-DeepSeekError = AIError  # nome antigo, usado pelas ferramentas ainda não convertidas
+DeepSeekError = AIError  # nome antigo, usado pela busca do app
 
 _STATUS_MESSAGES = {
     400: "Requisição recusada pela DeepSeek.",
