@@ -8,7 +8,7 @@ import time
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from featherbox.ui import dialogs
 from featherbox_kit.qt.host import StandaloneContext
@@ -426,3 +426,47 @@ def test_huge_tree_is_shown_quickly(page, analyze, tmp_path, monkeypatch):
     assert page.here_note.text() == "As 200 maiores de 20.000 pastas."
     page.analyze()
     assert page.map.tiles == [] and page.here.rowCount() == 0  # o resultado antigo sai na hora
+
+
+def test_reveal_receives_the_exact_path(page, analyze, wait, tree, monkeypatch):
+    shown = []
+    monkeypatch.setattr(explorer, "reveal", shown.append)
+    strange = write(tree / "nota\u202efdp.exe", 90_000)
+    analyze(tree)
+    assert not page.reveal_button.isEnabled()
+    page.files.setCurrentCell(0, 0)
+    assert page.chosen.full.endswith("nota<U+202E>fdp.exe")
+    page.reveal_button.click()
+    wait(lambda: page.reveal_button.isEnabled())
+    page.folders.setCurrentCell(1, 0)
+    page.reveal_button.click()
+    wait(lambda: page.reveal_button.isEnabled())
+    assert shown == [str(strange), str(tree / "fotos" / "praia")]
+
+
+def test_reveal_of_something_deleted_after_the_analysis(page, analyze, wait, tree):
+    analyze(tree)
+    page.here.setCurrentCell(1, 0)
+    (tree / "notas" / "c.txt").unlink()
+    (tree / "notas").rmdir()
+    page.reveal_button.click()
+    wait(lambda: page.reveal_status.isVisible())
+    assert "não existe mais" in page.reveal_status.text() and page.reveal_button.isEnabled()
+    page.here.setCurrentCell(0, 0)
+    assert page.reveal_status.isHidden()
+
+
+def test_the_screen_only_shows(page, analyze, tree):
+    """Nenhum botão altera arquivos, e a análise não toca na pasta."""
+    before = {path: path.stat().st_mtime_ns for path in tree.rglob("*")}
+    analyze(tree)
+    texts = {w.text() for w in page.findChildren(QPushButton)} - {""}
+    assert texts == {
+        "Escolher pasta…",
+        "Analisar",
+        "Ver o que não foi lido",
+        "Pasta acima",
+        page.trail.itemAt(0).widget().text(),
+        "Mostrar no Explorer",
+    }
+    assert {path: path.stat().st_mtime_ns for path in tree.rglob("*")} == before

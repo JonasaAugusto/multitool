@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 from featherbox_kit.qt import dialogs
 from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
 
-from . import logic
+from . import explorer, logic
 from .treemap import Treemap, count, plain_tip
 
 MAX_ROWS = 200
@@ -144,6 +144,7 @@ class DiskPage(ToolPage):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(ctx, parent)
         self.task: asyncio.Task | None = None
+        self.reveal_task: asyncio.Task | None = None
         self.selection: tuple[logic.Folder | logic.FileItem | None, str] = (None, "")
         self.report: logic.Report | None = None
         self.folder: logic.Folder | None = None  # a que está no mapa
@@ -378,6 +379,16 @@ class DiskPage(ToolPage):
             table.itemSelectionChanged.connect(lambda t=table: self._row_selected(t))
             table.itemActivated.connect(lambda cell, t=table: self._row_opened(t, cell.row()))
         card.body.addWidget(self.tabs)
+
+        self.chosen = _ElidedLabel()
+        self.reveal_button = button("Mostrar no Explorer")
+        self.reveal_button.clicked.connect(self.reveal)
+        line = row(self.chosen, self.reveal_button, stretch=False)
+        line.setStretch(0, 1)
+        card.body.addLayout(line)
+        self.reveal_status = StatusLabel()
+        self.reveal_status.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+        card.body.addWidget(self.reveal_status)
         return card
 
     def _show_report(
@@ -390,6 +401,7 @@ class DiskPage(ToolPage):
             self.map.set_folder(None)
             for table in (self.here, self.folders, self.files):
                 table.fill([], "", 0)
+            self._select(None, "")  # solta a árvore da análise anterior
             return
         self._show_summary(report)
         root = report.root
@@ -510,6 +522,28 @@ class DiskPage(ToolPage):
             self.map.select(item)
         for table in (self.here, self.folders, self.files):
             table.select(item)
+        self.chosen.show_text(logic.visible(path) or "Selecione um item no mapa ou nas listas.")
+        self.reveal_button.setEnabled(item is not None)
+        self.reveal_status.clear()
+
+    def reveal(self) -> None:
+        """Seleciona o item no Explorer, sem abri-lo. Fora da interface: o Windows pode demorar."""
+        item, path = self.selection
+        if item is None:
+            return
+        self.reveal_status.clear()
+        self.reveal_button.setEnabled(False)
+
+        def done(_: None) -> None:
+            self.reveal_button.setEnabled(self.selection[0] is not None)
+
+        def failed(error: Exception) -> None:
+            done(None)
+            self.reveal_status.show_message(_message(error), "error")
+
+        self.reveal_task = self.ctx.run_async(
+            asyncio.to_thread(explorer.reveal, path), done, failed
+        )
 
     def shutdown(self) -> None:
         self._latest = None
