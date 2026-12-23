@@ -86,5 +86,4 @@ extend-exclude = ["build", "dist", "vendor"]
 select = ["E", "F", "I", "W", "B", "UP"]
 
 [tool.ruff.lint.per-file-ignores]
-"featherbox/ui/icons.py" = ["E501"]
 "scripts/gerar_avisos.py" = ["E501"]  # linhas de tabela do documento gerado
