@@ -8,9 +8,10 @@ from typing import Any
 from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
 
-from featherbox.services.deepseek import DeepSeekError
-from featherbox.tools.code_explainer import logic
-from featherbox.ui.api import Card, StatusLabel, ToolPage, button, muted, row
+from featherbox_kit.ai import AIError
+from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
+
+from . import logic
 
 PRIVACY = (
     "Ao clicar em “Explicar”, o código é enviado à API da DeepSeek e sai deste computador. "
@@ -78,7 +79,7 @@ class CodeExplainerPage(ToolPage):
         return self.ctx.run_async(self._request(request), self._show, self._failed)
 
     async def _request(self, request: logic.Request) -> logic.Explanation:
-        return await logic.explain(self.ctx.deepseek, self.ctx.deepseek_model, request)
+        return await logic.explain(self.ctx.ai, self.ctx.ai_model, request)
 
     def _show(self, result: logic.Explanation) -> None:
         self.run_button.setEnabled(True)
@@ -92,5 +93,14 @@ class CodeExplainerPage(ToolPage):
 
     def _failed(self, error: Exception) -> None:
         self.run_button.setEnabled(True)
-        message = str(error) if isinstance(error, DeepSeekError) else "Não foi possível concluir."
+        message = str(error) if isinstance(error, AIError) else "Não foi possível concluir."
         self.status.show_message(message, "error")
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    from .cli import deepseek_client
+
+    context = StandaloneContext("code_explainer", ai=deepseek_client())
+    raise SystemExit(run_page(CodeExplainerPage, context, title="Explicador de código legado"))
