@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import struct
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,6 +25,8 @@ COLOR_KEPT = "O perfil de cor foi mantido, para as cores não mudarem."
 COLOR_LOST = "O perfil de cor estava inválido e foi removido; as cores podem mudar um pouco."
 MOTION = "Havia um vídeo junto da foto (foto em movimento); ele foi removido."
 SECOND_IMAGE = "Havia uma segunda imagem dentro do arquivo; ela foi removida."
+TURNED = "A posição da foto foi mantida: sem esse campo, ela apareceria virada em alguns programas."
+UNREADABLE_EXIF = "O EXIF estava ilegível e foi removido; se a foto aparecer virada, gire-a."
 HDR = "O mapa de brilho HDR foi removido; em telas HDR a foto pode parecer menos brilhante."
 
 _CUT = "O arquivo está cortado ou corrompido. Nada foi salvo."
@@ -38,6 +41,7 @@ class _Draft:
     pieces: list[Piece] = field(default_factory=list)
     removed: list[Finding] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    orientation: int = 1
 
     def drop(self, name: str, detail: str = "") -> None:
         self.removed.append(Finding(name, detail))
@@ -113,6 +117,45 @@ def _drop_xmp(draft: _Draft, payload: bytes, name: str = "XMP") -> None:
         draft.warnings.append(HDR)
 
 
+def _drop_exif(draft: _Draft, payload: bytes) -> None:
+    """Tira o EXIF e guarda só a orientação, a do primeiro que a tiver."""
+    draft.drop("EXIF", _size(len(payload)))
+    orientation = _orientation(payload)
+    if orientation is None:
+        draft.warnings.append(UNREADABLE_EXIF)
+    elif draft.orientation == 1:
+        draft.orientation = orientation
+
+
+# -- EXIF --------------------------------------------------------------------
+_ORIENTATION = 0x0112
+
+
+def _orientation(tiff: bytes) -> int | None:
+    """1 a 8; 1 se o campo não existir ou não valer; ``None`` se o EXIF for ilegível."""
+    order = {b"II*\0": "<", b"MM\0*": ">"}.get(tiff[:4])
+    if order is None:
+        return None
+    try:
+        (start,) = struct.unpack_from(order + "I", tiff, 4)
+        (count,) = struct.unpack_from(order + "H", tiff, start)
+        for number in range(count):
+            entry = start + 2 + 12 * number
+            tag, kind = struct.unpack_from(order + "HH", tiff, entry)
+            if tag == _ORIENTATION:
+                form = {3: "H", 4: "I"}.get(kind, "H")
+                (value,) = struct.unpack_from(order + form, tiff, entry + 8)
+                return value if 1 <= value <= 8 else 1
+    except struct.error:
+        return None
+    return 1
+
+
+def _minimal_exif(orientation: int) -> bytes:
+    """EXIF de 26 bytes com um campo só."""
+    return b"MM\0*" + struct.pack(">IHHHIHHI", 8, 1, _ORIENTATION, 3, 1, orientation, 0, 0)
+
+
 # -- perfil de cor -----------------------------------------------------------
 def _valid_profile(profile: bytes) -> bool:
     """Se é mesmo um perfil ICC, sem nada escondido depois do tamanho que ele declara."""
@@ -176,7 +219,7 @@ def _clean_jpeg(data: bytes, check: Check) -> _Draft:
     segments = list(_jpeg_segments(data, check))
     keep_profile = _valid_profile(_jpeg_profile(data, segments))
     draft.pieces.append(b"\xff\xd8")
-    jfif = False
+    jfif, exif_position = False, 1
     for marker, start, end in segments:
         payload = b"" if marker == _SOS else data[start + 4 : end]
         if marker in (_SOS, _EOI) or marker in _FRAMES or marker in _TABLES:
@@ -186,6 +229,7 @@ def _clean_jpeg(data: bytes, check: Check) -> _Draft:
         elif marker == _APP0 and payload.startswith(b"JFIF\0") and len(payload) >= 14 and not jfif:
             jfif = True
             draft.pieces.append(b"\xff\xe0\x00\x10" + payload[:12] + b"\0\0")
+            exif_position = len(draft.pieces)
             if len(payload) > 14 or payload[12:14] != b"\0\0":
                 draft.drop("Miniatura (JFIF)", _size(len(payload) - 14))
         elif marker == _APP14 and payload.startswith(b"Adobe") and len(payload) >= 12:
@@ -196,6 +240,11 @@ def _clean_jpeg(data: bytes, check: Check) -> _Draft:
             draft.pieces.append(view[start:end])
         else:
             _drop_segment(draft, marker, payload)
+    if draft.orientation > 1:
+        payload = b"Exif\0\0" + _minimal_exif(draft.orientation)
+        header = b"\xff\xe1" + struct.pack(">H", len(payload) + 2)
+        draft.pieces.insert(exif_position, header + payload)
+        draft.warnings.append(TURNED)
     if keep_profile:
         draft.warnings.append(COLOR_KEPT)
     _drop_tail(draft, data, segments[-1][2])
@@ -242,7 +291,7 @@ def _drop_segment(draft: _Draft, marker: int, payload: bytes) -> None:
         draft.drop("Comentário", payload.decode("utf-8", "replace"))
         return
     if payload.startswith((b"Exif\0\0", b"Exif\0\xff")):
-        draft.drop("EXIF", _size(len(payload)))
+        _drop_exif(draft, payload[6:])
         return
     if marker == _APP2 and payload.startswith(_ICC):
         draft.drop("Perfil de cor inválido")

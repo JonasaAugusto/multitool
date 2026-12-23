@@ -206,3 +206,32 @@ def test_report_has_a_ceiling(tmp_path):
     _, report = clean(tmp_path, base[:20] + many + base[20:], ".jpg")
     assert len(report.removed) == logic.images.MAX_FINDINGS + 1
     assert report.removed[-1].detail == "mais 300"
+
+
+def oriented(value):
+    """O único EXIF que a cópia pode ter."""
+    return b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0" + bytes([value]) + b"\0" * 6
+
+
+@pytest.mark.parametrize("order", ["<", ">"])
+@pytest.mark.parametrize("value", [None, 0, 1, 2, 6, 8, 9])
+def test_jpeg_keeps_only_the_orientation(tmp_path, order, value):
+    for name in ("jpeg_simples", "jpeg_cmyk"):
+        base = IMAGES[name]
+        result, report = clean(tmp_path, dirty_jpeg(base, tiff(value, order)), ".jpg")
+        turned = value in (2, 6, 8)
+        start = 20 if name == "jpeg_simples" else 2  # depois do JFIF, se houver
+        extra = segment(0xE1, b"Exif\0\0" + oriented(value)) if turned else b""
+        assert result == base[:start] + extra + base[start:]
+        assert any("posição" in text for text in report.warnings) == turned
+
+
+@pytest.mark.parametrize(
+    "exif", [b"SEGREDO", b"II*\0\xff\xff\xff\xff", b"II*\0\x08\0\0\0\xff\xff", b""]
+)
+def test_unreadable_exif_leaves_with_a_warning(tmp_path, exif):
+    base = IMAGES["jpeg_simples"]
+    dirty = base[:20] + segment(0xE1, b"Exif\0\0" + exif) + base[20:]
+    result, report = clean(tmp_path, dirty, ".jpg")
+    assert result == base
+    assert any("ilegível" in text for text in report.warnings)
