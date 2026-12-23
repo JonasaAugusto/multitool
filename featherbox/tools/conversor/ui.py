@@ -120,7 +120,7 @@ class ConverterPage(ToolPage):
             lambda path: self.status.show_message(f"Salvo em {path}", "ok")
         )
         output.body.addLayout(row(self.save_button))
-        output.body.addWidget(muted("Se não salvar, o arquivo fica na Lixeira até expirar."))
+        output.body.addWidget(muted(ctx.unsaved_note))
         self.body.addWidget(output)
         self.body.addStretch(1)
 
