@@ -1,30 +1,10 @@
-"""Contrato de serviço em segundo plano de uma ferramenta (sem Qt)."""
+"""Nome antigo do contrato de serviço, que agora mora em ``featherbox_kit.service``.
 
-from __future__ import annotations
+É o mesmo módulo, não uma cópia.
+"""
 
-from typing import TYPE_CHECKING
+import sys
 
-if TYPE_CHECKING:
-    from featherbox.core.context import ToolContext
+import featherbox_kit.service as _kit
 
-
-class ToolService:
-    """Vive enquanto o app viver, independentemente da tela. Criado só quando usado.
-
-    Roda na thread principal, sobre o loop asyncio (qasync): nada de bloqueio aqui.
-    """
-
-    def __init__(self, ctx: ToolContext) -> None:
-        self.ctx = ctx
-
-    def is_active(self) -> bool:
-        return False
-
-    def set_active(self, active: bool) -> None:
-        """Usado pelo liga/desliga da bandeja (campo tray_toggle do manifesto)."""
-
-    def on_settings_changed(self, keys: set[str]) -> None:
-        pass
-
-    def shutdown(self) -> None:
-        """Chamado ao sair de verdade. Deve parar agendamentos e liberar recursos."""
+sys.modules[__name__] = _kit

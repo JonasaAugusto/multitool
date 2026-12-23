@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from featherbox.core import tooldata
-from featherbox_kit import events
+from featherbox_kit import events, service
 from featherbox_kit.data import JsonData, MemoryData
 from featherbox_kit.files import FileError
 
@@ -205,8 +205,26 @@ def test_broken_listener_does_not_stop_the_others(caplog):
     assert received == [1]
 
 
+# -- serviço ------------------------------------------------------------------
+def test_old_service_module_is_the_kit_module(services):
+    old = importlib.import_module("featherbox.core.tool")
+    assert old is service
+    assert importlib.import_module("featherbox.core").tool is service
+    assert isinstance(services.service("ping"), service.ToolService)
+
+
+def test_service_defaults_do_nothing():
+    context = object()
+    plain = service.ToolService(context)
+    assert plain.ctx is context and plain.is_active() is False
+    plain.set_active(True)
+    plain.on_settings_changed({"x"})
+    plain.shutdown()
+    assert plain.is_active() is False
+
+
 # -- independência ------------------------------------------------------------
-@pytest.mark.parametrize("name", ["data", "events"])
+@pytest.mark.parametrize("name", ["data", "events", "service"])
 def test_module_loads_nothing_from_the_app(name):
     code = (
         f"import sys; sys.path.insert(0, {str(ROOT)!r}); import featherbox_kit.{name}; "
