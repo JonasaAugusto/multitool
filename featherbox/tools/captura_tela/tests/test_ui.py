@@ -338,6 +338,13 @@ def finish(loop, page) -> None:
     loop.run_until_complete(asyncio.sleep(0))
 
 
+class FakeClipboard:
+    image = None
+
+    def setImage(self, image) -> None:  # noqa: N802
+        self.image = image
+
+
 @pytest.fixture
 def page(qtbot, monkeypatch, loop):
     """A tela dentro de uma janela maximizada, que anota se estava visível em cada captura."""
@@ -346,6 +353,7 @@ def page(qtbot, monkeypatch, loop):
     qtbot.addWidget(window)
     context = StandaloneContext("captura_tela")
     page = ui.CapturePage(context)
+    page.clipboard = FakeClipboard()
     QVBoxLayout(window).addWidget(page)
     window.showMaximized()
     page.visible_when_grabbed = []
@@ -487,3 +495,94 @@ def test_new_capture_asks_before_losing_annotations(qtbot, page, monkeypatch):
     page.start("all")
     qtbot.waitUntil(lambda: not page.editor.items)
     assert not answers
+
+
+SECRET = (200, 30, 40)
+
+
+def with_secret(page) -> logic.Rect:
+    """Um print com um dado, já coberto pela tarja."""
+    image, area = Image.new("RGB", (80, 60), "white"), logic.Rect(10, 10, 30, 20)
+    image.paste(SECRET, (12, 12, 35, 25))
+    page._edit(image)
+    page.editor.add(logic.Redaction(area))
+    return area
+
+
+def colors(image: Image.Image) -> set:
+    return {color for _, color in image.convert("RGB").getcolors(1 << 24)}
+
+
+def test_copy_delivers_the_flattened_image(page):
+    with_secret(page)
+    page.copy()
+    assert colors(screens.to_pillow(page.clipboard.image)) == {(0, 0, 0), (255, 255, 255)}
+    assert "Win+V" in page.status.text()
+
+
+@pytest.mark.parametrize("name", ["a.png", "a.jpg", "a.JPEG", "sem extensao"])
+def test_saved_file_has_no_pixel_under_the_redaction(loop, page, tmp_path, monkeypatch, name):
+    with_secret(page)
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: str(tmp_path / name))
+    page.save()
+    finish(loop, page)
+    (saved,) = tmp_path.iterdir()
+    assert saved.name == (name if "." in name else "sem extensao.png")
+    with Image.open(saved) as image:
+        assert image.format == ("PNG" if saved.suffix == ".png" else "JPEG")
+        assert SECRET not in colors(image)
+        assert image.convert("RGB").getpixel((20, 18)) == (0, 0, 0)
+        assert not image.getexif()
+    assert not list(page.ctx.files.folder.iterdir())
+    assert page._may_replace()  # salvo: não há o que perder
+
+
+def test_existing_files_are_only_replaced_after_the_dialog(loop, page, tmp_path, monkeypatch):
+    with_secret(page)
+    chosen = tmp_path / "a"
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: str(chosen))
+    (tmp_path / "a.png").write_bytes(b"antigo")
+    page.save()  # o diálogo perguntou por "a", não por "a.png"
+    finish(loop, page)
+    assert (tmp_path / "a.png").read_bytes() == b"antigo" and "Já existe" in page.status.text()
+    chosen = tmp_path / "a.png"
+    page.save()
+    finish(loop, page)
+    assert chosen.read_bytes().startswith(b"\x89PNG")
+
+
+def test_opened_file_is_never_overwritten(loop, page, tmp_path, monkeypatch):
+    path = tmp_path / "foto.png"
+    coded(40, 30).save(path)
+    before = path.read_bytes()
+    page.open_path(path)
+    finish(loop, page)
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: str(path))
+    page.save()
+    assert path.read_bytes() == before and "nunca é sobrescrito" in page.status.text()
+
+
+def test_missed_redaction_asks_before_leaving(page, monkeypatch):
+    page._edit(coded(300, 200))
+    page.editor.choose("tarja")
+    draw(page.editor, 400, 20, 450, 60)
+    assert "não cobriu nada" in page.status.text()
+    asked = []
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: asked.append(a[1]))
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: pytest.fail("salvaria"))
+    page.copy()
+    page.save()
+    assert len(asked) == 2 and page.clipboard.image is None
+
+
+def test_failed_and_cancelled_save_keep_the_annotations(loop, page, tmp_path, monkeypatch):
+    with_secret(page)
+    answers = ["", str(tmp_path / "nao-existe" / "a.png")]
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: answers.pop(0))
+    page.save()
+    assert page.task is None
+    page.save()
+    finish(loop, page)
+    assert "Não foi possível salvar" in page.status.text() and page.save_button.isEnabled()
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: False)
+    assert not page._may_replace() and not list(tmp_path.iterdir())

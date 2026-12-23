@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from pathlib import Path
 
 from PIL.Image import Image
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QComboBox, QWidget
 
+from featherbox_kit.files import FileError, same_file
 from featherbox_kit.qt import dialogs
 from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
 
@@ -19,6 +22,7 @@ from .editor import Editor
 HIDE_MS = 300  # tempo para o Windows terminar de esconder a janela
 WAITS = (0, 3, 5, 10)
 IMAGE_TYPES = ("png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff")
+FORMATS = {".png": "png", ".jpg": "jpg", ".jpeg": "jpg"}
 _log = logging.getLogger(__name__)
 
 
@@ -26,6 +30,9 @@ class CapturePage(ToolPage):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(ctx, parent)
         self.task: asyncio.Task | None = None
+        self.clipboard = QGuiApplication.clipboard()  # trocada nos testes
+        self._source: Path | None = None  # arquivo aberto, que nunca é sobrescrito
+        self._saved: tuple = ()  # anotações que já estão num arquivo
         self.selector: overlay.Selector | None = None
         self._busy = False
         self._mode = ""
@@ -72,6 +79,22 @@ class CapturePage(ToolPage):
         self.editor = Editor()
         self.editor.notice.connect(lambda text: self.status.show_message(text, "warn"))
         self.editor.changed.connect(self.status.clear)
+        self.copy_button = button("Copiar", icon="image")
+        self.copy_button.clicked.connect(self.copy)
+        self.format = QComboBox()
+        self.format.addItem("PNG", "png")
+        self.format.addItem("JPG", "jpg")
+        self.save_button = button("Salvar…", "primary", "save")
+        self.save_button.clicked.connect(self.save)
+        # acima da imagem: perto da mensagem de resultado, mesmo com um print alto
+        self.result.body.addLayout(row(self.copy_button, self.format, self.save_button))
+        self.result.body.addWidget(
+            muted(
+                "O arquivo sai achatado: quem o receber não consegue tirar a tarja. O que você "
+                "copia pode ficar no histórico da área de transferência do Windows (Win+V) e, se a "
+                "sincronização estiver ligada, ir para outros aparelhos."
+            )
+        )
         self.result.body.addWidget(self.editor)
         self.body.addWidget(self.result)
 
@@ -174,14 +197,15 @@ class CapturePage(ToolPage):
 
     # -- imagem -------------------------------------------------------------
     def _may_replace(self) -> bool:
-        return not self.editor.items or dialogs.confirm(
+        return self.editor.items in ((), self._saved) or dialogs.confirm(
             self,
             "Descartar as anotações?",
-            "O print atual tem anotações. Elas serão perdidas.",
+            "O print atual tem anotações que não foram salvas. Elas serão perdidas.",
             "Descartar",
         )
 
-    def _edit(self, image: Image) -> None:
+    def _edit(self, image: Image, source: Path | None = None) -> None:
+        self._source, self._saved = source, ()
         self.editor.load(image)
         self._sync()
         self.editor.canvas.setFocus()
@@ -202,7 +226,7 @@ class CapturePage(ToolPage):
 
         def done(image: Image) -> None:
             self._set_busy(False)
-            self._edit(image)
+            self._edit(image, path)
             self.status.show_message(
                 "Imagem aberta sem o perfil de cor: algumas fotos podem mudar um pouco de tom."
             )
@@ -215,9 +239,71 @@ class CapturePage(ToolPage):
         self.status.show_message("Abrindo…", "busy")
         self.task = self.ctx.run_async(asyncio.to_thread(work), done, failed)
 
+    # -- saída --------------------------------------------------------------
+    def _may_export(self) -> bool:
+        """Avisa antes de o print sair daqui sem a tarja que o usuário tentou pôr."""
+        if self._busy or self.editor.image is None:
+            return False
+        return not self.editor.missed_redaction or dialogs.confirm(
+            self,
+            "A tarja não cobriu nada",
+            "A última tarja ficou fora da imagem ou foi pequena demais, e nada foi escondido por "
+            "ela. Continuar mesmo assim?",
+            "Continuar",
+        )
+
+    def copy(self) -> None:
+        if not self._may_export():
+            return
+        self.clipboard.setImage(screens.to_qimage(self.editor.image))
+        self.status.show_message(
+            "Imagem copiada. Ela também pode ficar no histórico do Windows (Win+V).", "ok"
+        )
+
+    def save(self) -> None:
+        if not self._may_export():
+            return
+        fmt = self.format.currentData()
+        chosen = dialogs.ask_save_path(self, f"print-{time.strftime('%Y%m%d-%H%M%S')}.{fmt}")
+        if not chosen:
+            return
+        target = Path(chosen)
+        replace = target.exists()  # o diálogo já perguntou; se surgir depois, é recusado
+        if target.suffix.lower() in FORMATS:
+            fmt = FORMATS[target.suffix.lower()]
+        else:  # nome completado aqui: por esse arquivo o diálogo não perguntou
+            target, replace = target.with_name(f"{target.name}.{fmt}"), False
+        if self._source is not None and same_file(target, self._source):
+            self.status.show_message(
+                "Esse é o arquivo que você abriu, que nunca é sobrescrito. Escolha outro nome.",
+                "error",
+            )
+            return
+        image, items, saving = self.editor.image, self.editor.items, self.ctx.files.saving_to
+
+        def work() -> None:
+            data = render.encode(image, fmt)
+            with saving(target, replace=replace) as partial:
+                partial.write_bytes(data)
+
+        def done(_: None) -> None:
+            self._saved = items
+            self._set_busy(False)
+            self.status.show_message(f"Salvo em {target}", "ok")
+
+        def failed(error: Exception) -> None:
+            self._set_busy(False)
+            self._show_error(error, "Não foi possível salvar.")
+
+        self._set_busy(True)
+        self.status.show_message("Salvando…", "busy")
+        self.task = self.ctx.run_async(asyncio.to_thread(work), done, failed)
+
     # -- estado -------------------------------------------------------------
     def _show_error(self, error: Exception, fallback: str) -> None:
-        if isinstance(error, logic.CaptureError):
+        if isinstance(error, FileExistsError):
+            fallback = "Já existe um arquivo com esse nome. Nada foi trocado; escolha outro."
+        elif isinstance(error, logic.CaptureError | FileError):
             fallback = str(error)
         elif isinstance(error, OSError) and error.strerror:
             fallback = f"{fallback} {error.strerror}."
@@ -237,6 +323,9 @@ class CapturePage(ToolPage):
             self.all_button,
             self.wait,
             self.open_button,
+            self.copy_button,
+            self.format,
+            self.save_button,
         ):
             widget.setEnabled(not self._busy)
         self.result.setVisible(self.editor.image is not None)
