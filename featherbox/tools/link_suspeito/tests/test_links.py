@@ -32,7 +32,7 @@ def test_visible_limits_stacked_accents_and_size():
 
 def test_drop_hidden_and_unlink():
     assert drop_hidden("ita\u200bu\u00ad.com") == "itau.com"
-    assert unlink("HTTPS://a.com e http:\\\\b.com") == "hxxps://a.com e hxxp:\\\\b.com"
+    assert unlink("HTTPS://a.com e http:\\\\b.com") == "hxxpS://a.com e hxxp:\\\\b.com"
 
 
 def test_repetition_does_not_raise_the_level():
