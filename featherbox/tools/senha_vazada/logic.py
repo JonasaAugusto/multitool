@@ -6,9 +6,22 @@ começam assim; a comparação é feita aqui. SHA-1 é o protocolo do serviço, 
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
+from dataclasses import dataclass
+from enum import StrEnum
 
+import httpx
+
+API = "https://api.pwnedpasswords.com/range/"
+MAX_BYTES = 2_000_000  # a resposta normal tem cerca de 40 KB
+_HEADERS = {
+    "User-Agent": "Featherbox",
+    "Accept": "text/plain",
+    "Accept-Encoding": "identity",  # sem compactação, o teto vale para o que chega
+    "Add-Padding": "true",  # o tamanho da resposta não denuncia o prefixo
+}
 _PREFIX = 5
 _LINE = re.compile(rb"([0-9A-Fa-f]{35}):([0-9]{1,15})")
 
@@ -19,6 +32,21 @@ class InputError(ValueError):
 
 class ResponseError(ValueError):
     """A resposta não está no formato do serviço."""
+
+
+class State(StrEnum):
+    FOUND = "vazada"
+    NOT_FOUND = "não encontrada"
+    UNVERIFIED = "não verificada"
+
+
+@dataclass(frozen=True)
+class Result:
+    """Resultado da consulta. Não guarda a senha, o hash nem o prefixo."""
+
+    state: State
+    count: int = 0
+    reason: str = ""  # por que não foi possível verificar
 
 
 def split_hash(password: str) -> tuple[str, str]:
@@ -52,3 +80,50 @@ def count_in(body: bytes, suffix: str) -> int:
         if match[1].upper() == wanted:
             count = max(count, int(match[2]))
     return count
+
+
+async def check(
+    password: str,
+    *,
+    base_url: str = API,
+    transport: httpx.AsyncBaseTransport | None = None,
+    timeout: float = 10,
+) -> Result:
+    """Consulta o serviço. Qualquer falha vira ``UNVERIFIED``, nunca ``NOT_FOUND``.
+
+    ``timeout`` limita a consulta inteira, em segundos. Só ``InputError`` é levantada: os erros de
+    rede trazem o endereço, com o prefixo, e por isso não saem daqui.
+    """
+    prefix, suffix = split_hash(password)
+    try:
+        async with asyncio.timeout(timeout):
+            body = await _download(base_url + prefix, transport, timeout)
+        count = count_in(body, suffix)
+    except ResponseError as error:
+        return Result(State.UNVERIFIED, reason=str(error))
+    except (TimeoutError, httpx.TimeoutException):
+        return Result(State.UNVERIFIED, reason="O serviço demorou demais para responder.")
+    except Exception as error:  # só o tipo: a mensagem pode trazer o endereço
+        reason = f"Não foi possível consultar o serviço ({type(error).__name__})."
+        return Result(State.UNVERIFIED, reason=reason)
+    return Result(State.FOUND, count) if count else Result(State.NOT_FOUND)
+
+
+async def _download(url: str, transport: httpx.AsyncBaseTransport | None, timeout: float) -> bytes:
+    async with (
+        httpx.AsyncClient(
+            headers=_HEADERS, transport=transport, timeout=timeout, follow_redirects=False
+        ) as client,
+        client.stream("GET", url) as response,
+    ):
+        if response.status_code != 200:
+            raise ResponseError(f"O serviço respondeu com o código {response.status_code}.")
+        # Sem tamanho declarado, uma conexão cortada passaria por resposta completa.
+        if not {"content-length", "transfer-encoding"} & set(response.headers):
+            raise ResponseError("Não dá para saber se a resposta do serviço chegou inteira.")
+        body = bytearray()
+        async for chunk in response.aiter_raw():
+            body += chunk
+            if len(body) > MAX_BYTES:
+                raise ResponseError("A resposta do serviço é grande demais.")
+        return bytes(body)
