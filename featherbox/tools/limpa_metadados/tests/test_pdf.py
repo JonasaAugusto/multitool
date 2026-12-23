@@ -325,8 +325,61 @@ def test_image_that_the_cleaner_refuses_is_kept_and_listed(tmp_path):
     result, report = clean(tmp_path, with_images((broken, name("/DCTDecode"))))
     assert broken in result
     assert [(f.name, f.detail) for f in report.remaining] == [
-        ("Imagem que não pôde ser limpa", "1 imagem")
+        ("Imagem que não foi limpa por dentro", "1 imagem")
     ]
+
+
+# -- o que restou ------------------------------------------------------------
+def test_what_stays_is_listed(tmp_path):
+    writer = document()
+    root, page = writer.root_object, writer.pages[0]
+    text = TextStringObject
+    for author in ("Fulana Teste", "Fulana Teste", "Beltrano"):
+        note = dictionary(
+            Type=name("/Annot"),
+            Subtype=name("/Text"),
+            Rect=ArrayObject([NumberObject(0)] * 4),
+            T=text(author),
+            Contents=text("nota"),
+        )
+        page["/Annots"].append(writer._add_object(note))
+    writer.add_attachment("planilha.xlsx", b"conteudo")
+    page[name("/AA")] = dictionary(O=dictionary(S=name("/JavaScript"), JS=text("app.beep()")))
+    filled = dictionary(FT=name("/Tx"), T=text("nome"), V=text("Fulana"))
+    root[name("/AcroForm")] = dictionary(
+        Fields=ArrayObject([writer._add_object(filled)]), XFA=text("<xfa/>")
+    )
+    layer = writer._add_object(dictionary(Type=name("/OCG"), Name=text("Rascunho")))
+    root[name("/OCProperties")] = dictionary(OCGs=ArrayObject([layer]), D=dictionary())
+    root[name("/OpenAction")] = dictionary(S=name("/GoToR"), F=text("C:/Users/fulana/b.pdf"))
+    root[name("/EmpresaDados")] = text("interno")
+    page[name("/PedidoInterno")] = text("123")
+    hidden = writer._add_object(dictionary(Type=name("/Page"), Resources=dictionary()))
+    root["/Names"][name("/Templates")] = dictionary(Names=ArrayObject([text("modelo"), hidden]))
+    picture = stream(b"jp2", Subtype=name("/Image"), Filter=name("/JPXDecode"))
+    page["/Resources"][name("/XObject")] = dictionary(Im=writer._add_object(picture))
+    result, report = clean(tmp_path, saved(writer))
+    assert {(finding.name, finding.detail) for finding in report.remaining} == {
+        ("Comentários", "2, de Fulana Teste"),
+        ("Comentários", "1, de Beltrano"),
+        ("Arquivo anexado, com os metadados dele", "planilha.xlsx"),
+        ("JavaScript", "1 trecho"),
+        ("Formulário, com o que foi preenchido", "1 campo"),
+        ("Formulário XFA, com dados próprios", ""),
+        ("Camada", "Rascunho"),
+        ("Vínculo com outro arquivo", "C:/Users/fulana/b.pdf"),
+        ("Campo fora do padrão", "/EmpresaDados"),
+        ("Campo fora do padrão", "/PedidoInterno"),
+        ("Páginas-modelo ocultas", "1"),
+        ("Imagem que não foi limpa por dentro", "1 imagem"),
+    }
+    copy = PdfReader(io.BytesIO(result))
+    assert copy.attachments["planilha.xlsx"] == [b"conteudo"]
+    assert copy.get_fields()["nome"].value == "Fulana"
+
+
+def test_plain_document_leaves_nothing_behind(tmp_path):
+    assert clean(tmp_path, saved(document()))[1].remaining == ()
 
 
 # -- processo separado -------------------------------------------------------

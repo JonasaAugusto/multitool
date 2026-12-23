@@ -245,7 +245,7 @@ def _rewrite(source: Path, partial: Path, accept_loss: bool) -> Report:
         writer.metadata = None
         writer._ID = None  # ``metadata = None`` não tira o identificador
         _strip(writer, draft, accept_loss)
-        swapped = _clean_images(writer, draft)
+        swapped = _clean_amount(writer, draft)
         original = _digest(list(reader.pages), pages, swapped)
         with partial.open("xb") as output:
             writer.write(output)
@@ -347,7 +347,7 @@ def _strip(writer: Any, draft: _Draft, accept_loss: bool) -> None:
             writer._objects[index] = None
 
 
-def _clean_images(writer: Any, draft: _Draft) -> dict[bytes, bytes]:
+def _clean_amount(writer: Any, draft: _Draft) -> dict[bytes, bytes]:
     """Limpa os JPEG sem recodificar. Devolve o resumo de cada um antes e depois da limpeza."""
     swapped: dict[bytes, bytes] = {}
     counts: Counter[str] = Counter()
@@ -358,7 +358,8 @@ def _clean_images(writer: Any, draft: _Draft) -> dict[bytes, bytes]:
             image._data = result.data
             counts.update(result.removed)
     draft.removed += [
-        Finding(f"{name}, em imagem do PDF", _images(count)) for name, count in counts.items()
+        Finding(f"{name}, em imagem do PDF", _amount(count, "imagem", "imagens"))
+        for name, count in counts.items()
     ]
     return swapped
 
@@ -379,10 +380,6 @@ def _is_image(target: Any) -> bool:
 def _filters(stream: Any) -> list[str]:
     value = _resolve(stream.get("/Filter"))
     return [value] if isinstance(value, str) else [_resolve(item) for item in value or ()]
-
-
-def _images(count: int) -> str:
-    return "1 imagem" if count == 1 else f"{count} imagens"
 
 
 def _sha(data: bytes) -> bytes:
@@ -576,21 +573,126 @@ def _verify(copy: Any, count: int, original: str, written: str) -> None:
         raise CleanError(_NOT_VERIFIED)
 
 
+# Anotações que são comentário de alguém. Links e campos de formulário não são.
+_COMMENTS = {
+    *("/Text", "/FreeText", "/Highlight", "/Underline", "/Squiggly", "/StrikeOut", "/Stamp"),
+    *("/Ink", "/Line", "/Square", "/Circle", "/Polygon", "/PolyLine", "/Caret", "/Redact"),
+    *("/FileAttachment", "/Sound"),
+}
+_MEDIA = {"/RichMedia", "/Movie", "/Screen", "/3D", "/Sound"}
+_CATALOG_KEYS = {
+    *("/Type", "/Version", "/Extensions", "/Pages", "/PageLabels", "/Names", "/Dests"),
+    *("/ViewerPreferences", "/PageLayout", "/PageMode", "/Outlines", "/Threads", "/OpenAction"),
+    *("/AA", "/URI", "/AcroForm", "/StructTreeRoot", "/MarkInfo", "/Lang", "/OutputIntents"),
+    *("/OCProperties", "/Perms", "/Legal", "/Requirements", "/Collection", "/NeedsRendering"),
+    *("/DSS", "/AF", "/DPartRoot"),
+}
+_PAGE_FIELDS = {
+    *("/Type", "/Parent", "/Resources", "/MediaBox", "/CropBox", "/BleedBox", "/TrimBox"),
+    *("/ArtBox", "/BoxColorInfo", "/Contents", "/Rotate", "/Group", "/Thumb", "/B", "/Dur"),
+    *("/Trans", "/Annots", "/AA", "/StructParents", "/PZ", "/SeparationInfo", "/Tabs"),
+    *("/TemplateInstantiated", "/PresSteps", "/UserUnit", "/VP", "/AF", "/OutputIntents"),
+    *("/DPart", "/ID"),
+}
+
+
+@dataclass
+class _Seen:
+    """O que se achou numa volta completa pelo documento."""
+
+    comments: Counter[str] = field(default_factory=Counter)  # por autor
+    files: list[str] = field(default_factory=list)
+    links: list[str] = field(default_factory=list)
+    layers: list[str] = field(default_factory=list)
+    unknown: list[str] = field(default_factory=list)
+    scripts: int = 0
+    fields: int = 0
+    media: int = 0
+    pictures: int = 0
+
+
+def _look(copy: Any) -> _Seen:
+    from pypdf.generic import DictionaryObject
+
+    seen = _Seen()
+    for _name, _reference, target in _walk(copy.root_object, set()):
+        if not isinstance(target, DictionaryObject):
+            continue
+        kind, subtype = _resolve(target.get("/Type")), _resolve(target.get("/Subtype"))
+        if "/Rect" in target and subtype in _COMMENTS:
+            seen.comments[_text(target.get("/T"))] += 1
+        seen.media += "/Rect" in target and subtype in _MEDIA
+        if "/EF" in target:
+            seen.files.append(_text(target.get("/UF")) or _text(target.get("/F")))
+        elif kind == "/Filespec" or target.get("/S") in ("/Launch", "/GoToR", "/GoToE"):
+            place = _resolve(target.get("/F"))
+            if isinstance(place, str | bytes) or "/UF" in target:
+                seen.links.append(_text(target.get("/UF")) or _text(place))
+        seen.scripts += "/JS" in target
+        seen.fields += "/FT" in target
+        if kind == "/OCG":
+            seen.layers.append(_text(target.get("/Name")))
+        seen.pictures += _is_image(target) and any(
+            name in ("/JPXDecode", "/DCTDecode", "/DCT") for name in _filters(target)
+        )
+        if kind == "/Page":
+            seen.unknown += target.keys() - _PAGE_FIELDS
+    seen.unknown += copy.root_object.keys() - _CATALOG_KEYS
+    return seen
+
+
+def _text(value: Any) -> str:
+    value = _resolve(value)
+    if isinstance(value, bytes):
+        value = value.decode("latin-1")
+    return str(value) if isinstance(value, str) else ""
+
+
+def _amount(count: int, one: str, many: str) -> str:
+    return f"{count} {one if count == 1 else many}"
+
+
 def _remaining(copy: Any) -> list[Finding]:
     """O que continua no arquivo gravado e pode identificar alguém."""
-    found: list[Finding] = []
+    seen = _look(copy)
+    found = [
+        Finding(
+            "Comentários" if author else "Comentários sem autor",
+            f"{count}, de {author}" if author else str(count),
+        )
+        for author, count in seen.comments.items()
+    ]
+    found += [Finding("Arquivo anexado, com os metadados dele", item) for item in seen.files]
+    found += [Finding("Vínculo com outro arquivo", item) for item in seen.links]
+    form = _resolve(copy.root_object.get("/AcroForm"))
+    if form is not None:
+        fields = _amount(seen.fields, "campo", "campos")
+        found.append(Finding("Formulário, com o que foi preenchido", fields))
+        if "/XFA" in form:
+            found.append(Finding("Formulário XFA, com dados próprios"))
+    if seen.scripts:
+        found.append(Finding("JavaScript", _amount(seen.scripts, "trecho", "trechos")))
+    if seen.media:
+        found.append(Finding("Áudio, vídeo ou 3D", _amount(seen.media, "item", "itens")))
+    found += [Finding("Camada", item) for item in seen.layers]
+    found += [Finding("Campo fora do padrão", item) for item in sorted(set(seen.unknown))]
+    if hidden := len(_templates(copy.root_object)):
+        found.append(Finding("Páginas-modelo ocultas", str(hidden)))
     counts: Counter[str] = Counter()
-    refused = 0
+    refused = seen.pictures
     for image in _jpegs(copy.root_object):
         result = clean_embedded(image._data)
         if result.data != image._data:
             raise CleanError("A conferência ainda achou dados numa imagem do PDF.")
-        refused += result.refused
+        refused -= not result.refused
         counts.update(result.remaining)
     if refused:
-        found.append(Finding("Imagem que não pôde ser limpa", _images(refused)))
+        found.append(
+            Finding("Imagem que não foi limpa por dentro", _amount(refused, "imagem", "imagens"))
+        )
     found += [
-        Finding(f"{name}, em imagem do PDF", _images(count)) for name, count in counts.items()
+        Finding(f"{name}, em imagem do PDF", _amount(count, "imagem", "imagens"))
+        for name, count in counts.items()
     ]
     return found
 
