@@ -101,7 +101,7 @@ def run(
     cancel = cancel or threading.Event()
     status = status or Status()
     if needs_ffmpeg(job):
-        ffmpeg = ffmpeg or media.find_program("ffmpeg")
+        ffmpeg = ffmpeg or media.find_executable("ffmpeg")
         if not ffmpeg:
             raise ConversionError(
                 f"Áudio e vídeo precisam do ffmpeg. Instale com: {media.INSTALL_FFMPEG}"
