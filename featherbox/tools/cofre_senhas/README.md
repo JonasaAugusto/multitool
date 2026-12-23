@@ -28,7 +28,8 @@ bloqueia sem esperar, a gravação termina e um aviso diz se deu certo.
 
 A senha copiada é apagada da área de transferência em cerca de 20 segundos, mesmo com o cofre já
 bloqueado, para dar tempo de colar, e na hora ao encerrar. Use o botão **Copiar senha**: com a senha
-visível, Ctrl+C faz uma cópia comum, que entra no histórico e não é apagada.
+visível, Ctrl+C faz uma cópia comum, que entra no histórico e não é apagada. Se o programa for encerrado
+à força nesses 20 segundos, a cópia fica lá.
 
 ## O que ele protege e o que não protege
 
