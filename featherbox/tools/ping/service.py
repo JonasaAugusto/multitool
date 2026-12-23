@@ -30,6 +30,7 @@ class PingService(ToolService):
         self.transport = transport
         self._scheduler: AsyncIOScheduler | None = None
         self._running: asyncio.Lock | None = None
+        self._unsubscribe = ctx.data_restored.subscribe(self._data_restored)
 
     # -- alvos --------------------------------------------------------------
     def targets(self) -> list[tuple[str, str]]:
@@ -57,6 +58,17 @@ class PingService(ToolService):
         self.ctx.data.remove(_TARGETS, item_id)
         self.ctx.confirm_change()
         if self.is_active() and not self.targets():
+            self.set_active(False)
+        else:
+            self._update_signal()
+            self.changed.emit()
+
+    def _data_restored(self) -> None:
+        """Um backup trocou os endereços: esquece os que sumiram e para se não sobrou nenhum."""
+        current = {url for _, url in self.targets()}
+        for url in self.history.keys() - current:
+            del self.history[url]
+        if self.is_active() and not current:
             self.set_active(False)
         else:
             self._update_signal()
@@ -149,5 +161,6 @@ class PingService(ToolService):
             scheduler.shutdown(wait=False)
 
     def shutdown(self) -> None:
+        self._unsubscribe()
         self._stop_scheduler()
         self.ctx.clear_signal()

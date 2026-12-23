@@ -102,6 +102,41 @@ def test_shutdown_stops_the_schedule(ctx, service):
     assert not service.is_active() and ctx.signal is None
 
 
+def test_restored_backup_drops_removed_addresses(ctx, service):
+    seen = []
+    service.changed.subscribe(lambda: seen.append(service.is_active()))
+
+    async def scenario():
+        service.add_target("ok.test")
+        service.add_target("fora.test")
+        service.set_active(True)
+        await _until(lambda: len(service.history) == 2)
+        assert ctx.signal[0] == "error"
+        for item_id, url in service.targets():
+            if "fora" in url:
+                ctx.data.remove("alvos", item_id)
+        seen.clear()
+        ctx.data_restored.emit()
+        assert list(service.history) == ["https://ok.test"]
+        assert service.is_active() and ctx.signal == ("ok", "Ping ligado: 1 no ar") and seen
+
+        ctx.data.remove("alvos", service.targets()[0][0])
+        ctx.data_restored.emit()
+        assert not service.is_active() and not service.history and ctx.signal is None
+        assert seen[-1] is False
+        await asyncio.sleep(0.01)
+
+    asyncio.run(scenario())
+
+
+def test_restored_backup_is_ignored_after_shutdown(ctx, service):
+    seen = []
+    service.changed.subscribe(lambda: seen.append(1))
+    service.shutdown()
+    ctx.data_restored.emit()
+    assert not seen
+
+
 def test_addresses_in_a_json_file_are_checked_again_when_read(tmp_path):
     data = JsonData(tmp_path / "ping.json")
     PingService(Context(data)).add_target("ok.test/saúde")
