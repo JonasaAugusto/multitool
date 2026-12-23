@@ -7,7 +7,11 @@ from pathlib import Path
 
 import pytest
 
+from featherbox_kit.qt.host import StandaloneContext
+
+from ..ui import ConverterPage
 from .test_logic import image
+from .test_media import FFMPEG, media_file
 
 
 @pytest.fixture
@@ -100,3 +104,26 @@ def test_opening_the_page_does_not_import_heavy_libraries():
         cwd=Path(__file__).resolve().parents[4],
     )
     assert result.stdout.strip() == "[]", result.stderr
+
+
+@pytest.mark.parametrize("name,target", [("foto.png", "pdf"), ("tom.wav", "mp3")])
+def test_page_converts_and_saves_outside_the_app(qtbot, tmp_path, loop, name, target):
+    context = StandaloneContext("conversor")
+    page = ConverterPage(context)
+    qtbot.addWidget(page)
+    source = tmp_path / name
+    if target == "mp3":
+        if not FFMPEG:
+            pytest.skip("ffmpeg não instalado")
+        media_file(source, video=False)
+    else:
+        image(source)
+    page.apply_params({"destino": target})
+    page.set_sources([source])
+    page.start()
+    _finish(loop, page.task)
+    assert "Pronto" in page.status.text(), page.status.text()
+    saved = context.files.save_to(page.save_button.artifact.id, tmp_path / f"s.{target}")
+    assert saved.stat().st_size > 0 and source.is_file()
+    page.shutdown()
+    context.close()

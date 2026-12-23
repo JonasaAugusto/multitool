@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import multiprocessing
 import threading
 from pathlib import Path
 from typing import Any
@@ -10,7 +11,7 @@ from typing import Any
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QProgressBar
 
-from featherbox.ui.api import (
+from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
     SaveButton,
@@ -340,3 +341,11 @@ class ConverterPage(ToolPage):
     def shutdown(self) -> None:
         self._cancel.set()
         self._timer.stop()
+
+
+if __name__ == "__main__":  # python -m conversor.ui
+    multiprocessing.freeze_support()
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    context = StandaloneContext("conversor")
+    raise SystemExit(run_page(ConverterPage, context, title="Conversor e compactador"))
