@@ -290,6 +290,7 @@ Outra ferramenta que precise disso exige mudar este contrato antes do código.
 | `ai` | contrato de IA: `AIClient`, `ChatResult`, `Usage`, `ask_json`, `AIError` e derivadas |
 | `deepseek` | `DeepSeekClient`, o cliente pronto; só no `cli.py` e nos testes |
 | `media` | áudio e vídeo pelo ffmpeg. Toda entrada passa por `input_arguments` (ou `INPUT_LIMITS`): limitar só os protocolos não basta |
+| `images` | `FORMATS` e `HINT`: todo `Image.open` de arquivo do usuário leva `formats=`, senão o Pillow tenta dezenas de leitores pelo conteúdo |
 | `programs` | `find_program` e `run_program`: ffmpeg e outros executáveis, com andamento e cancelamento. No Windows terminam junto com o app, mesmo se ele cair: não use para abrir algo que deva continuar depois, como o Explorer |
 | `download` | `fetch`: modelos com revisão fixa, retomada, espaço em disco e SHA-256 |
 | `files` | `FileError`, `saving_to` (não deixa arquivo pela metade), `check_destination`, `same_file`, `exclusive` (trava entre programas) |
