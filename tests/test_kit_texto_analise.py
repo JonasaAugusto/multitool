@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import random
 import time
 
 import pytest
 
 from featherbox_kit.chunks import split_text
+from featherbox_kit.sensitive import Finding, find_sensitive
 from featherbox_kit.textdiff import Edit, apply, diff
 
 ADVERSE_SIZE = 200_000
@@ -165,3 +167,128 @@ def test_diff_of_long_texts_is_fast():
     begin = time.perf_counter()
     assert apply(before, diff(before, after)) == after
     assert time.perf_counter() - begin < 5
+
+
+# -- segredos ------------------------------------------------------------------
+# Montados em pedaços: nenhum texto do repositório pode parecer uma chave real.
+FAKE = "Ficticio0" * 4
+JWT = ".".join(("ey" + "J" + FAKE, "ey" + "J" + FAKE, FAKE))
+SECRETS = [
+    ("chave privada", "-----BEGIN " + "RSA PRIVATE" + " KEY-----"),
+    ("chave privada", "-----BEGIN " + "PRIVATE" + " KEY-----"),
+    ("chave privada", "-----BEGIN " + "PGP PRIVATE" + " KEY BLOCK-----"),
+    ("token JWT", JWT),
+    ("chave de API", "sk" + "-" + FAKE),
+    ("chave de API", "sk" + "-proj-" + FAKE),
+    ("chave da AWS", "AK" + "IA" + "FICTICIO" * 2),
+    ("token do GitHub", "gh" + "p_" + FAKE),
+    ("token do GitHub", "github" + "_pat_" + FAKE),
+]
+
+
+@pytest.mark.parametrize("kind,secret", SECRETS)
+def test_finds_known_formats(kind, secret):
+    (found,) = find_sensitive(f"primeira linha\r\n🎉 x {secret} fim")
+    assert (found.kind, found.line, found.column) == (kind, 2, 5)
+    assert secret not in repr(found) and FAKE not in repr(found)
+
+
+@pytest.mark.parametrize(
+    "before,value,after",
+    [
+        ("senha=", "abc123", ""),
+        ("Senha: ", "abc123", " ok"),
+        ("DB_PASSWORD=", "segredinho", "\n"),
+        ('{"password": "', "duas palavras", '"}'),
+        ('{\\"password\\": \\"', "abc123\\", '"}'),
+        ("api_key = '", "abcdef", "'"),
+        ('senha = "', "d'água", '"'),
+        ('senha = "', "longa " * 60, '"'),
+        ("AWS_SECRET_ACCESS_KEY=", FAKE, ""),
+        ("https://x.test/?token=", FAKE, "&a=1"),
+        ("senha='", "senha", "'"),
+        ("password='", "pass", "'"),
+        ("postgres://ana:", "p4ss:w", "@db.test/x"),
+        ("redis://:", "abcd", "@localhost"),
+        ("Authorization: Bearer ", FAKE, ""),
+    ],
+)
+def test_finds_the_value_and_never_shows_it(before, value, after, caplog):
+    caplog.set_level(logging.DEBUG)
+    (found,) = find_sensitive(before + value + after)
+    assert (found.line, found.column) == (1, len(before) + 1)
+    assert value not in found.masked and value not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "commit 3f786850e387550fdab836ed7e6dc881de23001b",
+        "id: 123e4567-e89b-12d3-a456-426614174000",
+        "Esqueci a senha e o token expirou.",
+        "A senha: obrigatória para entrar",
+        "Digite sua senha = ",
+        "senha=${SENHA} password=$DB_PASSWORD token=<seu-token> pwd=****",
+        "password=None, token=true",
+        "password=password",
+        "senha = getpass.getpass() ; token = config.token ; secret = os.environ['X']",
+        "https://user:${SENHA}@x.test e https://x.test:8080/a@b",
+        "class sk-loading-spinner-container",
+        "max_tokens=4096",
+    ],
+)
+def test_does_not_accuse_common_text(text):
+    assert find_sensitive(text) == []
+
+
+def test_same_secret_is_reported_once_with_the_specific_kind():
+    assert find_sensitive("api_key=" + "sk" + "-" + FAKE) == [
+        Finding("chave de API", 1, 9, "sk-***")
+    ]
+
+
+def test_findings_follow_the_text_order():
+    text = f"senha=abc123\n{JWT}\n\n  token: '{FAKE}'"
+    assert [(f.kind, f.line) for f in find_sensitive(text)] == [
+        ("senha ou token", 1),
+        ("token JWT", 2),
+        ("senha ou token", 4),
+    ]
+
+
+@pytest.mark.parametrize(
+    "piece",
+    [
+        "a",
+        "-",
+        " ",
+        "\n",
+        "eyJ",
+        "-eyJaaaaaa",
+        "eyJaaaaa.",
+        "sk-",
+        "sk-a ",
+        "AKIA",
+        "ghp_",
+        "github_pat_",
+        "://",
+        "://a:",
+        ":",
+        "-----BEGIN ",
+        "A PRIVATE KEY",
+        "senha",
+        "senha=",
+        "senha ",
+        'senha="',
+        "senha=abc123 ",
+        "secret_",
+        "bearer ",
+        "bearer\t-",
+    ],
+)
+def test_detector_is_fast_with_adverse_text(piece):
+    for text in (adverse(piece), "senha=" + adverse(piece), "eyJ" + adverse(piece) + "@"):
+        begin = time.perf_counter()
+        find_sensitive(text)
+        assert time.perf_counter() - begin < 1
