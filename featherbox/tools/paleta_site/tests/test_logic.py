@@ -1,0 +1,54 @@
+import time
+
+import pytest
+
+from .. import logic
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("#FFF", "#ffffff"),
+        ("#11223344", "#11223344"),
+        ("#00000000", None),
+        ("#12345", None),
+        ("rgb(255, 0, 0)", "#ff0000"),
+        ("rgba(100%, 0%, 0%, 0.5)", "#ff000080"),
+        ("hsl(120deg, 100%, 25%)", "#008000"),
+        ("hsl(0.5turn 100% 50%)", "#00ffff"),
+        ("oklch(1 0 0)", "#ffffff"),
+        ("oklch(62.8% 0.25768 29.23)", "#ff0000"),
+        ("oklab(0 0 0)", "#000000"),
+        ("rgb(var(--x) 0 0)", None),
+        ("rgb(1e999 0 0)", None),
+        ("rebeccapurple", "#663399"),
+        ("nada", None),
+    ],
+)
+def test_parse_color(text, expected):
+    assert logic.parse_color(text) == expected
+
+
+def test_hostile_input_is_fast_and_exports_stay_clean():
+    hostile = [
+        "/*" * 100_000,
+        "a{color:" + "url(" * 100_000 + "}",
+        "a{x:" + "var(--a," * 20_000 + "}",
+        ":root{--a: var(--b) var(--b) var(--b);--b: var(--a) var(--a) var(--a)}a{color:var(--a)}",
+        "a{font:" + "1px " * 50_000 + "}",
+        "a{color: red !" + " " * 100_000 + "x}",
+        "'" * 100_000,
+    ]
+    started = time.monotonic()
+    for css in hostile:
+        logic.analyze([css])
+    assert time.monotonic() - started < 20
+    result = logic.analyze(['a{font-family:"x\\";} body{display:none} */ <img>", serif}'])
+    exported = logic.to_css(result).decode()
+    assert "<" not in exported and exported.count("{") == 1 and exported.count("}") == 1
+
+
+def test_charset():
+    assert logic.decode("ação".encode("cp1252"), "windows-1252") == "ação"
+    assert logic.decode(b'<meta charset="latin-1">\xe7', "").endswith("ç")
+    assert logic.decode(b"abc", "rot13") == "abc"

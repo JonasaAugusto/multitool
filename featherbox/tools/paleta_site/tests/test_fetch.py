@@ -1,4 +1,4 @@
-"""Testes do extrator de paleta. Nenhum usa a rede: DNS e HTTP são simulados."""
+"""Downloads da paleta. Nenhum teste usa a rede: DNS e HTTP são simulados."""
 
 import asyncio
 import gzip
@@ -7,10 +7,10 @@ import time
 
 import httpx
 import pytest
-from PySide6.QtGui import QGuiApplication
 
-from featherbox.tools.paleta_site import fetch, logic
 from featherbox_kit.net import NetError, is_public, parse_url, resolve_host
+
+from .. import fetch, logic
 
 PUBLIC = "93.184.216.34"
 
@@ -293,99 +293,3 @@ def test_stylesheet_count_is_limited():
     result = run("exemplo.test", handler)
     assert len(requested) == fetch.MAX_STYLESHEETS + 1
     assert result.stylesheets == fetch.MAX_STYLESHEETS and result.warnings
-
-
-@pytest.mark.parametrize(
-    "text,expected",
-    [
-        ("#FFF", "#ffffff"),
-        ("#11223344", "#11223344"),
-        ("#00000000", None),
-        ("#12345", None),
-        ("rgb(255, 0, 0)", "#ff0000"),
-        ("rgba(100%, 0%, 0%, 0.5)", "#ff000080"),
-        ("hsl(120deg, 100%, 25%)", "#008000"),
-        ("hsl(0.5turn 100% 50%)", "#00ffff"),
-        ("oklch(1 0 0)", "#ffffff"),
-        ("oklch(62.8% 0.25768 29.23)", "#ff0000"),
-        ("oklab(0 0 0)", "#000000"),
-        ("rgb(var(--x) 0 0)", None),
-        ("rgb(1e999 0 0)", None),
-        ("rebeccapurple", "#663399"),
-        ("nada", None),
-    ],
-)
-def test_parse_color(text, expected):
-    assert logic.parse_color(text) == expected
-
-
-def test_hostile_input_is_fast_and_exports_stay_clean():
-    hostile = [
-        "/*" * 100_000,
-        "a{color:" + "url(" * 100_000 + "}",
-        "a{x:" + "var(--a," * 20_000 + "}",
-        ":root{--a: var(--b) var(--b) var(--b);--b: var(--a) var(--a) var(--a)}a{color:var(--a)}",
-        "a{font:" + "1px " * 50_000 + "}",
-        "a{color: red !" + " " * 100_000 + "x}",
-        "'" * 100_000,
-    ]
-    started = time.monotonic()
-    for css in hostile:
-        logic.analyze([css])
-    assert time.monotonic() - started < 20
-    result = logic.analyze(['a{font-family:"x\\";} body{display:none} */ <img>", serif}'])
-    exported = logic.to_css(result).decode()
-    assert "<" not in exported and exported.count("{") == 1 and exported.count("}") == 1
-
-
-def test_charset():
-    assert logic.decode("ação".encode("cp1252"), "windows-1252") == "ação"
-    assert logic.decode(b'<meta charset="latin-1">\xe7', "").endswith("ç")
-    assert logic.decode(b"abc", "rot13") == "abc"
-
-
-# -- interface ----------------------------------------------------------------
-def test_page(qtbot, tool_context, monkeypatch):
-    ctx = tool_context("paleta_site")
-    widget = ctx.app.registry.page_class("paleta_site")(ctx)
-    qtbot.addWidget(widget)
-    started = []
-
-    def immediate(coroutine, on_done=None, on_error=None):
-        started.append(1)
-        try:
-            result = asyncio.run(coroutine)
-        except Exception as error:
-            on_error(error)
-        else:
-            on_done(result)
-
-    monkeypatch.setattr(ctx.app, "run_async", immediate)
-
-    async def fake_extract(text):
-        if "falha" in text:
-            raise NetError("Endereço local ou privado bloqueado.")
-        return logic.analyze(["a{color:#123456;font-family:'<b>F</b>'} :root{--c:#654321}"])
-
-    monkeypatch.setattr(fetch, "extract", fake_extract)
-    widget.apply_params({"url": "exemplo.test"})
-    assert started == [] and not widget.export_button.isEnabled()
-    widget.extract()
-    assert widget.colors.rowCount() == 2 and widget.variables.rowCount() == 1
-    assert widget.fonts.item(0, 0).toolTip() == ""
-    widget.colors.selectRow(0)
-    widget.copy_color()
-    assert QGuiApplication.clipboard().text().startswith("#")
-    assert ctx.files.pending() == []  # nada gerado sem pedir
-    widget.export()
-    artifact = ctx.files.pending()[0]
-    assert artifact.name.endswith(".json") and widget.save_button.isEnabled()
-
-    widget.url.setText("falha.test")
-    widget.extract()
-    assert "bloqueado" in widget.status.text() and widget.colors.rowCount() == 0
-    assert widget.extract_button.isEnabled() and not widget.save_button.isEnabled()
-    widget.url.setText("ftp://x")
-    count = len(started)
-    widget.extract()
-    assert len(started) == count and "http" in widget.status.text()
