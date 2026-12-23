@@ -6,11 +6,8 @@ ffmpeg abrir aquele arquivo. As funções bloqueiam: chame fora da thread da int
 
 from __future__ import annotations
 
-import ctypes
-import functools
 import json
 import math
-import os
 import re
 import shutil
 import threading
@@ -295,14 +292,12 @@ def run(
     até 1.0. ``verbose`` inclui no log o que os filtros informam. O log pode ter o caminho do
     arquivo: não o mostre nem o registre.
     """
-    guard = _ends_with_app()
     log: deque[str] = deque()
     kept = received = 0
     done = 0.0
 
     def follow(line: str) -> None:
         nonlocal kept, received, done
-        guard()
         if match := _PROGRESS.fullmatch(line):
             if match[1] == "out_time_us" and total > 0 and match[2].isdecimal():
                 now = min(0.99, int(match[2]) / 1_000_000 / total)
@@ -431,119 +426,3 @@ def format_time(seconds: float) -> str:
     minutes, rest = divmod(rest, 60)
     hours, minutes = divmod(minutes, 60)
     return f"{hours:02}:{minutes:02}:{rest:02},{thousandths:03}"
-
-
-# -- queda do app -------------------------------------------------------------
-def _ends_with_app() -> Callable[[], None]:
-    """Chame antes de abrir o ffmpeg; a função devolvida, depois, liga a vida dele à deste programa.
-
-    Sem isso, se o app cair ou for encerrado à força, o ffmpeg continua até o fim do trabalho. É o
-    Windows que o encerra, pelo fechamento do grupo ("job"). Só age na primeira chamada; se o
-    sistema recusar, o trabalho segue sem essa proteção. Em outros sistemas, não faz nada.
-    """
-    if os.name != "nt":
-        return lambda: None
-    before = {pid for pid, _, _ in _processes()}
-    waiting = True
-
-    def attach() -> None:
-        nonlocal waiting
-        if waiting:
-            waiting = False
-            family = {os.getpid()}
-            # Um atalho de instalador pode abrir o ffmpeg de verdade: os filhos dele também contam.
-            for pid, parent, name in _processes():
-                if pid in before or parent not in family:
-                    continue
-                if parent != os.getpid() or name.lower().startswith("ffmpeg"):
-                    family.add(pid)
-                    _join_job(pid)
-
-    return attach
-
-
-class _ProcessEntry(ctypes.Structure):  # PROCESSENTRY32W
-    _fields_ = [
-        ("size", ctypes.c_uint32),
-        ("usage", ctypes.c_uint32),
-        ("pid", ctypes.c_uint32),
-        ("heap", ctypes.c_size_t),
-        ("module", ctypes.c_uint32),
-        ("threads", ctypes.c_uint32),
-        ("parent", ctypes.c_uint32),
-        ("priority", ctypes.c_int32),
-        ("flags", ctypes.c_uint32),
-        ("name", ctypes.c_wchar * 260),
-    ]
-
-
-class _JobLimits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-    _fields_ = [
-        ("times", ctypes.c_int64 * 2),
-        ("flags", ctypes.c_uint32),
-        ("working_set", ctypes.c_size_t * 2),
-        ("active", ctypes.c_uint32),
-        ("affinity", ctypes.c_size_t),
-        ("priority", ctypes.c_uint32 * 2),
-        ("counters", ctypes.c_uint64 * 6),
-        ("memory", ctypes.c_size_t * 4),
-    ]
-
-
-@functools.cache
-def _kernel() -> Any:
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    handle, number, pointer = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p
-    signatures = {
-        "CreateToolhelp32Snapshot": (handle, number, number),
-        "Process32FirstW": (ctypes.c_int, handle, pointer),
-        "Process32NextW": (ctypes.c_int, handle, pointer),
-        "CreateJobObjectW": (handle, pointer, ctypes.c_wchar_p),
-        "SetInformationJobObject": (ctypes.c_int, handle, ctypes.c_int, pointer, number),
-        "OpenProcess": (handle, number, ctypes.c_int, number),
-        "AssignProcessToJobObject": (ctypes.c_int, handle, handle),
-        "CloseHandle": (ctypes.c_int, handle),
-    }
-    for name, (result, *arguments) in signatures.items():
-        function = getattr(kernel, name)
-        function.restype, function.argtypes = result, arguments
-    return kernel
-
-
-def _processes() -> list[tuple[int, int, str]]:
-    """Número, número do pai e nome de cada processo; na prática, os mais antigos primeiro."""
-    kernel = _kernel()
-    snapshot = kernel.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
-    if snapshot in (None, ctypes.c_void_p(-1).value):
-        return []
-    found = []
-    entry = _ProcessEntry(size=ctypes.sizeof(_ProcessEntry))
-    try:
-        more = kernel.Process32FirstW(snapshot, ctypes.byref(entry))
-        while more:
-            found.append((entry.pid, entry.parent, entry.name))
-            more = kernel.Process32NextW(snapshot, ctypes.byref(entry))
-    finally:
-        kernel.CloseHandle(snapshot)
-    return found
-
-
-@functools.cache
-def _job() -> int | None:
-    """Grupo que o Windows encerra quando este programa termina, porque só ele o mantém aberto."""
-    kernel = _kernel()
-    job = kernel.CreateJobObjectW(None, None)
-    limits = _JobLimits(flags=0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    size = ctypes.sizeof(limits)
-    if job and kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), size):
-        return job
-    return None
-
-
-def _join_job(pid: int) -> None:
-    kernel, job = _kernel(), _job()
-    process = kernel.OpenProcess(0x101, 0, pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
-    if process:
-        if job:
-            kernel.AssignProcessToJobObject(job, process)
-        kernel.CloseHandle(process)
