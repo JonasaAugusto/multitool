@@ -1,6 +1,6 @@
 import sys
 
-from featherbox.app import main
+from featherbox.cli import main
 
 if __name__ == "__main__":
     sys.exit(main())

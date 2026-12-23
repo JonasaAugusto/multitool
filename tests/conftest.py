@@ -55,6 +55,7 @@ KIT = {
     "net.py": "import httpx\n\nfrom .ai import AIError\n\nUSED = (httpx, AIError)\n",
     "unused.py": "",
     "qt/__init__.py": '"""Telas."""\n',
+    "qt/host.py": "from .widgets import ToolPage\n\nPAGE = ToolPage\n",
     "qt/widgets.py": (
         "from PySide6.QtWidgets import QWidget\n\n\nclass ToolPage(QWidget):\n    pass\n"
     ),

@@ -58,8 +58,12 @@ transcricao = ["ctranslate2==4.9.0", "tokenizers==0.23.3", "numpy==2.5.4"]
 youtube = ["yt-dlp==2026.12.12", "yt-dlp-ejs==0.9.0"]
 # <<< extras
 
+# No Windows um gui-script não tem saída de texto: `featherbox exportar` ficaria mudo.
+[project.scripts]
+featherbox = "featherbox.cli:main"
+
 [project.gui-scripts]
-featherbox = "featherbox.app:main"
+featherbox-app = "featherbox.app:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["featherbox", "featherbox_kit"]

@@ -8,22 +8,29 @@ dos imports. O comando precisa do repositório; no executável não há código-
 
 from __future__ import annotations
 
+import argparse
 import ast
+import difflib
 import importlib.util
 import os
 import re
+import secrets
+import shutil
 import sys
+import time
 import tomllib
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from importlib.metadata import PackageNotFoundError, distribution
+from importlib.metadata import Distribution, PackageNotFoundError, distribution
 from pathlib import Path
+from types import ModuleType
 
 from featherbox.core.manifest import ManifestError, load_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 KIT = "featherbox_kit"
 KIT_QT = f"{KIT}.qt"
+SCREEN_HOST = f"{KIT_QT}.host"  # contexto e janela da tela fora do app
 QT_PACKAGES = frozenset(("PySide6", "shiboken6", "qasync", "qt_material", "pytestqt"))
 TEST_PACKAGES = frozenset(("pytest", "_pytest"))
 REQUIRED_FILES = (
@@ -48,7 +55,7 @@ _TEST_DATA_SUFFIXES = frozenset((".json", ".csv"))  # fora de tests/ podem ser d
 _SKIPPED_FOLDERS = frozenset(
     "__pycache__ build dist logs models node_modules outputs staging tmp trash venv".split()
 )
-_SECRET_NAME = re.compile(r"(?i)^(credentials|client_secret|token|secrets?|senhas?)\b.*")
+_SECRET_NAME = re.compile(r"(?i)^(credentials|client_secret|token|secrets?|senhas?)(?![a-z])")
 _REQUIREMENT = re.compile(
     r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(\[[^\]]*\])?\s*==\s*([A-Za-z0-9.!+_-]+)\s*(;.+)?$"
 )
@@ -619,7 +626,10 @@ def closure(tool_dir: Path, kit_dir: Path) -> Closure:
     logic, logic_external = analyzer.walk(
         [*roots, *([example] if example else [])], allow_qt=False, report=analyzer.report
     )
-    screen, screen_external = analyzer.walk([ui], allow_qt=True, report=analyzer.report)
+    screen_roots = [ui, SCREEN_HOST] if ui in screen_reach else []
+    if screen_roots and analyzer.locate(SCREEN_HOST) is None:
+        analyzer.report(f"{KIT}/qt/host.py", 0, "falta no kit; sem ele a tela não abre fora do app")
+    screen, screen_external = analyzer.walk(screen_roots, allow_qt=True, report=analyzer.report)
     tested, tests_external = analyzer.walk(tests, allow_qt=False, report=analyzer.report)
 
     logic_requirements = {item.name: item for item in requirements.declared}
@@ -654,3 +664,420 @@ def closure(tool_dir: Path, kit_dir: Path) -> Closure:
 def check(tool_dir: Path, kit_dir: Path) -> list[str]:
     """Problemas que impedem a exportação, com arquivo e linha. Lista vazia: tudo certo."""
     return closure(tool_dir, kit_dir).problems
+
+
+# --- Licenças ------------------------------------------------------------------------------------
+
+
+def _notices() -> ModuleType:
+    """scripts/gerar_avisos.py já sabe as licenças que os metadados não informam bem."""
+    file = ROOT / "scripts" / "gerar_avisos.py"
+    spec = importlib.util.spec_from_file_location("gerar_avisos", file)
+    if spec is None or spec.loader is None or not file.is_file():
+        raise ExportError(f"Não encontrei {file}, necessário para reunir as licenças.")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _license_name(dist: Distribution, notices: ModuleType) -> str:
+    name = normalize(dist.metadata["Name"])
+    if name in notices.OVERRIDES:
+        return notices.OVERRIDES[name]
+    for key in ("License-Expression", "License"):
+        text = (dist.metadata.get(key) or "").strip()
+        if text and "\n" not in text and len(text) <= 60:
+            return notices.SPELLING.get(text, text)
+    kinds = [
+        value.rpartition(" :: ")[2]
+        for value in dist.metadata.get_all("Classifier") or []
+        if value.startswith("License ::")
+    ]
+    return ", ".join(kinds) or "não identificada; veja o texto abaixo"
+
+
+def _license_texts(dist: Distribution, notices: ModuleType) -> list[tuple[str, str]]:
+    files = [(name, path) for name, path in notices._license_files(dist) if path.is_file()]
+    name = normalize(dist.metadata["Name"])
+    if not files and name in notices.FALLBACK_TEXT:
+        text = notices.FALLBACK_TEXT[name]
+        files = [(text, notices.TEXTS / text)]
+    return [(name, path.read_text("utf-8", errors="replace").strip()) for name, path in files]
+
+
+def _dependencies(requirement: str) -> tuple[str, set[str], str]:
+    """(nome, extras pedidos, condição) de uma linha Requires-Dist ou de requirements."""
+    spec, _, marker = requirement.partition(";")
+    match = re.match(r"\s*([A-Za-z0-9._-]+)\s*(?:\[([^\]]*)\])?", spec)
+    if match is None:
+        return "", set(), ""
+    extras = {item.strip() for item in (match[2] or "").split(",") if item.strip()}
+    return normalize(match[1]), extras, marker.strip()
+
+
+def dependencies_document(groups: Sequence[tuple[str, Sequence[Requirement]]]) -> str:
+    """Versão e licença de cada requisito e do que ele instala, seguidas dos textos."""
+    notices = _notices()
+    uses: dict[str, list[str]] = {}
+    notes: dict[str, str] = {}
+    pinned: dict[str, str] = {}
+    for use, requirements in groups:
+        queue = [_dependencies(item.text) for item in requirements]
+        pinned.update({item.name: item.version for item in requirements})
+        seen: set[tuple[str, str]] = set()
+        while queue:
+            name, extras, marker = queue.pop(0)
+            fresh = {extra for extra in {"", *extras} if (name, extra) not in seen}
+            if not name or not fresh:
+                continue
+            seen.update((name, extra) for extra in fresh)
+            if use not in uses.setdefault(name, []):
+                uses[name].append(use)
+            if marker:
+                notes.setdefault(name, marker)
+            try:
+                children = distribution(name).requires or []
+            except PackageNotFoundError:
+                continue
+            for child in map(_dependencies, children):
+                wanted = re.findall(r"extra\s*==\s*[\"']([^\"']+)", child[2])
+                if not wanted or fresh & set(wanted):
+                    queue.append(child)
+
+    rows, texts = [], []
+    for name in sorted(uses):
+        version = pinned.get(name, "")
+        try:
+            dist = distribution(name)
+        except PackageNotFoundError:
+            found = "não verificada"
+            if name in notes:
+                found += f" (só instala se {notes[name].replace('|', '/')})"
+        else:
+            if version and dist.version != version:
+                found = f"não verificada (conferida só a versão {dist.version})"
+            else:
+                version, found = dist.version, _license_name(dist, notices)
+                contents = _license_texts(dist, notices)
+                texts += [(f"{name} {version}: {file}", text) for file, text in contents]
+                if not contents:
+                    found += " (o pacote não traz o texto)"
+        rows.append(f"| {name} | {version or '-'} | {found} | {', '.join(uses[name])} |")
+
+    lines = ["# Licenças das dependências", ""]
+    if not rows:
+        return "\n".join([*lines, "Esta ferramenta só usa a biblioteca padrão do Python.", ""])
+    lines += [
+        "Estes pacotes não acompanham a pasta: são instalados pelos arquivos de requisitos. As",
+        "licenças vêm dos pacotes instalados onde a exportação foi feita.",
+        "",
+        "| Pacote | Versão | Licença | Usado em |",
+        "|---|---|---|---|",
+        *rows,
+        "",
+        "## Textos",
+        "",
+    ]
+    for title, text in texts:
+        fence = "~" * (max((len(run) for run in re.findall(r"~+", text)), default=0) + 4)
+        lines += [f"### {title}", "", f"{fence}text", text, fence, ""]
+    return "\n".join(lines)
+
+
+# --- Exportação ----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Exported:
+    folder: Path
+    files: list[str]
+    ignored: list[str]  # estavam na pasta da ferramenta e não foram copiados
+
+
+def discover(root: Path = ROOT) -> dict[str, Path]:
+    """{id: pasta} das ferramentas do repositório."""
+    tools = root / "featherbox" / "tools"
+    return {
+        folder.name: folder
+        for folder in (sorted(tools.iterdir()) if tools.is_dir() else [])
+        if not _is_link(folder) and (folder / "tool.toml").is_file()
+    }
+
+
+def _pytest_requirement(root: Path) -> str:
+    project = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))["project"]
+    for text in project["optional-dependencies"]["dev"]:
+        requirement = _parse_requirement(text)
+        if requirement and requirement.name == "pytest":
+            return text
+    raise ExportError("O pyproject.toml não fixa a versão do pytest.")
+
+
+def _check_destination(destination: Path, root: Path) -> Path:
+    if _is_link(destination):
+        raise ExportError(f"O destino é um atalho para outra pasta: {destination}")
+    target = destination.resolve()
+    for name in ("featherbox", KIT):
+        if target.is_relative_to((root / name).resolve()):
+            raise ExportError(f"O destino não pode ficar dentro de {name}/.")
+    if target.exists():
+        if not target.is_dir():
+            raise ExportError(f"O destino é um arquivo: {target}")
+        if any(target.iterdir()):
+            raise ExportError(
+                f"A pasta de destino não está vazia: {target}\n"
+                "Escolha uma pasta nova; nada foi copiado nem apagado."
+            )
+    if target.parent == target:
+        raise ExportError("O destino não pode ser a raiz do disco.")
+    return target
+
+
+def _requirements_text(lines: Iterable[str]) -> str:
+    return "\n".join(["# Gerado por `featherbox exportar`.", *lines, ""])
+
+
+def _contents(
+    tool_dir: Path, root: Path, result: Closure
+) -> tuple[dict[str, Path | str], list[str]]:
+    """O que vai para o destino: {caminho relativo: arquivo de origem ou texto}."""
+    tool_id, kit_dir = tool_dir.name, root / KIT
+    contents: dict[str, Path | str] = {}
+    sources, ignored = _source_files(tool_dir)
+    for file in sources:
+        relative = file.relative_to(tool_dir).as_posix()
+        if relative != APP_TEST:
+            contents[f"{tool_id}/{relative}"] = file
+    if _is_regular(tool_dir / "LICENCAS.md"):
+        contents[f"LICENCAS/{tool_id}.md"] = tool_dir / "LICENCAS.md"
+
+    kit_files = {
+        file
+        for group in (result.logic, result.screen, result.tests)
+        for file in group.files
+        if file.is_relative_to(kit_dir)
+    }
+    for folder in {file.parent for file in kit_files}:
+        if _is_regular(folder / "LICENCAS.md"):
+            kit_files.add(folder / "LICENCAS.md")
+            name = "-".join(folder.relative_to(kit_dir).parts) or "geral"
+            contents[f"LICENCAS/kit-{name}.md"] = folder / "LICENCAS.md"
+    for file in kit_files:
+        contents[f"{KIT}/{file.relative_to(kit_dir).as_posix()}"] = file
+
+    has_screen = _is_regular(tool_dir / "ui.py")
+    pytest_line = _pytest_requirement(root)
+    contents["requirements.txt"] = _requirements_text(r.text for r in result.logic.requirements)
+    if has_screen:
+        contents["requirements-tela.txt"] = _requirements_text(
+            ["-r requirements.txt", *(r.text for r in result.screen.requirements)]
+        )
+    contents["requirements-testes.txt"] = _requirements_text(
+        ["-r requirements.txt", *(r.text for r in result.tests.requirements), pytest_line]
+    )
+    pytest_requirement = _parse_requirement(pytest_line)
+    tests = [*result.tests.requirements, *([pytest_requirement] if pytest_requirement else [])]
+    contents["LICENCAS/Featherbox.txt"] = root / "LICENSE"
+    contents["LICENCAS/dependencias.md"] = dependencies_document(
+        [
+            ("lógica", result.logic.requirements),
+            ("tela", result.screen.requirements),
+            ("testes", tests),
+        ]
+    )
+    uses_ai = any(name in contents for name in (f"{KIT}/ai.py", f"{KIT}/deepseek.py"))
+    contents["README.md"] = _readme(tool_dir, contents, has_screen, uses_ai)
+    return contents, [item.relative_to(tool_dir).as_posix() for item in ignored]
+
+
+def _readme(
+    tool_dir: Path, contents: dict[str, Path | str], has_screen: bool, uses_ai: bool
+) -> str:
+    manifest = load_manifest(tool_dir)
+    tool_id = manifest.id
+    section, _, _ = readme_section((tool_dir / "README.md").read_text("utf-8-sig"))
+    has_kit = any(name.startswith(f"{KIT}/") for name in contents)
+    folders = f"`{tool_id}/` e `{KIT}/`" if has_kit else f"`{tool_id}/`"
+    parts = [
+        f"# {manifest.name}",
+        manifest.description,
+        "Exportada do Featherbox. Funciona sem ele: precisa só do Python 3.12 ou mais novo e do "
+        "que está nos arquivos de requisitos.",
+        "## Experimentar aqui",
+        f"```text\npython -m pip install -r requirements.txt\npython -m {tool_id}.cli --help\n```",
+        "Para rodar os testes:",
+        "```text\npython -m pip install -r requirements-testes.txt\n"
+        f"python -m pytest {tool_id}\n```",
+        "## Levar para o seu projeto",
+        f"1. Copie {folders} para a pasta de onde o seu programa importa os módulos (em geral, a "
+        "raiz do projeto).\n"
+        "2. Junte as linhas de `requirements.txt` às do seu projeto.\n"
+        "3. Mantenha a pasta `LICENCAS/` junto se for distribuir o código.",
+    ]
+    if has_kit:
+        parts.append(
+            f"Se o projeto já tem `{KIT}/` de outra ferramenta exportada, acrescente os arquivos "
+            "que faltam. Se algum já existir com conteúdo diferente, fique com o da exportação "
+            "mais nova e rode os testes das duas ferramentas."
+        )
+    parts += ["## Exemplo", section]
+    if uses_ai:
+        parts += [
+            "## Usar outra IA",
+            "A ferramenta não depende de um fornecedor. Ela aceita qualquer objeto com o método "
+            f"`chat` descrito em `{KIT}/ai.py` (`AIClient`):",
+            f"```text\nfrom {KIT}.ai import ChatResult\n\n\n"
+            "class MinhaIA:\n"
+            "    async def chat(self, messages, *, model=None, json_mode=False,\n"
+            "                   reasoning_effort=None, temperature=None, max_tokens=None):\n"
+            "        resposta = await meu_servico(messages)\n"
+            "        return ChatResult(content=resposta)\n```",
+            f"Em caso de falha, levante `AIError` ou uma das classes derivadas de `{KIT}/ai.py`: "
+            "a ferramenta já sabe tratá-las.",
+        ]
+    if has_screen:
+        page = manifest.entry.partition(":")[2]
+        parts += [
+            "## Tela (opcional)",
+            "A tela usa PySide6 e fica separada da lógica. Para abrir em uma janela própria:",
+            "```text\npython -m pip install -r requirements-tela.txt\n```",
+            f"```text\nfrom {KIT}.qt.host import StandaloneContext, run_page\n"
+            f"from {tool_id}.ui import {page}\n\n"
+            'if __name__ == "__main__":\n'
+            f'    run_page({page}, StandaloneContext("{tool_id}"))\n```',
+            f"Se não quiser a tela, apague `{tool_id}/ui.py`, `{KIT}/qt/` e "
+            "`requirements-tela.txt`. A lógica e a linha de comando continuam funcionando.",
+        ]
+    parts += [
+        "## Licenças",
+        "O código do Featherbox é MIT (`LICENCAS/Featherbox.txt`). A pasta `LICENCAS/` também "
+        "lista a licença de cada dependência e, quando houver, a de código derivado e modelos.",
+    ]
+    return "\n\n".join(parts) + "\n"
+
+
+def _rename(source: Path, target: Path) -> None:
+    """No Windows o antivírus pode segurar arquivos recém-gravados por um instante."""
+    for wait in (0.1, 0.3, 1.0):
+        try:
+            return os.rename(source, target)
+        except PermissionError:
+            time.sleep(wait)
+    os.rename(source, target)
+
+
+def _publish(contents: dict[str, Path | str], target: Path) -> None:
+    """Monta ao lado do destino e renomeia no fim: ou aparece tudo, ou nada."""
+    missing = [p for p in (target.parent, *target.parent.parents) if not p.exists()]
+    staging = target.parent / f".exportando-{secrets.token_hex(6)}"
+    was_empty_folder = target.is_dir()
+    try:
+        staging.mkdir(parents=True)
+        for relative, source in sorted(contents.items()):
+            path = staging / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(source, Path):
+                shutil.copyfile(source, path)
+            else:
+                path.write_text(source, "utf-8", newline="\n")
+        if was_empty_folder:
+            target.rmdir()  # falha se alguém pôs algo lá nesse meio-tempo
+        elif target.exists():
+            raise ExportError(f"O destino passou a existir durante a cópia: {target}")
+        try:
+            _rename(staging, target)
+        except BaseException:
+            if was_empty_folder:
+                target.mkdir(exist_ok=True)
+            raise
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        for folder in missing:  # só as pastas criadas agora, e só se continuarem vazias
+            try:
+                folder.rmdir()
+            except OSError:
+                break
+        raise
+
+
+def export_tool(tool_id: str, destination: Path, root: Path = ROOT) -> Exported:
+    """Copia a ferramenta para ``destination``, que precisa ser nova ou estar vazia."""
+    if getattr(sys, "frozen", False):
+        raise ExportError(
+            "O executável não traz o código-fonte. Rode `python -m featherbox exportar` na pasta "
+            "do repositório do Featherbox."
+        )
+    tools = discover(root)
+    if not tools or not all((root / name).is_file() for name in ("pyproject.toml", "LICENSE")):
+        raise ExportError("O comando exportar só funciona na pasta do repositório do Featherbox.")
+    if tool_id not in tools:
+        close = difflib.get_close_matches(tool_id, tools, n=3)
+        hint = f"Você quis dizer: {', '.join(close)}?" if close else f"Há: {', '.join(tools)}."
+        raise ExportError(f"Não existe ferramenta com o id {tool_id!r}. {hint}")
+    target = _check_destination(destination, root)
+    result = closure(tools[tool_id], root / KIT)
+    if result.problems:
+        listed = "\n".join(f"  - {problem}" for problem in result.problems)
+        raise ExportError(f"{tool_id} ainda não está no formato exportável:\n{listed}")
+    contents, ignored = _contents(tools[tool_id], root, result)
+    _publish(contents, target)
+    return Exported(target, sorted(contents), ignored)
+
+
+# --- Linha de comando ----------------------------------------------------------------------------
+
+
+class _Formatter(argparse.HelpFormatter):
+    def add_usage(self, usage, actions, groups, prefix=None):
+        super().add_usage(usage, actions, groups, "Uso: ")
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str):
+        self.print_usage(sys.stderr)
+        self.exit(2, "Informe a ferramenta e a pasta de destino. Ajuda: featherbox exportar -h\n")
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = _Parser(
+        prog="featherbox exportar",
+        description="Copia uma ferramenta para usar em outro projeto, sem o Featherbox.",
+        epilog="O destino precisa ser uma pasta nova ou vazia: nada é sobrescrito nem apagado.",
+        formatter_class=_Formatter,
+        add_help=False,
+    )
+    arguments = parser.add_argument_group("Argumentos")
+    arguments.add_argument("ferramenta", help="id da ferramenta, por exemplo qr_code")
+    arguments.add_argument("destino", help="pasta nova ou vazia que vai receber a cópia")
+    options = parser.add_argument_group("Opções")
+    options.add_argument("-h", "--help", action="help", help="mostra esta ajuda")
+    return parser
+
+
+def run(argv: Sequence[str], root: Path = ROOT) -> int:
+    """0: exportou; 1: falha de disco; 2: pedido recusado, sem alterar nada."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    args = _parser().parse_args(argv)
+    try:
+        if not args.destino.strip():
+            raise ExportError("Informe a pasta de destino.")
+        exported = export_tool(args.ferramenta, Path(args.destino).expanduser(), root)
+    except ExportError as error:
+        print(error, file=sys.stderr)
+        return 2
+    except OSError as error:
+        reason = error.strerror or type(error).__name__
+        print(f"Não foi possível gravar em {args.destino}: {reason}", file=sys.stderr)
+        return 1
+    print(f"{args.ferramenta} exportada para {exported.folder}")
+    print(f"Arquivos ({len(exported.files)}):")
+    for name in exported.files:
+        print(f"  {name}")
+    if exported.ignored:
+        print("Não copiados (ocultos, dados, links ou tipos desconhecidos):")
+        for name in exported.ignored:
+            print(f"  {name}")
+    print("Comece pelo README.md da pasta exportada.")
+    return 0
