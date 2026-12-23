@@ -1,6 +1,42 @@
+import os
+import sys
+
 import pytest
 
 from .. import logic
+
+CLUSTER = 4096
+windows = pytest.mark.skipif(sys.platform != "win32", reason="só existe no Windows")
+
+
+@pytest.fixture(autouse=True)
+def fixed_cluster(monkeypatch):
+    monkeypatch.setattr(logic, "_cluster_size", lambda path: CLUSTER)
+
+
+def write(path, size):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x" * size)
+    return path
+
+
+def scan(root):
+    return logic.scan(root, logic.Progress())
+
+
+def child(folder, name):
+    return next(item for item in folder.folders if item.name == name)
+
+
+def refuse(monkeypatch, name, error):
+    """Faz a listagem das pastas chamadas ``name`` falhar."""
+
+    def scandir(path):
+        if os.path.basename(path) == name:
+            raise error
+        return os.scandir(path)
+
+    monkeypatch.setattr(logic, "_scandir", scandir)
 
 
 @pytest.mark.parametrize(
@@ -23,3 +59,153 @@ def test_visible_marks_control_and_direction_characters():
     assert logic.visible("foto\u202egpj.exe") == "foto<U+202E>gpj.exe"
     assert logic.visible("a\x1b[2J\nb\ud800") == "a<U+001B>[2J<U+000A>b<U+D800>"
     assert logic.visible("Férias, praia 👨\u200d👩.png") == "Férias, praia 👨\u200d👩.png"
+
+
+def test_adds_up_subfolders(tmp_path):
+    write(tmp_path / "a.txt", 10)
+    write(tmp_path / "vazio.txt", 0)
+    write(tmp_path / "sub" / "b.bin", CLUSTER + 1)
+    write(tmp_path / "sub" / "fundo" / "c.bin", CLUSTER)
+    progress = logic.Progress()
+    report = logic.scan(tmp_path, progress)
+    root, sub = report.root, child(report.root, "sub")
+    assert (root.file_count, root.logical) == (4, 10 + 2 * CLUSTER + 1)
+    assert (sub.file_count, sub.logical) == (2, 2 * CLUSTER + 1)
+    if sys.platform == "win32":
+        assert (root.allocated, sub.allocated) == (4 * CLUSTER, 3 * CLUSTER)
+    assert not root.partial and report.errors == () and report.error_count == 0
+    assert (progress.files, progress.folders) == (4, 3)
+    assert progress.allocated == root.allocated
+    assert child(sub, "fundo").path() == str(tmp_path / "sub" / "fundo")
+
+
+def test_keeps_the_largest_files_and_sums_the_rest(tmp_path, monkeypatch):
+    monkeypatch.setattr(logic, "LARGEST_PER_FOLDER", 2)
+    monkeypatch.setattr(logic, "LARGEST_FILES", 3)
+    for number in range(1, 6):
+        write(tmp_path / f"{number}.bin", number * CLUSTER)
+    write(tmp_path / "sub" / "g.bin", 9 * CLUSTER)
+    report = scan(tmp_path)
+    assert [item.name for item in report.root.largest] == ["5.bin", "4.bin"]
+    assert (report.root.other_files, report.root.other_allocated) == (3, 6 * CLUSTER)
+    paths = [path for path, _ in report.largest_files]
+    assert paths == [str(tmp_path / name) for name in ("sub/g.bin", "5.bin", "4.bin")]
+
+
+@windows
+def test_junctions_are_neither_followed_nor_counted(tmp_path):
+    import _winapi
+
+    write(tmp_path / "a" / "x.bin", 10)
+    (tmp_path / "b").mkdir()
+    _winapi.CreateJunction(str(tmp_path / "a"), str(tmp_path / "b" / "irma"))
+    _winapi.CreateJunction(str(tmp_path / "b"), str(tmp_path / "b" / "pai"))
+    report = scan(tmp_path)
+    assert (report.root.file_count, report.links_skipped) == (1, 2)
+    assert child(report.root, "b").folders == [] and not report.root.partial
+    with pytest.raises(logic.DiskError) as error:
+        scan(tmp_path / "b" / "irma")
+    assert str(error.value).endswith(str(tmp_path / "a"))
+
+
+def test_symbolic_links_are_neither_followed_nor_counted(tmp_path):
+    write(tmp_path / "a" / "x.bin", 10)
+    try:
+        os.symlink(tmp_path / "a", tmp_path / "pasta", target_is_directory=True)
+        os.symlink(tmp_path / "a" / "x.bin", tmp_path / "arquivo")
+    except OSError:
+        pytest.skip("esta conta não pode criar links simbólicos")
+    report = scan(tmp_path)
+    assert (report.root.file_count, report.links_skipped) == (1, 2)
+
+
+def test_only_name_surrogates_are_links():
+    def info(attributes, tag):
+        return type("Info", (), {"st_file_attributes": attributes, "st_reparse_tag": tag})
+
+    assert logic._is_surrogate(info(0x400, 0xA0000003))  # junção
+    assert logic._is_surrogate(info(0x400, 0xA000001D))  # link do WSL
+    assert not logic._is_surrogate(info(0x400, 0x9000601A))  # OneDrive
+    assert not logic._is_surrogate(info(0x400, 0x80000017))  # compactação do sistema
+    assert not logic._is_surrogate(info(0x20, 0))
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (PermissionError(13, "Permission denied"), "sem permissão"),
+        (FileNotFoundError(2, "No such file"), "sumiu durante a análise"),
+    ],
+)
+def test_folder_that_cannot_be_read_is_reported(tmp_path, monkeypatch, error, reason):
+    write(tmp_path / "ok" / "a.bin", 10)
+    write(tmp_path / "x" / "fechada" / "b.bin", 10)
+    refuse(monkeypatch, "fechada", error)
+    report = scan(tmp_path)
+    assert (report.root.file_count, report.error_count) == (1, 1)
+    assert report.errors == (f"{tmp_path / 'x' / 'fechada'}: {reason}",)
+    x = child(report.root, "x")
+    assert child(x, "fechada").partial and x.partial and report.root.partial
+    assert not child(report.root, "ok").partial
+
+
+def test_error_messages_are_limited_but_all_are_counted(tmp_path, monkeypatch):
+    monkeypatch.setattr(logic, "MAX_ERRORS", 2)
+    for number in range(4):
+        (tmp_path / str(number) / "fechada").mkdir(parents=True)
+    refuse(monkeypatch, "fechada", PermissionError(13, "x"))
+    report = scan(tmp_path)
+    assert (len(report.errors), report.error_count) == (2, 4)
+
+
+def test_invalid_roots(tmp_path):
+    with pytest.raises(logic.DiskError, match="não existe"):
+        scan(tmp_path / "nada")
+    with pytest.raises(logic.DiskError, match="não é uma pasta"):
+        scan(write(tmp_path / "a.txt", 1))
+
+
+def test_paths_over_260_characters(tmp_path):
+    deep = tmp_path
+    for _ in range(6):
+        deep = deep / ("p" * 60)
+    os.makedirs(logic._long(str(deep)))
+    with open(logic._long(str(deep / "a.bin")), "wb") as file:
+        file.write(b"x" * 10)
+    report = scan(tmp_path)
+    assert report.root.file_count == 1 and report.errors == ()
+    assert report.largest_files[0][0] == str(deep / "a.bin")
+
+
+@windows
+def test_long_prefix_is_added_and_removed():
+    for path, long in [
+        ("C:\\", "\\\\?\\C:\\"),
+        ("C:\\a b", "\\\\?\\C:\\a b"),
+        ("\\\\servidor\\pasta", "\\\\?\\UNC\\servidor\\pasta"),
+    ]:
+        assert logic._long(path) == long and logic._long(long) == long
+        assert logic._shown(long) == path
+
+
+@windows
+def test_cluster_size_comes_from_the_volume(tmp_path, monkeypatch):
+    monkeypatch.undo()
+    size = logic._cluster_size(logic._long(str(tmp_path)))
+    assert size >= 512 and size & (size - 1) == 0
+
+
+def test_the_tree_is_left_as_it_was(tmp_path):
+    write(tmp_path / "a.txt", 10)
+    write(tmp_path / "sub" / "b.bin", 5000)
+
+    def state():
+        paths = [tmp_path, *sorted(tmp_path.rglob("*"))]
+        return [
+            (path, path.stat().st_mtime_ns, path.read_bytes() if path.is_file() else None)
+            for path in paths
+        ]
+
+    before = state()
+    scan(tmp_path)
+    assert state() == before
