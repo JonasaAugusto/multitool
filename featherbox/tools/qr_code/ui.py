@@ -75,7 +75,7 @@ class QrCodePage(ToolPage):
         result.body.addLayout(row(self.save_button))
         self.status = StatusLabel()
         result.body.addWidget(self.status)
-        result.body.addWidget(muted("Se não salvar, o arquivo fica na Lixeira até expirar."))
+        result.body.addWidget(muted(ctx.unsaved_note))
         self.body.addWidget(result)
         self.body.addStretch(1)
 
