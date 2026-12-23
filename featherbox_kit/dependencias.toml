@@ -1,0 +1,10 @@
+# Nome importado no código -> requisito fixo. A exportação lê esta tabela para montar o
+# requirements.txt da ferramenta. As versões são as mesmas do pyproject.toml.
+[importacoes]
+httpx = "httpx==0.28.1"
+numpy = "numpy==2.5.4"
+ctranslate2 = "ctranslate2==4.9.0"
+tokenizers = "tokenizers==0.23.3"
+PySide6 = "PySide6-Essentials==6.12.0"
+qasync = "qasync==0.28.0"
+qt_material = "qt-material==2.17"

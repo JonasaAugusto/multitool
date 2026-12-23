@@ -28,6 +28,7 @@ from featherbox.core.tooldata import ToolData
 if TYPE_CHECKING:
     from featherbox.core.smart_search import SmartSearch
     from featherbox.services.deepseek import DeepSeekClient
+    from featherbox_kit.ai import AIClient
 
 SIGNAL_LEVELS = ("ok", "warn", "error", "busy")
 
@@ -111,13 +112,23 @@ class ToolContext:
         return folder
 
     @property
+    def ai(self) -> AIClient:
+        """IA configurada no app. Envie dados somente em resposta a uma ação do usuário."""
+        return self.app.deepseek
+
+    @property
+    def ai_model(self) -> str:
+        """Modelo definido pelo campo ai_model do manifesto (padrão: flash)."""
+        return self.deepseek_model
+
+    @property
     def deepseek(self) -> DeepSeekClient:
-        """Cliente único. Envie dados somente em resposta a uma ação explícita do usuário."""
+        """Nome antigo de ``ai``, para as ferramentas ainda não convertidas."""
         return self.app.deepseek
 
     @property
     def deepseek_model(self) -> str:
-        """Modelo definido pelo campo ai_model do manifesto (padrão: flash)."""
+        """Nome antigo de ``ai_model``."""
         from featherbox.services.deepseek import DeepSeekModel
 
         return DeepSeekModel.PRO if self.manifest.ai_model == "pro" else DeepSeekModel.FLASH

@@ -1,0 +1,239 @@
+"""Contrato de IA do kit e cliente DeepSeek, sem rede externa."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import socket
+import time
+import tomllib
+from pathlib import Path
+
+import httpx
+import pytest
+from loguru import logger as loguru_logger
+
+import featherbox_kit.deepseek as kit_deepseek
+from featherbox.core.log import setup_logging
+from featherbox_kit.ai import (
+    AIConnectionError,
+    AIError,
+    AIResponseError,
+    AuthError,
+    ChatResult,
+    RateLimitError,
+    Usage,
+    ask_json,
+)
+from featherbox_kit.deepseek import DeepSeekClient
+
+ROOT = Path(__file__).resolve().parent.parent
+KEY = "chave-secreta-de-teste"
+MESSAGES = [{"role": "user", "content": "responda em json"}]
+
+
+class FakeAI:
+    """Só o método do protocolo: é tudo que outro fornecedor precisa ter."""
+
+    def __init__(self, content, finish_reason="stop"):
+        self.result = ChatResult(content, finish_reason=finish_reason, usage=Usage(1, 2, 3))
+        self.options = {}
+
+    async def chat(self, messages, **options):
+        self.options = options
+        return self.result
+
+
+def reply(content="ok", **extra):
+    return {"choices": [{"message": {"content": content}, "finish_reason": "stop"}], **extra}
+
+
+def client_for(body, status=200, seen=None):
+    def handler(request):
+        if seen is not None:
+            seen.append(json.loads(request.content))
+        if isinstance(body, bytes):
+            return httpx.Response(status, content=body)
+        return httpx.Response(status, json=body)
+
+    return DeepSeekClient(lambda: KEY, transport=httpx.MockTransport(handler))
+
+
+def test_ask_json_accepts_any_client():
+    fake = FakeAI('{"ok": true}')
+    result = asyncio.run(ask_json(fake, MESSAGES, max_tokens=50))
+    assert result.data == {"ok": True}
+    assert result.usage == Usage(1, 2, 3)
+    assert fake.options == {"json_mode": True, "max_tokens": 50}
+
+
+@pytest.mark.parametrize(
+    ("content", "finish"),
+    [
+        ("isto não é json", "stop"),
+        ('{"ok": true}', "length"),
+        ("", "stop"),
+        ("{}", "stop"),
+        ("[]", "stop"),
+        ("null", "stop"),
+        ("[" * 200_000, "stop"),
+        (["lista"], "stop"),
+    ],
+)
+def test_ask_json_rejects_bad_replies(content, finish):
+    with pytest.raises(AIResponseError):
+        asyncio.run(ask_json(FakeAI(content, finish), MESSAGES))
+
+
+@pytest.mark.parametrize("value", [0, False])
+def test_ask_json_keeps_falsy_values_that_are_not_empty(value):
+    assert asyncio.run(ask_json(FakeAI(json.dumps(value)), MESSAGES)).data == value
+
+
+@pytest.mark.parametrize("content", [["a"], 7, {"a": 1}, None, "", "  "])
+def test_deepseek_rejects_content_that_is_not_text(content):
+    with pytest.raises(AIResponseError):
+        asyncio.run(client_for(reply(content)).chat(MESSAGES))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [["lista"], "texto", 3, {}, {"choices": []}, {"choices": {}}, {"choices": ["x"]}, b"<html>"],
+)
+def test_deepseek_rejects_unexpected_body(body):
+    with pytest.raises(AIResponseError):
+        asyncio.run(client_for(body).chat(MESSAGES))
+
+
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [
+        (
+            {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            Usage(10, 5, 15),
+        ),
+        (None, Usage()),
+        ("muito", Usage()),
+        ({"prompt_tokens": "10", "completion_tokens": -1, "total_tokens": True}, Usage()),
+    ],
+)
+def test_deepseek_usage(usage, expected):
+    result = asyncio.run(client_for(reply(usage=usage)).chat(MESSAGES))
+    assert result.usage == expected
+
+
+def test_deepseek_request_body():
+    seen = []
+    client = client_for(reply(), seen=seen)
+    asyncio.run(client.chat(MESSAGES, max_tokens=321))
+    asyncio.run(client.chat(MESSAGES, model="deepseek-v4-pro", reasoning_effort="high"))
+    assert seen[0]["max_tokens"] == 321
+    assert seen[0]["model"] == "deepseek-flash"
+    assert seen[0]["reasoning_effort"] == "low"
+    assert "max_tokens" not in seen[1]
+    assert seen[1]["model"] == "deepseek-v4-pro"
+    assert seen[1]["reasoning_effort"] == "high"
+
+
+def test_chat_json_keeps_old_contract():
+    assert asyncio.run(client_for(reply("{}")).chat_json(MESSAGES)) == {}
+    with pytest.raises(AIResponseError, match="DeepSeek não devolveu um JSON"):
+        asyncio.run(client_for(reply("oi")).chat_json(MESSAGES))
+
+
+def test_cancel_interrupts_call():
+    async def scenario(url):
+        task = asyncio.create_task(DeepSeekClient(lambda: KEY, base_url=url).chat(MESSAGES))
+        await asyncio.sleep(0.5)
+        assert not task.done()
+        start = time.monotonic()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return time.monotonic() - start
+
+    with socket.create_server(("127.0.0.1", 0)) as silent:  # aceita e nunca responde
+        elapsed = asyncio.run(scenario(f"http://127.0.0.1:{silent.getsockname()[1]}"))
+    assert elapsed < 2
+
+
+@pytest.mark.parametrize(
+    ("status", "kind"), [(401, AuthError), (429, RateLimitError), (500, AIError)]
+)
+def test_errors_and_log_hide_key_and_body(status, kind, caplog):
+    body = {"error": f"corpo-sigiloso {KEY}"}
+    with caplog.at_level(logging.DEBUG), pytest.raises(kind) as caught:
+        asyncio.run(client_for(body, status).chat(MESSAGES))
+    text = str(caught.value) + caplog.text
+    assert f"HTTP {status}" in caplog.text
+    assert KEY not in text
+    assert "corpo-sigiloso" not in text
+
+
+@pytest.mark.parametrize("key", ["chave-ção-secreta", "chave\nsecreta"])
+def test_malformed_key_is_refused_without_leaking(key):
+    client = DeepSeekClient(lambda: key, base_url="http://127.0.0.1:9")
+    with pytest.raises(AuthError) as caught:
+        asyncio.run(client.chat(MESSAGES))
+    assert key not in str(caught.value)
+    assert caught.value.__cause__ is None
+
+
+def test_connection_error():
+    def refuse(request):
+        raise httpx.ConnectError("recusada", request=request)
+
+    client = DeepSeekClient(lambda: KEY, transport=httpx.MockTransport(refuse))
+    with pytest.raises(AIConnectionError):
+        asyncio.run(client.chat(MESSAGES))
+
+
+def test_old_module_is_the_kit_module(services):
+    import featherbox.services.deepseek as old
+    from featherbox.services import deepseek as from_package
+
+    assert old is kit_deepseek
+    assert from_package is kit_deepseek
+    assert old.DeepSeekError is AIError
+    context = services.tool_context("proofreader")
+    assert context.ai is context.deepseek
+    assert context.ai_model == context.deepseek_model
+
+
+def test_kit_log_reaches_app_once_and_redacted():
+    lines = []
+    kit_logger = logging.getLogger("featherbox_kit.teste")
+    try:
+        setup_logging(None, console=False)
+        setup_logging(None, console=False)
+        loguru_logger.add(lines.append, format="{message}")
+        kit_logger.warning("falhou com %s", "Bearer abcdefghijklmnop")
+        try:
+            raise RuntimeError("sk-segredo-na-excecao")
+        except RuntimeError:
+            kit_logger.exception("quebrou")
+    finally:
+        loguru_logger.remove()
+    assert len(lines) == 2
+    assert "Bearer ***" in lines[0]
+    assert "RuntimeError" in lines[1]
+    assert "segredo" not in "".join(lines)
+
+
+def test_dependency_table_matches_project():
+    table = tomllib.loads(
+        (ROOT / "featherbox_kit" / "dependencias.toml").read_text(encoding="utf-8")
+    )["importacoes"]
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    pinned = set(project["dependencies"]).union(*project["optional-dependencies"].values())
+    assert set(table) == {
+        "httpx",
+        "numpy",
+        "ctranslate2",
+        "tokenizers",
+        "PySide6",
+        "qasync",
+        "qt_material",
+    }
+    assert set(table.values()) <= pinned

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import sys
 import traceback
@@ -42,9 +43,25 @@ def _patch(record) -> None:
     record["message"] = redact(message)
 
 
+class _KitHandler(logging.Handler):
+    """Leva os registros do featherbox_kit (logging padrão) ao loguru, que remove os segredos."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            logger.opt(exception=record.exc_info).log(record.levelname, "{}", record.getMessage())
+        except Exception:
+            self.handleError(record)
+
+
+_kit_handler = _KitHandler()
+
+
 def setup_logging(logs_dir: Path | None, *, console: bool = True) -> None:
     logger.remove()
     logger.configure(patcher=_patch)
+    kit_logger = logging.getLogger("featherbox_kit")
+    kit_logger.setLevel(logging.INFO)
+    kit_logger.addHandler(_kit_handler)  # repetir a chamada não duplica: é sempre o mesmo objeto
     if console and sys.stderr is not None:
         logger.add(sys.stderr, level="INFO", backtrace=False, diagnose=False)
     if logs_dir is not None:
