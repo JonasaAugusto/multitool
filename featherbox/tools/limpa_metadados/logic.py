@@ -9,7 +9,7 @@ from typing import Any
 
 from featherbox_kit.files import same_file
 
-from . import images, pdf
+from . import images, office, pdf
 from .report import Cancelled, CleanError, Report
 
 EXTENSIONS = {
@@ -17,8 +17,14 @@ EXTENSIONS = {
     "png": (".png", ".apng"),
     "webp": (".webp",),
     "pdf": (".pdf",),
+    "docx": (".docx",),
+    "xlsx": (".xlsx",),
+    "pptx": (".pptx",),
 }
 NAMES = {"jpeg": "JPEG", "png": "PNG", "webp": "WebP", "pdf": "PDF"}
+NAMES |= {"docx": "DOCX", "xlsx": "XLSX", "pptx": "PPTX"}
+MACROS = (".docm", ".xlsm", ".pptm", ".dotm", ".xltm", ".xlsb", ".potm", ".ppsm")
+OLD = (".doc", ".xls", ".ppt", ".dot", ".pps")
 
 
 def suggested_name(source: Path) -> str:
@@ -51,6 +57,8 @@ def clean(source: Path, partial: Path, *, accept_loss: bool = False, cancel: Any
         try:
             if kind == "pdf":
                 return pdf.clean_pdf(source, partial, accept_loss=accept_loss, cancel=cancel)
+            if kind in ("docx", "xlsx", "pptx"):
+                return office.clean_office(source, partial, accept_loss=accept_loss, check=check)
             return images.clean_image(source, partial, check)
         except BaseException:
             with contextlib.suppress(OSError):
@@ -79,6 +87,23 @@ def identify(source: Path) -> str:
         head = stream.read(1024)
     kind = "pdf" if b"%PDF-" in head else images.detect(head[:12])
     suffix = source.suffix.lower()
+    if suffix in MACROS:
+        raise CleanError(
+            "Arquivos do Office com macros não são aceitos. Salve uma cópia sem macros, como "
+            ".docx, .xlsx ou .pptx, e limpe a cópia."
+        )
+    if suffix in OLD:
+        raise CleanError(
+            "Formatos antigos do Office não são aceitos. Salve uma cópia como .docx, .xlsx ou "
+            ".pptx e limpe a cópia."
+        )
+    if head.startswith(b"\xd0\xcf\x11\xe0") and suffix in (".docx", ".xlsx", ".pptx"):
+        raise CleanError(
+            f"{source.name} tem senha ou está num formato antigo. Salve uma cópia sem senha e "
+            "limpe a cópia."
+        )
+    if head.startswith(b"PK"):
+        kind = office.detect(source)
     expected = next((name for name, suffixes in EXTENSIONS.items() if suffix in suffixes), None)
     if kind is None and expected is None:
         raise CleanError(f"Tipo de arquivo não aceito. Aceitos: {', '.join(NAMES.values())}.")
