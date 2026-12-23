@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QFrame,
     QLineEdit,
@@ -57,7 +56,10 @@ class PlainText(QPlainTextEdit):
         super().__init__()
         self.setReadOnly(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setStyleSheet("QPlainTextEdit { background: transparent; border: none; padding: 0; }")
+        self.setStyleSheet(
+            "QPlainTextEdit { background: transparent; border: none; padding: 0; }"
+            "QPlainTextEdit#domain { font-size: 18px; font-weight: 600; }"
+        )
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -75,7 +77,7 @@ class PlainText(QPlainTextEdit):
 
     def _fit(self) -> None:
         lines = int(self.document().size().height())  # neste widget, a altura vem em linhas
-        height = max(1, lines) * QFontMetrics(self.font()).lineSpacing() + 4
+        height = max(1, lines) * self.fontMetrics().lineSpacing() + 4
         if self.height() != height:
             self.setFixedHeight(height)
 
