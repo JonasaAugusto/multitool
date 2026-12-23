@@ -13,6 +13,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
 from featherbox_kit.ai import MissingKeyError
+from featherbox_kit.data import JsonData, MemoryData
 from featherbox_kit.files import FileError
 from featherbox_kit.qt import dialogs, host, widgets
 from featherbox_kit.qt.host import LocalFiles, StandaloneContext, run_page
@@ -193,6 +194,26 @@ def test_provided_ai_is_used():
     context.close()
 
 
+def test_data_stays_in_memory_unless_a_store_is_given(context, tmp_path):
+    assert type(context.data) is MemoryData
+    store = JsonData(tmp_path / "dados.json")
+    other = StandaloneContext("exemplo", data=store)
+    assert other.data is store
+    other.close()
+
+
+def test_settings_may_be_missing(context):
+    assert getattr(context.settings, "intervalo", 10) == 10
+    other = StandaloneContext("exemplo", settings={"intervalo": 5})
+    assert other.settings.intervalo == 5
+    other.close()
+
+
+def test_app_only_members_do_nothing(context):
+    assert context.service() is None
+    assert context.confirm_change() is None
+
+
 def test_models_folder_is_created_on_access(tmp_path, monkeypatch):
     monkeypatch.setattr(host, "_local_data_dir", lambda: tmp_path)
     context = StandaloneContext("exemplo")
@@ -325,11 +346,69 @@ assert not [m for m in sys.modules if m.split(".")[0] == "featherbox"]
 """
 
 
-def test_page_runs_without_featherbox(tmp_path):
-    target = tmp_path / "saida.txt"
+SERVICE_PAGE = (
+    PAGE.split("from PySide6.QtCore import QTimer")[0]
+    + """
+from PySide6.QtCore import QTimer
+from featherbox_kit.data import JsonData
+from featherbox_kit.events import Event
+from featherbox_kit.qt import host, widgets
+from featherbox_kit.service import ToolService
+
+path = Path(sys.argv[2])
+log = []
+
+class Clock(ToolService):
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.changed = Event()
+        self.timer = None
+
+    def is_active(self):
+        return self.timer is not None
+
+    def set_active(self, active):
+        delay = getattr(self.ctx.settings, "delay", 60)
+        self.timer = asyncio.get_event_loop().call_later(delay, self.tick)
+
+    def tick(self):
+        self.timer = None
+        self.ctx.data.add("batidas", {"texto": "olá"})
+        self.ctx.confirm_change()
+        self.changed.emit()
+
+    def shutdown(self):
+        log.append("serviço encerrado")
+
+class Page(widgets.ToolPage):
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.service = ctx.service() or Clock(ctx)
+        self.service.changed.subscribe(self.ticked)
+        QTimer.singleShot(0, lambda: self.service.set_active(True))
+
+    def ticked(self):
+        log.append([value for _, value in self.ctx.data.items("batidas")])
+        self.window().close()
+
+    def shutdown(self):
+        self.service.shutdown()
+
+assert not path.exists()
+for count in (1, 2):
+    context = host.StandaloneContext("exemplo", data=JsonData(path), settings={"delay": 0.01})
+    assert host.run_page(Page, context) == 0
+    assert log == [[{"texto": "olá"}] * count, "serviço encerrado"], log
+    log.clear()
+assert not [m for m in sys.modules if m.split(".")[0] == "featherbox"]
+"""
+)
+
+
+def _run_isolated(code: str, folder: Path, target: Path) -> None:
     result = subprocess.run(
-        [sys.executable, "-I", "-c", PAGE, str(ROOT), str(target)],
-        cwd=tmp_path,
+        [sys.executable, "-I", "-c", code, str(ROOT), str(target)],
+        cwd=folder,
         capture_output=True,
         encoding="utf-8",
         errors="replace",
@@ -337,6 +416,14 @@ def test_page_runs_without_featherbox(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert not result.stderr.strip()
+
+
+def test_page_runs_without_featherbox(tmp_path):
+    _run_isolated(PAGE, tmp_path, tmp_path / "saida.txt")
+
+
+def test_page_with_service_and_data_runs_without_featherbox(tmp_path):
+    _run_isolated(SERVICE_PAGE, tmp_path, tmp_path / "dados.json")
 
 
 def test_run_page_reuses_application_and_cleans_after_error(qapp, context):

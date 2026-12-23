@@ -6,6 +6,13 @@ Uso mínimo::
 
     run_page(Page, StandaloneContext("minha_ferramenta"), title="Minha ferramenta")
 
+Nada do que o usuário salva na tela vai para o disco sem que o projeto peça. Para guardar entre
+uma execução e outra, informe um arquivo (ele não é cifrado)::
+
+    from featherbox_kit.data import JsonData
+
+    context = StandaloneContext("minha_ferramenta", data=JsonData("dados.json"))
+
 Se o projeto já tem janela própria e um laço asyncio em execução, crie a tela com
 ``Page(context)``, coloque-a onde quiser e, ao encerrar, chame ``page.shutdown()`` e
 ``context.close()``.
@@ -20,10 +27,11 @@ import shutil
 import sys
 import tempfile
 import uuid
-from collections.abc import Callable, Coroutine, Iterator
+from collections.abc import Callable, Coroutine, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from PySide6.QtCore import QStandardPaths, Qt, Signal
@@ -31,6 +39,7 @@ from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QFrame, QScrollArea, QVBoxLayout, QWidget
 
 from ..ai import AIClient, MissingKeyError
+from ..data import DataStore, MemoryData
 from ..files import FileError
 from . import theme
 from .widgets import StatusLabel
@@ -178,6 +187,10 @@ class StandaloneContext:
 
     ai é qualquer objeto com o método ``chat`` de ``featherbox_kit.ai.AIClient``. O kit não guarda
     chave: quem cria o cliente cuida dela.
+
+    data guarda o que o usuário salva na tela; por padrão, só na memória (``featherbox_kit.data``).
+    settings são as preferências que no Featherbox vêm das configurações do app. A tela deve ler
+    com ``getattr(ctx.settings, "nome", padrão)``, porque aqui elas podem faltar.
     """
 
     def __init__(
@@ -187,12 +200,16 @@ class StandaloneContext:
         ai: AIClient | None = None,
         ai_model: str | None = None,
         models_dir: Path | None = None,
+        data: DataStore | None = None,
+        settings: Mapping[str, Any] | None = None,
     ) -> None:
         if not _TOOL_ID.fullmatch(tool_id):
             raise ValueError("tool_id aceita só letras sem acento, números, hífen e sublinhado")
         self.tool_id = tool_id
         self.manifest = PageInfo(tool_id)
         self.files = LocalFiles()
+        self.data: DataStore = MemoryData() if data is None else data
+        self.settings = SimpleNamespace(**(settings or {}))
         self.ai_model = ai_model
         self.signal: tuple[str, str] | None = None
         self.on_notify: Callable[[str, str], None] | None = None
@@ -214,6 +231,13 @@ class StandaloneContext:
         folder = self._models_dir or _local_data_dir() / self.tool_id / "modelos"
         folder.mkdir(parents=True, exist_ok=True)
         return folder
+
+    def service(self) -> None:
+        """Só o Featherbox mantém serviços. Aqui a tela cria e encerra o próprio serviço."""
+        return None
+
+    def confirm_change(self) -> None:
+        """No Featherbox, dispara o backup. Aqui não há o que fazer."""
 
     def set_signal(self, level: str, text: str) -> None:
         """Guarda o último estado em ``signal``. level: ok | warn | error | busy."""
