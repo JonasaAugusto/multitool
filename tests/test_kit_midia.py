@@ -239,7 +239,7 @@ def test_disguised_list_is_refused(tools, disguised):
 def test_protocol_limit_alone_would_open_the_other_file(tools, disguised):
     """Prova de que o limite de formatos é necessário: sem ele, a lista é seguida."""
     args = [tools.ffprobe, "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0"]
-    limits = {"protocolo": ["-protocol_whitelist", "file,pipe"], "os dois": list(media._SAFE)}
+    limits = {"protocolo": ["-protocol_whitelist", "file,pipe"], "os dois": media.INPUT_LIMITS}
     seen = {
         name: subprocess.run([*args, *limit, "-i", disguised], capture_output=True).stdout.strip()
         for name, limit in limits.items()

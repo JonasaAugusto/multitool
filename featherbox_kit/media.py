@@ -45,7 +45,8 @@ _FORMATS = (
     "wav,mp3,flac,ogg,aac,aiff,amr,w64,caf,"
     "loas,ac3,eac3,dts,mpegvideo,m4v,h264,hevc"  # faixas gravadas sem contêiner
 )
-_SAFE = ("-protocol_whitelist", "file", "-format_whitelist", _FORMATS)
+# Opções de entrada para quem não monta o comando; os demais usam ``input_arguments``.
+INPUT_LIMITS = ("-protocol_whitelist", "file", "-format_whitelist", _FORMATS)
 _DETAILS = (
     "format=format_name,start_time,duration"
     ":stream=index,codec_type,codec_name,start_time,width,height,pix_fmt,color_transfer,"
@@ -161,7 +162,7 @@ def input_arguments(source: Path, *before: str) -> list[str]:
     Use sempre, em vez de escrever "-i": é o que impede o arquivo de abrir outros ou a rede. O
     caminho absoluto evita que um nome iniciado por "-" seja lido como opção.
     """
-    return [*_SAFE, *before, "-i", str(Path(source).resolve())]
+    return [*INPUT_LIMITS, *before, "-i", str(Path(source).resolve())]
 
 
 def probe(tools: Tools, source: Path, cancel: threading.Event | None = None) -> Info:
