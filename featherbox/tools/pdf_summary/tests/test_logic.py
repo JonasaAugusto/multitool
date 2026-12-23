@@ -1,7 +1,9 @@
+import asyncio
 import json
 
 import pytest
 
+from featherbox_kit.ai import AIResponseError, ChatResult, Usage
 from featherbox_kit.net import Download
 
 from .. import logic
@@ -16,6 +18,18 @@ REPLY = json.dumps(
         "pontos_de_atencao": "um só",
     }
 )
+
+
+class ChatOnly:
+    """IA de outro projeto: só tem o método chat do protocolo AIClient."""
+
+    def __init__(self, content=REPLY, usage=None, finish_reason="stop"):
+        self.content, self.usage, self.calls = content, usage or Usage(), []
+        self.finish_reason = finish_reason
+
+    async def chat(self, messages, *, model=None, json_mode=False, **options):
+        self.calls.append((messages, model, json_mode, options))
+        return ChatResult(self.content, usage=self.usage, finish_reason=self.finish_reason)
 
 
 def make_pdf(text: str = "Conteudo do documento de teste") -> bytes:
@@ -90,3 +104,35 @@ def test_content_is_wrapped_as_data():
 def test_rejects_unexpected_reply(data):
     with pytest.raises(logic.SummaryError):
         logic.parse_summary(data)
+
+
+def test_summarize_with_any_client():
+    client = ChatOnly(usage=Usage(10, 5, 15))
+    document = logic.Document("edital.pdf", "Inscrições até 10/01.")
+    result = asyncio.run(logic.summarize(client, "outro", document, "prazos"))
+    assert result.title == "Edital de exemplo" and result.usage == Usage(10, 5, 15)
+    ((messages, model, json_mode, options),) = client.calls
+    assert (model, json_mode, options) == ("outro", True, {})
+    assert "Inscrições até 10/01." in messages[1]["content"]
+    assert "Priorize: prazos" in messages[1]["content"]
+
+
+def test_numbers_in_the_reply_are_kept():
+    data = {"titulo": 2026, "resumo": "x", "prazos_e_datas": [10, 1.5, None, {"a": 1}]}
+    result = logic.parse_summary(data)
+    assert result.title == "2026" and result.sections["prazos_e_datas"] == ["10", "1.5"]
+
+
+@pytest.mark.parametrize("client", [ChatOnly("não é json"), ChatOnly(finish_reason="length")])
+def test_unusable_reply(client):
+    with pytest.raises(AIResponseError):
+        asyncio.run(logic.summarize(client, None, logic.Document("a", "b")))
+
+
+def test_run_reads_the_file_and_renders(tmp_path):
+    source = tmp_path / "edital.pdf"
+    source.write_bytes(make_pdf())
+    client = ChatOnly()
+    text = asyncio.run(logic.run(client, None, path=source))
+    assert text.startswith("# Edital de exemplo\n\nFonte: edital.pdf\n") and "- ponto A" in text
+    assert "documento de teste" in client.calls[0][0][1]["content"]

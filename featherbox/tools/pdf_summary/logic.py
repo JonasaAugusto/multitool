@@ -7,12 +7,13 @@ import codecs
 import io
 import re
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from featherbox_kit.ai import AIClient, Usage, ask_json
 from featherbox_kit.net import Download
 
 from . import fetch
@@ -57,6 +58,7 @@ class Summary:
     title: str
     summary: str
     sections: dict[str, list[str]] = field(default_factory=dict)
+    usage: Usage = Usage()
 
 
 def _document(source: str, text: str, truncated: bool = False) -> Document:
@@ -260,14 +262,16 @@ def render(summary: Summary, document: Document) -> str:
     return "\n".join(lines) + "\n"
 
 
-async def summarize(client: Any, model: str, document: Document, focus: str = "") -> Summary:
-    data = await client.chat_json(build_messages(document, focus), model=model)
-    return parse_summary(data)
+async def summarize(
+    client: AIClient, model: str | None, document: Document, focus: str = ""
+) -> Summary:
+    reply = await ask_json(client, build_messages(document, focus), model=model)
+    return replace(parse_summary(reply.data), usage=reply.usage)
 
 
 async def run(
-    client: Any,
-    model: str,
+    client: AIClient,
+    model: str | None,
     *,
     path: Path | None = None,
     url: str = "",
