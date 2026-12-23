@@ -13,6 +13,7 @@ from featherbox_kit.inference import (
     InferenceError,
     available_memory,
     default_threads,
+    is_out_of_memory,
     open_session,
 )
 from featherbox_kit.ocr.engine import models_folder
@@ -88,3 +89,40 @@ def test_available_memory_is_none_when_the_system_does_not_tell(monkeypatch):
     monkeypatch.setattr(inference.sys, "platform", "darwin")
     monkeypatch.setattr(inference.os, "sysconf", unknown, raising=False)
     assert available_memory() is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "RUNTIME_EXCEPTION : Non-zero status code returned while running Conv node. bad allocation",
+        "std::bad_alloc",
+        "BFCArena::AllocateRawInternal Failed to allocate memory for requested buffer of size 9",
+    ],
+)
+def test_out_of_memory_of_onnxruntime_is_recognized(text):
+    from onnxruntime.capi.onnxruntime_pybind11_state import RuntimeException
+
+    assert is_out_of_memory(RuntimeException(text))
+
+
+def test_other_errors_are_not_out_of_memory():
+    from onnxruntime.capi.onnxruntime_pybind11_state import InvalidArgument
+
+    assert is_out_of_memory(MemoryError())
+    others = (InvalidArgument("Invalid rank for input: x"), ValueError("bad allocation"), OSError())
+    assert not any(is_out_of_memory(error) for error in others)
+
+
+@pytest.mark.parametrize("kind", ["Fail", "MemoryError"])
+def test_lack_of_memory_when_opening_is_not_a_corrupted_model(monkeypatch, kind):
+    import onnxruntime
+    from onnxruntime.capi import onnxruntime_pybind11_state as state
+
+    def no_memory(*_args, **_kwargs):
+        raise MemoryError if kind == "MemoryError" else state.Fail(f"{MODEL} failed:bad allocation")
+
+    monkeypatch.setattr(onnxruntime, "InferenceSession", no_memory)
+    with pytest.raises(InferenceError, match="Faltou memória") as caught:
+        open_session(MODEL, threads=1)
+    assert is_out_of_memory(caught.value)
+    assert str(MODEL.parent) not in str(caught.value)

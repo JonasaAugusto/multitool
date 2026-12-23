@@ -16,6 +16,8 @@ if TYPE_CHECKING:
     from onnxruntime import InferenceSession
 
 _MAX_THREADS = 8
+# O onnxruntime não tem um erro próprio para falta de memória: só o texto diz.
+_OUT_OF_MEMORY = ("bad allocation", "bad_alloc", "failed to allocate memory")
 
 
 class InferenceError(Exception):
@@ -36,22 +38,26 @@ def open_session(path: Path, *, threads: int) -> InferenceSession:
     if not usable:
         raise InferenceError(f"O modelo {path.name} não foi encontrado ou está vazio.")
 
-    import onnxruntime
-
-    onnxruntime.disable_telemetry_events()
-    options = onnxruntime.SessionOptions()
-    options.enable_cpu_mem_arena = False
-    options.intra_op_num_threads = threads
-    options.inter_op_num_threads = 1
-    options.log_severity_level = 3  # só erros
     try:
+        import onnxruntime
+
+        onnxruntime.disable_telemetry_events()
+        options = onnxruntime.SessionOptions()
+        options.enable_cpu_mem_arena = False
+        options.intra_op_num_threads = threads
+        options.inter_op_num_threads = 1
+        options.log_severity_level = 3  # só erros
         return onnxruntime.InferenceSession(
             str(path), sess_options=options, providers=["CPUExecutionProvider"]
         )
-    except Exception:  # os erros do onnxruntime só têm Exception em comum e citam o caminho inteiro
-        raise InferenceError(
-            f"O modelo {path.name} está corrompido ou não é compatível. Baixe-o de novo."
-        ) from None
+    except ImportError:
+        raise
+    except Exception as error:  # os do onnxruntime só têm Exception em comum e citam o caminho
+        if is_out_of_memory(error):
+            message = f"Faltou memória para abrir o modelo {path.name}."
+            raise InferenceError(message) from MemoryError()
+        message = f"O modelo {path.name} está corrompido ou não é compatível. Baixe-o de novo."
+        raise InferenceError(message) from None
 
 
 # -- memória -----------------------------------------------------------------
@@ -81,3 +87,13 @@ def available_memory() -> int | None:
     except (AttributeError, ValueError, OSError):  # o macOS não informa as páginas livres
         return None
     return free if free > 0 else None
+
+
+def is_out_of_memory(error: BaseException) -> bool:
+    """Diz se o erro, do Python, do numpy ou do onnxruntime, foi falta de memória."""
+    if isinstance(error, MemoryError) or isinstance(error.__cause__, MemoryError):
+        return True
+    if not type(error).__module__.startswith("onnxruntime."):
+        return False
+    text = str(error).lower()
+    return any(mark in text for mark in _OUT_OF_MEMORY)
