@@ -12,16 +12,23 @@ import re
 from dataclasses import dataclass
 from typing import BinaryIO
 
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.hmac import HMAC
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 CHUNK = 64 * 1024
 MAX_HEADER = 64 * 1024
+FREE_LOG_N = 20  # 1 GiB: o maior custo aceito sem perguntar; o pyrage chega a ele
+MAX_LOG_N = 22  # 4 GiB
 _VERSION = b"age-encryption.org/v1\n"
 _COLUMNS = 64
 _ARGUMENT = re.compile(rb"[!-~]+")
+_LOG_N = re.compile(rb"[1-9][0-9]*")
+_SCRYPT_LABEL = b"age-encryption.org/v1/scrypt"
+_NO_NONCE = bytes(12)  # a chave de embrulho só é usada uma vez
 
 
 class AgeError(Exception):
@@ -34,6 +41,22 @@ class HeaderError(AgeError):
 
 class MacError(HeaderError):
     """O cabeçalho foi alterado depois de gravado."""
+
+
+class WrongPassword(AgeError):
+    """A senha não abre o arquivo."""
+
+
+class NotPassword(AgeError):
+    """O arquivo foi cifrado para uma chave, não com senha."""
+
+
+class HighCost(AgeError):
+    """Abrir o arquivo exige muita memória; quem chama decide se continua."""
+
+    def __init__(self, log_n: int) -> None:
+        super().__init__(f"Abrir este arquivo exige {_memory(log_n)} de memória.")
+        self.log_n = log_n
 
 
 class ByteReader:
@@ -165,3 +188,55 @@ def check_mac(header: Header, file_key: bytes) -> None:
         _mac(header.signed, file_key).verify(header.mac)
     except InvalidSignature:
         raise MacError("O cabeçalho do arquivo foi alterado.") from None
+
+
+def _memory(log_n: int) -> str:
+    mib = 1 << max(log_n - 10, 0)  # o scrypt com r=8 usa 1 KiB por unidade de N
+    return f"{mib // 1024} GiB" if mib >= 1024 else f"{mib} MiB"
+
+
+def _wrap_key(password: str, salt: bytes, log_n: int) -> bytes:
+    try:
+        secret = password.encode("utf-8")
+    except UnicodeEncodeError:
+        secret = None  # a exceção original traz a senha; o erro abaixo sai sem ela
+    if secret is None:
+        raise AgeError("A senha tem um caractere inválido.")
+    try:
+        kdf = Scrypt(salt=_SCRYPT_LABEL + salt, length=32, n=1 << log_n, r=8, p=1)
+        return kdf.derive(secret)
+    except MemoryError:
+        raise AgeError(
+            f"Falta memória: esta operação precisa de {_memory(log_n)} livres. "
+            "Feche outros programas e tente de novo."
+        ) from None
+
+
+def unwrap(header: Header, password: str, *, allow_high_cost: bool = False) -> bytes:
+    """A chave do arquivo. Tudo o que dá para recusar é recusado antes do scrypt."""
+    stanzas = [stanza for stanza in header.stanzas if stanza.args[0] == b"scrypt"]
+    if not stanzas:
+        raise NotPassword(
+            "Este arquivo foi cifrado para uma chave, não com uma senha. "
+            "Abra-o com o programa age e a chave correspondente."
+        )
+    if len(header.stanzas) != 1:
+        raise HeaderError("O cabeçalho do arquivo é inválido: a senha não pode ter companhia.")
+    args, body = stanzas[0].args, stanzas[0].body
+    if len(args) != 3 or not _LOG_N.fullmatch(args[2]):
+        raise HeaderError("O cabeçalho do arquivo é inválido: parâmetros de senha errados.")
+    salt = _decode(args[1])
+    # O corpo com outro tamanho permitiria testar várias senhas de uma vez.
+    if len(salt) != 16 or len(body) != 32:
+        raise HeaderError("O cabeçalho do arquivo é inválido: tamanho errado.")
+    if len(args[2]) > 2 or int(args[2]) > MAX_LOG_N:
+        raise HeaderError(
+            f"Este arquivo exige mais de {_memory(MAX_LOG_N)} de memória para abrir e foi recusado."
+        )
+    log_n = int(args[2])
+    if log_n > FREE_LOG_N and not allow_high_cost:
+        raise HighCost(log_n)
+    try:
+        return ChaCha20Poly1305(_wrap_key(password, salt, log_n)).decrypt(_NO_NONCE, body, None)
+    except InvalidTag:
+        raise WrongPassword("Senha errada, ou o começo do arquivo foi alterado.") from None
