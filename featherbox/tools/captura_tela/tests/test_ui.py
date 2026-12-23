@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from PIL import Image
 from PySide6.QtCore import QEvent, QPointF, QRect, Qt
 from PySide6.QtGui import QMouseEvent, QPixmap
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
-from .. import editor, logic, overlay, render, screens
+from featherbox.ui import dialogs
+from featherbox_kit.qt.host import StandaloneContext
+
+from .. import editor, logic, overlay, render, screens, ui
 
 
 def coded(width: int, height: int, blue: int = 7) -> Image.Image:
@@ -315,3 +320,170 @@ def test_canvas_shows_the_rendered_image(edit):
     assert seen.pixelColor(round(500 * factor), round(150 * factor)).lightness() == 255
     edit.clear()
     assert edit.image is None and edit.canvas.height() == 0
+
+
+# -- tela -------------------------------------------------------------------
+@pytest.fixture
+def loop():
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    yield loop
+    loop.run_until_complete(loop.shutdown_default_executor())
+    asyncio.set_event_loop(None)
+    loop.close()
+
+
+def finish(loop, page) -> None:
+    loop.run_until_complete(asyncio.wait([page.task]))
+    loop.run_until_complete(asyncio.sleep(0))
+
+
+@pytest.fixture
+def page(qtbot, monkeypatch, loop):
+    """A tela dentro de uma janela maximizada, que anota se estava visível em cada captura."""
+    monkeypatch.setattr(ui, "HIDE_MS", 10)
+    window = QWidget()
+    qtbot.addWidget(window)
+    context = StandaloneContext("captura_tela")
+    page = ui.CapturePage(context)
+    QVBoxLayout(window).addWidget(page)
+    window.showMaximized()
+    page.visible_when_grabbed = []
+    grab = screens.grab_pixels
+
+    def spy(screen):
+        page.visible_when_grabbed.append(window.isVisible())
+        return grab(screen)
+
+    monkeypatch.setattr(screens, "grab_pixels", spy)
+    yield page
+    page.shutdown()
+    context.close()
+
+
+def returned(page) -> bool:
+    window = page.window()
+    return window.isVisible() and window.isMaximized() and page.region_button.isEnabled()
+
+
+def test_capture_of_all_screens_without_the_window(qtbot, page):
+    page.start("all")
+    assert not page.window().isVisible() and not page.region_button.isEnabled()
+    page.start("all")  # uma captura por vez
+    qtbot.waitUntil(lambda: page.editor.image is not None)
+    assert page.visible_when_grabbed == [False, False] and returned(page)
+    assert page.editor.image.size == (540, 210) and page.result.isVisible()
+
+
+def test_capture_of_the_chosen_monitor(qtbot, page, monitors, monkeypatch):
+    page.monitors.setCurrentIndex(2)
+    page.start("monitor")
+    qtbot.waitUntil(lambda: page.editor.image is not None)
+    assert same(page.editor.image, monitors[1].image)
+    page.editor.clear()
+    page.monitors.setCurrentIndex(0)
+    monkeypatch.setattr(page, "screen", lambda: monitors[0])
+    page.start("monitor")
+    qtbot.waitUntil(lambda: page.editor.image is not None)
+    assert same(page.editor.image, monitors[0].image)
+
+
+def test_monitor_list_only_with_more_than_one(page, monitors):
+    assert page.monitors.isVisible() and page.all_button.isVisible()
+    del monitors[1]
+    page.refresh_monitors()
+    assert not page.monitors.isVisible() and not page.all_button.isVisible()
+
+
+def test_region_goes_to_the_editor(qtbot, page, monitors):
+    page.start("region")
+    qtbot.waitUntil(lambda: page.selector is not None)
+    windows = list(page.selector.windows)
+    assert not page.window().isVisible()
+    drag(windows[1], 20, 20, 60, 40)
+    qtbot.keyClick(windows[1], Qt.Key.Key_Return)
+    assert same(page.editor.image, monitors[1].image.crop((30, 30, 90, 60)))
+    assert returned(page) and not any(window.isVisible() for window in windows)
+
+
+def test_cancelled_region_brings_the_window_back(qtbot, page):
+    page.start("region")
+    qtbot.waitUntil(lambda: page.selector is not None)
+    qtbot.keyClick(page.selector.windows[0], Qt.Key.Key_Escape)
+    assert returned(page) and page.editor.image is None
+    assert "cancelada" in page.status.text()
+
+
+@pytest.mark.parametrize("where", ["grab_pixels", "to_pillow"])
+def test_error_brings_the_window_back(qtbot, page, monkeypatch, caplog, where):
+    def fail(*_):
+        raise RuntimeError("dado sigiloso")
+
+    monkeypatch.setattr(screens, where, fail)
+    page.start("region")
+    qtbot.waitUntil(lambda: returned(page))
+    assert page.status.text() == "Não foi possível capturar a tela."
+    assert "sigiloso" not in caplog.text and "RuntimeError" in caplog.text
+
+
+def test_error_when_opening_the_selection_brings_the_window_back(qtbot, page, monkeypatch):
+    monkeypatch.setattr(overlay.Selector, "show", lambda self: 1 / 0)
+    page.start("region")
+    qtbot.waitUntil(lambda: returned(page))
+    assert page.selector is None
+
+
+@pytest.mark.parametrize("during", ["espera", "seleção"])
+def test_shutdown_brings_the_window_back(qtbot, page, during):
+    if during == "espera":
+        page.wait.setCurrentIndex(3)
+    page.start("region")
+    if during == "seleção":
+        qtbot.waitUntil(lambda: page.selector is not None)
+    page.shutdown()
+    assert returned(page) and page.selector is None and not page._timer.isActive()
+
+
+def test_wait_is_added_to_the_time_to_hide(page):
+    page.wait.setCurrentIndex(1)
+    page.start("all")
+    assert page._timer.interval() == 3010
+
+
+def test_window_reopened_during_the_wait_is_hidden_again(qtbot, page):
+    page.start("all")
+    page.window().show()
+    qtbot.waitUntil(lambda: page.editor.image is not None)
+    assert page.visible_when_grabbed == [False, False] and returned(page)
+
+
+def test_black_capture_shows_the_reason(qtbot, page, monitors):
+    monitors[:] = [FakeScreen("A", 0, 0, Image.new("RGB", (90, 60)), 1.0)]
+    page.start("all")
+    qtbot.waitUntil(lambda: page.editor.image is not None)
+    assert "vídeo protegido" in page.status.text()
+
+
+def test_open_image_and_a_broken_file(loop, page, tmp_path, monkeypatch):
+    path = tmp_path / "foto.png"
+    coded(40, 30).save(path)
+    monkeypatch.setattr(dialogs, "ask_open_paths", lambda *a, **k: [path])
+    page.open_image()
+    finish(loop, page)
+    assert same(page.editor.image, coded(40, 30)) and "perfil de cor" in page.status.text()
+    path.write_bytes(b"x")
+    page.open_image()
+    finish(loop, page)
+    assert "Não foi possível abrir" in page.status.text() and page.editor.image.size == (40, 30)
+
+
+def test_new_capture_asks_before_losing_annotations(qtbot, page, monkeypatch):
+    page._edit(coded(50, 50))
+    page.editor.add(logic.Redaction(logic.Rect(0, 0, 9, 9)))
+    answers = [False, True]
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: answers.pop(0))
+    page.start("all")
+    assert page.window().isVisible() and page.editor.items
+    page.start("all")
+    qtbot.waitUntil(lambda: not page.editor.items)
+    assert not answers
