@@ -1,1 +1,3 @@
+# cryptography: o pypdf só abre PDF protegido com AES se ele estiver instalado
+cryptography==50.0.2
 pypdf==7.0.1
