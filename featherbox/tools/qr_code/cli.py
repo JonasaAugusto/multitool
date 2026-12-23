@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import argparse
 import sys
-from pathlib import Path
+
+from featherbox_kit import cli
 
 from . import logic
 
@@ -24,28 +25,19 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--margem", type=int, default=4, help="módulos de margem (padrão: 4)")
     parser.add_argument("--cor", default="#000000", help="cor do código, em #RRGGBB")
     parser.add_argument("--fundo", default="#ffffff", help="cor do fundo, em #RRGGBB")
-    parser.add_argument("--saida", type=Path, help="arquivo a criar; sem ela, usa a saída padrão")
-    parser.add_argument(
-        "--substituir", action="store_true", help="permite trocar um arquivo que já existe"
-    )
+    cli.add_output(parser)
     return parser
 
 
 def _read_input() -> str:
-    text = sys.stdin.buffer.read().decode("utf-8-sig")
+    # read_bytes, e não read_text: as quebras de linha do meio entram no código como vieram.
+    text = cli.read_bytes("-").decode("utf-8-sig")
     # O terminal acrescenta uma quebra de linha ao final; ela não faz parte do conteúdo.
     return text.removesuffix("\n").removesuffix("\r")
 
 
-def _fail(message: str) -> int:
-    print(f"Erro: {message}", file=sys.stderr)
-    return 1
-
-
 def main(argv: list[str] | None = None) -> int:
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    cli.setup_streams()
     parser = _parser()
     args = parser.parse_args(argv)
     is_svg = args.saida is not None and args.saida.suffix.lower() == ".svg"
@@ -53,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     if fmt == "png" and args.saida is None and sys.stdout.isatty():
         parser.error("PNG não pode ser mostrado no terminal; use --saida qr.png ou --formato svg")
 
-    try:
+    def action() -> None:
         data = logic.generate(
             _read_input() if args.texto == "-" else args.texto,
             fmt=fmt,
@@ -63,22 +55,9 @@ def main(argv: list[str] | None = None) -> int:
             dark=args.cor,
             light=args.fundo,
         )
-        if args.saida is None:
-            sys.stdout.buffer.write(data)
-            sys.stdout.buffer.flush()
-        else:
-            with args.saida.open("wb" if args.substituir else "xb") as file:
-                file.write(data)
-            print(f"Salvo em {args.saida}", file=sys.stderr)
-    except logic.QrError as error:
-        return _fail(str(error))
-    except UnicodeError:
-        return _fail("o texto não está em UTF-8.")
-    except FileExistsError:
-        return _fail(f"{args.saida} já existe; use --substituir para trocar.")
-    except OSError as error:
-        return _fail(f"não foi possível ler ou gravar: {error.strerror or error}")
-    return 0
+        cli.write_output(args, data)
+
+    return cli.run(action, logic.QrError)
 
 
 if __name__ == "__main__":
