@@ -1,0 +1,9 @@
+id = "espaco_disco"
+name = "Espaço em disco"
+description = "Veja quais pastas e arquivos mais ocupam o disco. Só mostra: nada é apagado nem alterado."
+category = "Produtividade"
+icon = "folder"
+entry = "ui:DiskPage"
+order = 100
+keywords = ["disco", "espaço", "pasta", "maiores arquivos", "liberar", "cheio"]
+output_types = ["texto"]

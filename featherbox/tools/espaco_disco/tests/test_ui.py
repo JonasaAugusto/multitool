@@ -470,3 +470,16 @@ def test_the_screen_only_shows(page, analyze, tree):
         "Mostrar no Explorer",
     }
     assert {path: path.stat().st_mtime_ns for path in tree.rglob("*")} == before
+
+
+def test_in_the_app_nothing_is_kept(qtbot, tool_context, wait, tree):
+    ctx = tool_context("espaco_disco")
+    page = ctx.app.registry.page_class("espaco_disco")(ctx)
+    qtbot.addWidget(page)
+    page.set_place(str(tree))
+    page.run_button.click()
+    wait(lambda: page.report is not None)
+    assert names(page.here) == ["fotos", "notas"]
+    assert ctx.app.trash.count_pending() == 0
+    assert not ctx.manifest.params  # a busca não aponta uma pasta
+    page.shutdown()
