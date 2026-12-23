@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import asyncio
 import json
 import logging
 import socket
+import sys
 import time
 import tomllib
 from pathlib import Path
@@ -225,21 +227,26 @@ def test_kit_log_reaches_app_once_and_redacted():
     assert "segredo" not in "".join(lines)
 
 
+def _kit_imports() -> set[str]:
+    """Pacotes de terceiros importados em qualquer ponto do kit, inclusive dentro de funções."""
+    names = set()
+    for path in (ROOT / "featherbox_kit").rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if isinstance(node, ast.Import):
+                names.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                names.add(node.module.split(".")[0])
+    return names - sys.stdlib_module_names - {"featherbox_kit"}
+
+
 def test_dependency_table_matches_project():
+    """A exportação só acerta se a tabela tiver tudo que o kit importa, nas versões do projeto."""
     table = tomllib.loads(
         (ROOT / "featherbox_kit" / "dependencias.toml").read_text(encoding="utf-8")
     )["importacoes"]
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     pinned = set(project["dependencies"]).union(*project["optional-dependencies"].values())
-    assert set(table) == {
-        "httpx",
-        "numpy",
-        "ctranslate2",
-        "tokenizers",
-        "PySide6",
-        "qasync",
-        "qt_material",
-    }
+    assert set(table) == _kit_imports()
     assert set(table.values()) <= pinned
 
 
