@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
+
+from featherbox_kit.ai import AIClient, Usage, parse_json
 
 MAX_CODE_CHARS = 20_000
 MAX_CONTEXT_CHARS = 4_000
@@ -70,6 +72,7 @@ class Review:
     problems: list[Problem] = field(default_factory=list)
     suggestion: str = ""
     notes: str = ""
+    usage: Usage = Usage()
 
 
 def build_messages(
@@ -167,6 +170,9 @@ def render(review: Review) -> str:
     return "\n".join(lines)
 
 
-async def review(client: Any, model: str, messages: list[dict[str, str]]) -> Review:
-    data = await client.chat_json(messages, model=model, reasoning_effort=REASONING_EFFORT)
-    return parse_review(data)
+async def review(client: AIClient, model: str | None, messages: list[dict[str, str]]) -> Review:
+    """Envia o trecho à IA. ``model`` None usa o modelo padrão do cliente."""
+    reply = await client.chat(
+        messages, model=model, json_mode=True, reasoning_effort=REASONING_EFFORT
+    )
+    return replace(parse_review(parse_json(reply)), usage=reply.usage)

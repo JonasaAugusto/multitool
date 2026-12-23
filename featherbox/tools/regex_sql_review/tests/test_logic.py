@@ -3,7 +3,9 @@ import json
 
 import pytest
 
-from featherbox.tools.regex_sql_review import logic
+from featherbox_kit.ai import AIError, ChatResult, Usage
+
+from .. import logic
 
 REPLY = json.dumps(
     {
@@ -19,25 +21,15 @@ REPLY = json.dumps(
 )
 
 
-@pytest.fixture
-def loop():
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    yield loop
-    loop.close()
-    asyncio.set_event_loop(None)
+class ChatOnly:
+    """IA de outro projeto: só tem o método chat do protocolo AIClient."""
 
+    def __init__(self, content, usage=None):
+        self.content, self.usage, self.calls = content, usage or Usage(), []
 
-@pytest.fixture
-def make_page(qtbot, make_services, fake_deepseek):
-    def factory(key: str = "chave-de-teste"):
-        services = make_services(deepseek_base_url=fake_deepseek.url, deepseek_api_key=key)
-        ctx = services.tool_context("regex_sql_review")
-        page = services.registry.page_class("regex_sql_review")(ctx)
-        qtbot.addWidget(page)
-        return page
-
-    return factory
+    async def chat(self, messages, *, model=None, json_mode=False, **options):
+        self.calls.append((messages, model, json_mode, options))
+        return ChatResult(self.content, usage=self.usage)
 
 
 def test_messages_wrap_code_and_context():
@@ -90,38 +82,30 @@ def test_parse_and_render():
     assert "não garante" in clean
 
 
-def test_page_uses_pro_model(loop, make_page, fake_deepseek):
-    page = make_page()
-    page.apply_params({"texto": "DELETE FROM pedidos", "tipo": "sql", "dialeto": "SQLite"})
-    assert fake_deepseek.requests == []
-    fake_deepseek.reply = REPLY
-    page.review()
-    loop.run_until_complete(asyncio.wait([page.task]))
-    request = fake_deepseek.requests[0]
-    assert request["model"] == "deepseek-v4-pro" and request["reasoning_effort"] == "high"
-    assert "SQLite" in request["messages"][1]["content"]
-    assert "sem WHERE" in page.output.toPlainText()
-    assert page.suggestion.toPlainText().endswith(":id")
-    assert "alta" in page.status.text() and page.run_button.isEnabled()
+def test_review_with_any_client():
+    client = ChatOnly(REPLY, Usage(10, 5, 15))
+    messages = logic.build_messages("DELETE FROM pedidos", "sql")
+    result = asyncio.run(logic.review(client, None, messages))
+    assert client.calls == [(messages, None, True, {"reasoning_effort": "high"})]
+    assert result.usage == Usage(10, 5, 15)
+    assert [p.description for p in result.problems] == ["sem WHERE", "sem alias"]
 
 
-def test_page_without_key(make_page, fake_deepseek):
-    page = make_page(key="")
-    page.code.setPlainText("a+")
-    page.review()
-    assert page.task is None and "chave" in page.status.text()
-    assert fake_deepseek.requests == []
+def test_review_passes_the_model():
+    client = ChatOnly(REPLY)
+    result = asyncio.run(logic.review(client, "outro-modelo", logic.build_messages("a")))
+    assert client.calls[0][1] == "outro-modelo" and result.usage == Usage()
 
 
 @pytest.mark.parametrize(
-    "status,reply,expected",
-    [(402, "", "Saldo"), (200, "{quebrado", "JSON"), (200, "{}", "formato esperado")],
+    "reply,error,expected",
+    [("x", AIError, "A IA não devolveu um JSON"), ("{}", logic.ReviewError, "formato esperado")],
 )
-def test_page_errors(loop, make_page, fake_deepseek, status, reply, expected):
-    page = make_page()
-    fake_deepseek.status, fake_deepseek.reply = status, reply
-    page.code.setPlainText("a+")
-    page.review()
-    loop.run_until_complete(asyncio.wait([page.task]))
-    assert expected in page.status.text()
-    assert not page.output.toPlainText() and page.run_button.isEnabled()
+def test_review_with_a_bad_reply(reply, error, expected):
+    with pytest.raises(error, match=expected):
+        asyncio.run(logic.review(ChatOnly(reply), None, logic.build_messages("a")))
+
+
+def test_numbers_in_the_reply_are_kept():
+    review = logic.parse_review({"resumo": "ok", "passos": [{"trecho": 5, "explicacao": 1.5}]})
+    assert review.steps == [("5", "1.5")]
