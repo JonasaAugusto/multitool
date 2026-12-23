@@ -51,6 +51,7 @@ OVERRIDES = {
     "shiboken6": _QT,
     "tinytag": "MIT",
     "tokenizers": "Apache-2.0",
+    "tomli-w": "MIT",
 }
 SPELLING = {
     "Apache 2.0": "Apache-2.0",

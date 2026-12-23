@@ -90,6 +90,7 @@ Python a partir do lock.
 | [tinytag](https://pypi.org/project/tinytag/2.3.2/) | 2.3.2 | MIT | sim |
 | [tldextract](https://pypi.org/project/tldextract/5.4.0/) | 5.4.0 | BSD-3-Clause | sim |
 | [tokenizers](https://pypi.org/project/tokenizers/0.23.3/) | 0.23.3 | Apache-2.0 | sim |
+| [tomli-w](https://pypi.org/project/tomli-w/1.2.0/) | 1.2.0 | MIT | sim |
 | [tqdm](https://pypi.org/project/tqdm/4.70.1/) | 4.70.1 | MPL-2.0 AND MIT | sim |
 | [truststore](https://pypi.org/project/truststore/0.10.5/) | 0.10.5 | MIT | sim |
 | [typing-extensions](https://pypi.org/project/typing-extensions/4.16.0/) | 4.16.0 | PSF-2.0 | sim |
