@@ -1,0 +1,174 @@
+"""Cofre de senhas sobre os dados da ferramenta: ``Vault(JsonData("cofre.json"))``.
+
+Tudo chega ao armazenamento já cifrado (veja ``vault_format``): nem os títulos aparecem nele.
+
+Limites que quem usa precisa conhecer:
+
+- Bloquear descarta a chave e a lista, mas o Python não garante apagar as cópias que ficaram na
+  memória do processo (textos não podem ser zerados).
+- Um registro apagado, ou uma versão antiga devolvida por quem altera o armazenamento, não é
+  detectado no formato 1.
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field
+from typing import Any
+
+from featherbox_kit.data import DataStore
+
+from . import vault_format as fmt
+from .vault_format import (
+    DEFAULT,
+    KdfParams,
+    VaultDamaged,
+    VaultError,
+    VaultLocked,
+    WrongPassword,
+)
+
+__all__ = [
+    "DEFAULT",
+    "Entry",
+    "KdfParams",
+    "Vault",
+    "VaultDamaged",
+    "VaultError",
+    "VaultLocked",
+    "WrongPassword",
+]
+
+HEADER = "cofre"
+RECORDS = "registros"
+_TEXTS = ("title", "username", "password", "url", "notes")
+
+
+@dataclass(frozen=True)
+class Entry:
+    """Um item do cofre. Senha e anotações ficam fora do ``repr``."""
+
+    id: str
+    title: str
+    username: str = ""
+    password: str = field(default="", repr=False)
+    url: str = ""
+    notes: str = field(default="", repr=False)
+    updated_at: float = 0.0
+
+
+def _entry(item_id: str, content: dict[str, Any]) -> Entry:
+    updated_at = content.get("updated_at")
+    if (
+        content.keys() != {*_TEXTS, "updated_at"}
+        or any(type(content[name]) is not str for name in _TEXTS)
+        or type(updated_at) not in (int, float)
+    ):
+        raise VaultDamaged("Um item do cofre está danificado.")
+    return Entry(id=item_id, **content)
+
+
+class Vault:
+    """O cofre guardado em ``data``. Começa bloqueado.
+
+    Pode ser usado de mais de uma thread. As derivações (criar, abrir e trocar a senha) demoram e
+    ocorrem fora da trava, para que ``lock`` nunca espere por elas.
+    """
+
+    def __init__(self, data: DataStore, *, params: KdfParams = DEFAULT) -> None:
+        self._data = data
+        self._params = params
+        self._guard = threading.RLock()
+        self._locks = 0  # quantas vezes foi bloqueado
+        self._key: bytearray | None = None
+        self._header: dict[str, Any] | None = None
+        self._records: dict[str, Any] = {}  # como estão guardados, por id
+        self._entries: dict[str, Entry] = {}
+        self.unreadable = 0  # itens que não abriram; continuam guardados, sem alteração
+
+    @property
+    def exists(self) -> bool:
+        return self._data.get(HEADER) is not None
+
+    @property
+    def is_open(self) -> bool:
+        return self._key is not None
+
+    # -- criar, abrir e bloquear --------------------------------------------
+    def create(self, password: str) -> None:
+        """Cria e abre. A senha já deve ter passado por ``featherbox_kit.passwords.check_new``."""
+        self._check_absent()
+        header, key = fmt.new_header(password, self._params)
+        if not fmt.same_key(fmt.open_header(header, password), key):
+            raise VaultError("A conferência do cofre novo falhou. Nada foi gravado.")
+        with self._guard:
+            self._check_absent()  # outra janela pode ter criado um enquanto a chave era derivada
+            self._data.set(HEADER, header)
+            self._open(header, key)
+
+    def unlock(self, password: str) -> None:
+        """Abre com a senha-mestra. Se já estava aberto, é bloqueado antes."""
+        with self._guard:
+            self.lock()
+            locks = self._locks
+        header = self._stored_header()
+        key = fmt.open_header(header, password)
+        with self._guard:
+            if self._locks != locks:
+                raise VaultLocked("O cofre foi bloqueado enquanto abria. Tente de novo.")
+            self._open(header, key)
+
+    def lock(self) -> None:
+        """Descarta a chave e a lista."""
+        with self._guard:
+            self._locks += 1
+            if self._key is not None:
+                self._key[:] = bytes(len(self._key))
+            self._key = self._header = None
+            self._records = {}
+            self._entries = {}
+            self.unreadable = 0
+
+    def _check_absent(self) -> None:
+        if self.exists:
+            raise VaultError("Já existe um cofre aqui.")
+        if self._data.items(RECORDS):
+            raise VaultDamaged(
+                "Há itens guardados, mas falta o cabeçalho do cofre. Criar outro por cima "
+                "impediria recuperá-los; restaure uma cópia de segurança."
+            )
+
+    def _stored_header(self) -> dict[str, Any]:
+        header = self._data.get(HEADER)
+        if header is None:
+            if self._data.items(RECORDS):
+                raise VaultDamaged(
+                    "Falta o cabeçalho do cofre. Restaure uma cópia de segurança para abri-lo."
+                )
+            raise VaultError("Ainda não há um cofre aqui.")
+        return header
+
+    def _open(self, header: dict[str, Any], key: bytearray) -> None:
+        records = dict(self._data.items(RECORDS))
+        entries = {}
+        for item_id, record in records.items():
+            try:
+                entries[item_id] = _entry(
+                    item_id, fmt.open_record(key, header["id"], item_id, record)
+                )
+            except VaultError:
+                continue  # um item danificado não impede o acesso aos outros
+        self._header, self._key = header, key
+        self._records, self._entries = records, entries
+        self.unreadable = len(records) - len(entries)
+
+    def _opened(self) -> tuple[bytearray, str]:
+        """(chave, id do cofre); recusa o cofre bloqueado."""
+        if self._key is None or self._header is None:
+            raise VaultLocked("O cofre está bloqueado. Digite a senha-mestra.")
+        return self._key, self._header["id"]
+
+    def entries(self) -> list[Entry]:
+        with self._guard:
+            self._opened()
+            return list(self._entries.values())
