@@ -477,6 +477,19 @@ def analyze(
     return Palette(color_list[:MAX_COLORS], font_list[:MAX_FONTS], tokens[:MAX_VARIABLES])
 
 
+def analyze_html(text: str) -> Palette:
+    """Analisa uma página já lida, sem rede: folhas de estilo externas só viram aviso."""
+    sources = parse_html(text)
+    external = len(sources.links) + sum(len(find_imports(style)) for style in sources.styles)
+    google = [name for link in sources.links for name in google_fonts(link)]
+    palette = analyze(sources.styles, sources.inline, google)
+    palette.title = sources.title
+    palette.theme_color = parse_color(sources.theme_color) or ""
+    if external:
+        palette.warnings.append(f"Folhas de estilo externas que não foram lidas: {external}.")
+    return palette
+
+
 # -- exportação ---------------------------------------------------------------
 def to_json(palette: Palette) -> bytes:
     data = asdict(palette)

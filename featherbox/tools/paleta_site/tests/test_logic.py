@@ -52,3 +52,19 @@ def test_charset():
     assert logic.decode("ação".encode("cp1252"), "windows-1252") == "ação"
     assert logic.decode(b'<meta charset="latin-1">\xe7', "").endswith("ç")
     assert logic.decode(b"abc", "rot13") == "abc"
+
+
+def test_analyze_html_reads_the_page_without_its_external_sheets():
+    result = logic.analyze_html(
+        """<title>Loja</title><meta name="theme-color" content="navy">
+        <link rel="stylesheet" href="/estilo.css">
+        <link rel="stylesheet" href="//fonts.googleapis.com/css2?family=Inter:wght@400">
+        <style>@import "outra.css"; a{color:#123456}</style><p style="color:red">x</p>"""
+    )
+    assert {color.value for color in result.colors} == {"#123456", "#ff0000"}
+    assert [(font.name, font.google) for font in result.fonts] == [("Inter", True)]
+    assert result.title == "Loja" and result.theme_color == "#000080"
+    assert result.stylesheets == 0 and result.warnings == [
+        "Folhas de estilo externas que não foram lidas: 3."
+    ]
+    assert logic.analyze_html("<style>a{color:red}</style>").warnings == []
