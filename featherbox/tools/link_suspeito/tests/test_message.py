@@ -48,6 +48,8 @@ def levels(data: bytes) -> dict[str, int]:
         ({"From": "Banco Itaú <aviso@gmail.com>"}, "sender_name", 2),
         ({"From": "=?iso-8859-1?Q?Ita=FA?= <aviso@exemplo.xyz>"}, "sender_name", 2),
         ({"From": "=?utf-8?Q?It=D0=B0=C3=BA?= <aviso@exemplo.xyz>"}, "sender_name", 2),
+        ({"From": "Itaú <saude@prefeitura.sp.gov.br>"}, "sender_name", 2),  # conta invadida
+        ({"From": "Microsoft <conta@outlook.com>"}, "sender_name", 2),
         ({"From": "Aviso <a@itau-seguranca.xyz>"}, "brand", 2),
         ({"From": "Aviso <a@xn--pypal-4ve.com>"}, "lookalike", 3),
         ({"From": "a@exemplo.com\r\nFrom: b@exemplo.com"}, "many_senders", 2),
@@ -70,6 +72,8 @@ def test_sender(headers, code, level):
         {},
         {"From": "Itaú <aviso@itau.com.br>"},
         {"From": "Receita Federal <nao-responda@rfb.gov.br>"},
+        {"From": "Caixa Econômica <aviso@mail.caixa.gov.br>"},
+        {"From": "PagSeguro <aviso@pagseguro.uol.com.br>"},
         {"From": "Maria Amazonas <maria@gmail.com>"},
         {"From": '"Souza, Ana" <ana@exemplo.com.br>'},
         {"Reply_To": "sac@loja.exemplo.com.br", "Return_Path": "<b@em123.exemplo.com.br>"},

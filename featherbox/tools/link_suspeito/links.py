@@ -53,7 +53,7 @@ itau|Itaú|itau.com.br itau.com itaucard.com.br itaupersonnalite.com.br|mundo|it
 bradesco|Bradesco|bradesco.com.br bradescoseguros.com.br bradescocartoes.com.br||bradesco
 santander|Santander|santander.com.br santander.com santandernet.com.br|mundo|santander
 nubank|Nubank|nubank.com.br nu.com.mx nu.com.co||nubank
-caixa|Caixa|caixaseguradora.com.br caixavidaeprevidencia.com.br|comum|caixa economica
+caixa|Caixa|caixa.gov.br caixaseguradora.com.br caixavidaeprevidencia.com.br|comum|caixa economica
 bancodobrasil|Banco do Brasil|bb.com.br bancodobrasil.com.br||banco do brasil
 bancointer|Banco Inter|bancointer.com.br inter.co||banco inter
 inter|Banco Inter|bancointer.com.br inter.co|comum|
@@ -432,6 +432,13 @@ def _official_site(name: str, domain: Domain) -> bool:
         return True
     # pagseguro.uol.com.br é da marca; já em s3.amazonaws.com qualquer um publica
     return not domain.shared and any(f".{name}".endswith(f".{item}") for item in _OFFICIAL)
+
+
+def owns(brand: Brand, host: str) -> bool:
+    """Diz se o endereço é da própria marca, e não só de alguma instituição conhecida."""
+    if host.endswith((f".{brand.word}", ".b.br")) or (not brand.domains and is_official(host)):
+        return True
+    return any(f".{host}".endswith(f".{item}") for item in brand.domains)
 
 
 def brand_in_text(text: str) -> Brand | None:

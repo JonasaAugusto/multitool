@@ -217,6 +217,7 @@ def _sender_findings(main: Message, shown: str, address: str) -> list[Finding]:
     cited = re.findall(r"@\s?((?:[\w-]{1,63}\.){1,8}[^\W\d_]{2,24})", drop_hidden(shown)[:500])
     others = [name for name in cited if _domain(f"@{name.lower()}") != domain]
     brand = links.brand_in_text(shown[:500])
+    host = links.normalize_host(address.rpartition("@")[2][: links.MAX_HOST])
     if others:
         found.append(
             Finding(
@@ -227,7 +228,7 @@ def _sender_findings(main: Message, shown: str, address: str) -> list[Finding]:
                 f'"{visible(shown, 80)}" foi enviado por {visible(address, 80)}',
             )
         )
-    elif brand and not (domain in brand.domains or links.is_official(domain)):
+    elif brand and (host in FREE_MAIL or not links.owns(brand, host)):
         found.append(
             Finding(
                 "sender_name",
@@ -248,7 +249,6 @@ def _sender_findings(main: Message, shown: str, address: str) -> list[Finding]:
                 visible(shown or _header(main, "Subject"), 120),
             )
         )
-    host = links.normalize_host(address.rpartition("@")[2][: links.MAX_HOST])
     found += links.imitation_findings(host)
 
     reply = _domain(_mailbox(_header(main, "Reply-To"))[1])
