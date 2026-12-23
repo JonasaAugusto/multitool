@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-from featherbox.tools.project_diagram.logic import DiagramError, Edge, Graph, Node
+from .logic import DiagramError, Edge, Graph, Node
 
 IGNORED_DIRS = frozenset(
     """.git .hg .svn node_modules bower_components __pycache__ .venv venv env .env dist build
