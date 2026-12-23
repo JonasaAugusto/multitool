@@ -3,10 +3,10 @@ import random
 import struct
 
 import pytest
-from PIL import Image, PngImagePlugin
+from PIL import Image, ImageChops, PngImagePlugin
 
 from .. import render
-from ..logic import CaptureError, Rect, Redaction
+from ..logic import Arrow, CaptureError, Rect, Redaction, Shape
 
 AREA = Rect(13, 9, 30, 20)
 FORMATS = ["png", "jpg"]
@@ -137,6 +137,108 @@ def test_crop():
     assert render.crop(noise(1), Rect(60, 40, 50, 50)).size == (4, 8)
     with pytest.raises(CaptureError, match="fora"):
         render.crop(noise(1), Rect(64, 0, 5, 5))
+
+
+# -- setas e formas -------------------------------------------------------
+WHITE, RED = (255, 255, 255), (255, 0, 0)
+
+
+def drawn(*items, size=(120, 100)):
+    return render.render(Image.new("RGB", size, "white"), items)
+
+
+def bounds(image):
+    """Área com alguma tinta."""
+    return Image.eval(image.convert("L"), lambda value: 255 - value).getbbox()
+
+
+def test_rectangle_is_exact_and_stays_inside_the_area():
+    image = drawn(Shape("retangulo", Rect(10, 20, 50, 30), "#ff0000", 3))
+    expected = Image.new("RGB", (120, 100), "white")
+    expected.paste(RED, (10, 20, 60, 50))
+    expected.paste("white", (13, 23, 57, 47))
+    assert image.tobytes() == expected.tobytes()
+
+
+def test_thick_outline_in_a_small_area_fills_it():
+    for kind in ("retangulo", "elipse"):
+        image = drawn(Shape(kind, Rect(10, 20, 9, 9), "#ff0000", 64))
+        assert image.getpixel((14, 24)) == RED and bounds(image) == (10, 20, 19, 29)
+
+
+def test_ellipse_touches_the_four_sides_and_is_smooth():
+    image = drawn(Shape("elipse", Rect(10, 20, 80, 60), "#ff0000", 4))
+    assert bounds(image) == (10, 20, 90, 80)
+    for point in [(12, 50), (87, 50), (50, 22), (50, 77)]:
+        assert image.getpixel(point) == RED
+    assert image.getpixel((50, 50)) == WHITE and image.getpixel((11, 21)) == WHITE
+    assert len(colors(image, Rect(0, 0, 120, 100))) > 3  # tons intermediários na borda
+
+
+def test_arrow_points_to_the_end():
+    image = drawn(Arrow(10, 50, 100, 50, "#ff0000", 4))
+    left, top, right, bottom = bounds(image)
+    assert left == 10 and right in (100, 101)
+
+    def thickness(x):
+        return sum(image.getpixel((x, y)) != WHITE for y in range(100))
+
+    assert thickness(40) in (4, 5) and thickness(82) > 12 > thickness(97)
+    assert abs((top + bottom) / 2 - 50.5) <= 0.5
+    backwards = drawn(Arrow(100, 50, 10, 50, "#ff0000", 4))
+    assert sum(backwards.getpixel((28, y)) != WHITE for y in range(100)) > 12
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        Arrow(5, 90, 115, 8, width=6),
+        Arrow(-300, -200, 400, 250, width=12),
+        Arrow(60, 95, 60, 3),
+        Arrow(3, 3, 4, 4, width=64),
+        Shape("elipse", Rect(2, 3, 110, 90), width=5),
+        Shape("elipse", Rect(-200, -100, 300, 180), width=9),
+        Shape("elipse", Rect(20, 5, 9, 90), width=2),
+    ],
+)
+def test_drawing_in_tiles_leaves_no_seams_or_gaps(item, monkeypatch):
+    """Tolera um dos 16 pontos de um pixel: o Pillow arredonda conforme a posição na máscara."""
+    whole = drawn(item)
+    for tile in (7, 16, 33):
+        monkeypatch.setattr(render, "_TILE", tile)
+        difference = ImageChops.difference(drawn(item), whole)
+        assert max(high for _, high in difference.getextrema()) <= 16
+
+
+def test_drawing_outside_the_image_changes_nothing():
+    items = [
+        Arrow(500, 500, 600, 600),
+        Shape("elipse", Rect(-50, -50, 20, 20)),
+        Shape("retangulo", Rect(300, 0, 20, 20)),
+    ]
+    assert bounds(drawn(*items)) is None
+
+
+def test_items_are_drawn_in_order():
+    cover, line = Redaction(Rect(0, 0, 120, 100)), Arrow(10, 50, 100, 50, "#ff0000")
+    assert colors(drawn(line, cover), Rect(0, 0, 120, 100)) == {(0, 0, 0)}
+    assert drawn(cover, line).getpixel((50, 50)) == RED
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_drawing_over_the_redaction_does_not_bring_pixels_back(fmt):
+    over = [
+        Redaction(AREA),
+        Arrow(15, 12, 40, 26),
+        Shape("elipse", AREA, width=2),
+        Shape("retangulo", Rect(16, 12, 20, 12), width=1),
+    ]
+    files = set()
+    for seed in (2, 3):
+        image = noise(1)
+        image.paste(noise(seed, AREA.width, AREA.height), box(AREA))
+        files.add(render.encode(render.render(image, over), fmt))
+    assert len(files) == 1
 
 
 # -- arquivo --------------------------------------------------------------
