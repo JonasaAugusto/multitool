@@ -141,6 +141,45 @@ def test_saving_inside_temporary_folder_is_refused(files):
     assert files.get(item.id).is_pending
 
 
+def test_temp_dir_is_removed_even_after_error(files):
+    with files.temp_dir() as folder:
+        (folder / "sub").mkdir()
+        (folder / "sub" / "parte.bin").write_bytes(b"x")
+        assert folder.is_relative_to(files.folder)
+    assert not folder.exists()
+    with pytest.raises(RuntimeError), files.temp_dir() as folder:
+        raise RuntimeError("falhou")
+    assert not folder.exists()
+
+
+def test_adopt_moves_the_file(files, tmp_path):
+    with files.temp_dir() as folder:
+        source = folder / "bruto.tmp"
+        source.write_bytes(b"video")
+        item = files.adopt(source, "../Vídeo: final.mp4")
+        assert not source.exists()
+    assert item.name == "Vídeo_ final.mp4"
+    assert item.is_pending and files.get(item.id).path.read_bytes() == b"video"
+    other = tmp_path / "nome.txt"
+    other.write_bytes(b"x")
+    assert files.adopt(other).name == "nome.txt"
+
+
+def test_writing_registers_only_existing_files(files):
+    with files.writing("a.txt") as path:
+        path.write_bytes(b"x")
+    assert files.get(path.parent.name).path == path
+    with pytest.raises(FileError), files.writing("b.txt") as missing:
+        pass
+    with pytest.raises(RuntimeError), files.writing("c.txt") as broken:
+        broken.write_bytes(b"pela metade")
+        raise RuntimeError("falhou")
+    for path in (missing, broken):
+        assert not path.parent.exists()
+        with pytest.raises(FileError):
+            files.get(path.parent.name)
+
+
 def test_ai_must_be_provided(context):
     with pytest.raises(MissingKeyError, match="StandaloneContext"):
         _ = context.ai

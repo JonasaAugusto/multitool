@@ -20,7 +20,8 @@ import shutil
 import sys
 import tempfile
 import uuid
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -86,18 +87,44 @@ class LocalFiles:
         return Path(self._temp.name)
 
     def create(self, filename: str, data: bytes) -> LocalFile:
+        with self.writing(filename) as path:
+            path.write_bytes(data)
+        return self.get(path.parent.name)
+
+    @contextmanager
+    def writing(self, filename: str) -> Iterator[Path]:
+        """Entrega um caminho para gravar; o arquivo é registrado se o bloco terminar bem.
+
+        O id do arquivo é o nome da pasta: ``ctx.files.get(caminho.parent.name)``.
+        """
         item_id = uuid.uuid4().hex
         folder = self.folder / item_id
         folder.mkdir()
         path = folder / _safe_name(filename)
         try:
-            path.write_bytes(data)
+            yield path
+            if not path.is_file():
+                raise FileError("A ferramenta não gerou o arquivo esperado")
         except BaseException:
             shutil.rmtree(folder, ignore_errors=True)
             raise
-        item = LocalFile(item_id, path.name, path)
-        self._items[item_id] = item
-        return item
+        self._items[item_id] = LocalFile(item_id, path.name, path)
+
+    def adopt(self, source: Path, filename: str | None = None) -> LocalFile:
+        """Move para cá um arquivo intermediário (ex.: saída de um subprocesso)."""
+        source = Path(source)
+        with self.writing(filename or source.name) as path:
+            shutil.move(source, path)
+        return self.get(path.parent.name)
+
+    @contextmanager
+    def temp_dir(self) -> Iterator[Path]:
+        """Pasta para intermediários de processamento, apagada ao sair do bloco."""
+        folder = Path(tempfile.mkdtemp(prefix="temp-", dir=self.folder))
+        try:
+            yield folder
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
 
     def get(self, item_id: str) -> LocalFile:
         try:
