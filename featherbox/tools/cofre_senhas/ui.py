@@ -733,3 +733,23 @@ class VaultPage(ToolPage):
             self.lock(message)
         elif isinstance(self._dialog, ChangePasswordDialog):
             self._dialog.fail(message)
+
+
+if __name__ == "__main__":
+    import argparse
+    import sys
+
+    from featherbox_kit.data import JsonData
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    parser = argparse.ArgumentParser(description="Abre o cofre de senhas em uma janela própria.")
+    parser.add_argument(
+        "--dados",
+        metavar="ARQUIVO.json",
+        help="guarda o cofre neste arquivo, com o conteúdo cifrado; sem ele, some ao fechar",
+    )
+    path = parser.parse_args().dados
+    if not path:
+        print("Aviso: sem --dados, o cofre some ao fechar a janela.", file=sys.stderr)
+    context = StandaloneContext("cofre_senhas", data=JsonData(path) if path else None)
+    raise SystemExit(run_page(VaultPage, context, title="Cofre de senhas"))
