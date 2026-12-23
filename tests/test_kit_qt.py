@@ -426,6 +426,41 @@ def test_page_with_service_and_data_runs_without_featherbox(tmp_path):
     _run_isolated(SERVICE_PAGE, tmp_path, tmp_path / "dados.json")
 
 
+HOST_STYLE = """
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QComboBox, QTableWidget
+
+from featherbox_kit.qt import host, widgets
+
+class Page(widgets.ToolPage):
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        for widget in own:
+            widget.deleteLater()  # destruídos pelo laço da tela
+        QTimer.singleShot(0, app.quit)
+
+app = QApplication([])
+style = "QWidget { color: red; }"
+app.setStyleSheet(style)
+own = [kind() for kind in (QComboBox, QTableWidget) for _ in range(20)]
+assert host.run_page(Page, host.StandaloneContext("exemplo")) == 0
+restored = app.styleSheet()
+app.setStyleSheet(style)  # derrubava o processo
+assert restored == style
+Path(sys.argv[2]).touch()
+"""
+
+
+def test_run_page_gives_back_the_style_of_the_application(tmp_path):
+    target = tmp_path / "terminou"
+    _run_isolated(HOST_STYLE, tmp_path, target)
+    assert target.exists()
+
+
 def test_run_page_reuses_application_and_cleans_after_error(qapp, context):
     class Broken(widgets.ToolPage):
         def __init__(self, ctx):
@@ -434,15 +469,13 @@ def test_run_page_reuses_application_and_cleans_after_error(qapp, context):
             raise RuntimeError("tela quebrada")
 
     style, quits = qapp.styleSheet(), qapp.quitOnLastWindowClosed()
-    try:
-        with pytest.raises(RuntimeError, match="tela quebrada"):
-            run_page(Broken, context)
-        assert QApplication.instance() is qapp
-        assert qapp.quitOnLastWindowClosed() == quits
-        with pytest.raises(FileError):
-            context.files.create("b.txt", b"x")
-    finally:
-        qapp.setStyleSheet(style)
+    with pytest.raises(RuntimeError, match="tela quebrada"):
+        run_page(Broken, context)
+    assert QApplication.instance() is qapp
+    assert qapp.quitOnLastWindowClosed() == quits
+    assert qapp.styleSheet() == style
+    with pytest.raises(FileError):
+        context.files.create("b.txt", b"x")
 
 
 def test_run_page_ends_when_application_quits(qapp, context):
@@ -457,8 +490,6 @@ def test_run_page_ends_when_application_quits(qapp, context):
             Page.closed = True
 
     style = qapp.styleSheet()
-    try:
-        assert run_page(Page, context) == 0
-        assert Page.closed
-    finally:
-        qapp.setStyleSheet(style)
+    assert run_page(Page, context) == 0
+    assert Page.closed
+    assert qapp.styleSheet() == style

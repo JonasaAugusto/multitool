@@ -346,13 +346,15 @@ class _Window(QWidget):
 def run_page(page_class: type, context: StandaloneContext, *, title: str = "") -> int:
     """Abre a tela em uma janela e só retorna quando ela fecha. Encerra o contexto ao sair.
 
-    Reaproveita a QApplication existente, desde que o laço de eventos dela não esteja rodando.
+    Reaproveita a QApplication existente, desde que o laço de eventos dela não esteja rodando, e
+    devolve a folha de estilo que ela tinha.
     """
     try:
         import qasync
 
         app = QApplication.instance() or QApplication(sys.argv[:1])
         dark = app.styleHints().colorScheme() == Qt.ColorScheme.Dark
+        style_sheet = app.styleSheet()
         # "fluent" dispensa o qt_material e não usa a pasta de cache.
         theme.apply_theme(app, "fluent", "dark" if dark else "light", Path())
         if title:
@@ -367,6 +369,10 @@ def run_page(page_class: type, context: StandaloneContext, *, title: str = "") -
         finally:
             asyncio.set_event_loop(None)
             app.setQuitOnLastWindowClosed(quit_on_close)
+            # Vazia antes de devolver: depois da troca de tema, o Qt guarda ponteiros para widgets
+            # já destruídos, e ir direto de uma folha para outra os acessa e derruba o processo.
+            app.setStyleSheet("")
+            app.setStyleSheet(style_sheet)
     finally:
         context.close()
     return 0
