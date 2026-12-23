@@ -15,7 +15,7 @@ pontos principais, prazos e datas, requisitos, pontos de atenção) feito pela D
 - **Dependências:** `pypdf` (BSD-3-Clause), importado só ao ler um PDF.
 - **Parâmetros pré-configuráveis:** `url`, `foco` (só preenchem a tela).
 
-## Proteções no acesso a links (`fetch.py`)
+## Proteções no acesso a links (`featherbox_kit.net`)
 
 - só `http` e `https`, sem usuário/senha no endereço;
 - o nome é resolvido e **todos** os IPs precisam ser públicos (bloqueia loopback, redes privadas,

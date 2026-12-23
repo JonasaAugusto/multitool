@@ -9,6 +9,7 @@ import pytest
 
 from featherbox.tools.pdf_summary import fetch, logic
 from featherbox.ui import dialogs
+from featherbox_kit.net import Download, NetError, is_public, parse_url
 
 REPLY = json.dumps(
     {
@@ -92,11 +93,11 @@ def get(url, handler, table=None, **options):
     ],
 )
 def test_blocks_non_public_addresses(address):
-    assert not fetch.is_public(address)
+    assert not is_public(address)
 
 
 def test_accepts_public_addresses():
-    assert fetch.is_public(PUBLIC) and fetch.is_public("2606:4700::1111")
+    assert is_public(PUBLIC) and is_public("2606:4700::1111")
 
 
 @pytest.mark.parametrize(
@@ -113,8 +114,8 @@ def test_accepts_public_addresses():
     ],
 )
 def test_rejects_urls(url):
-    with pytest.raises(fetch.FetchError):
-        fetch.parse_url(url)
+    with pytest.raises(NetError):
+        parse_url(url)
 
 
 @pytest.mark.parametrize(
@@ -124,13 +125,13 @@ def test_literal_local_ip_is_never_requested(url):
     def handler(request):
         raise AssertionError("não deveria conectar")
 
-    with pytest.raises(fetch.FetchError, match="bloqueados"):
+    with pytest.raises(NetError, match="bloqueados"):
         get(url, handler)
 
 
 def test_any_private_dns_answer_blocks():
     table = {"site.test": [PUBLIC, "10.0.0.5"]}
-    with pytest.raises(fetch.FetchError, match="bloqueados"):
+    with pytest.raises(NetError, match="bloqueados"):
         get("http://site.test", lambda r: respond(), table)
 
 
@@ -151,38 +152,52 @@ def test_connects_to_checked_ip_with_original_host_and_sni():
 
 def test_redirects_are_revalidated():
     table = {"site.test": [PUBLIC], "interno.test": ["192.168.1.1"]}
-    with pytest.raises(fetch.FetchError, match="bloqueados"):
+    with pytest.raises(NetError, match="bloqueados"):
         get("http://site.test", lambda r: respond(302, location="http://interno.test/x"), table)
-    with pytest.raises(fetch.FetchError, match="demais"):
+    with pytest.raises(NetError, match="demais"):
         get("http://site.test", lambda r: respond(302, location="/de-novo"))
-    with pytest.raises(fetch.FetchError, match="http ou https"):
+    with pytest.raises(NetError, match="http ou https"):
         get("http://site.test", lambda r: respond(302, location="file:///c:/x"))
 
 
 def test_size_limits_including_compressed():
-    with pytest.raises(fetch.FetchError, match="grande demais"):
+    with pytest.raises(NetError, match="grande demais"):
         get("http://site.test", lambda r: respond(body=b"x" * 2000), max_bytes=1000)
     bomb = gzip.compress(b"0" * 1_000_000)
 
     def compressed(body):
         return lambda r: respond(body=body, content_encoding="gzip")
 
-    with pytest.raises(fetch.FetchError, match="grande demais"):
+    with pytest.raises(NetError, match="grande demais"):
         get("http://site.test", compressed(bomb), max_bytes=10_000)
     assert get("http://site.test", compressed(gzip.compress(b"texto"))).data == b"texto"
 
 
 def test_http_and_connection_errors():
-    with pytest.raises(fetch.FetchError, match="404"):
+    with pytest.raises(NetError, match="404"):
         get("http://site.test", lambda r: respond(404))
 
     def refuse(request):
         raise httpx.ConnectError("x", request=request)
 
-    with pytest.raises(fetch.FetchError, match="conectar"):
+    with pytest.raises(NetError, match="conectar"):
         get("http://site.test", refuse)
-    with pytest.raises(fetch.FetchError, match="encontrar"):
+    with pytest.raises(NetError, match="encontrar"):
         get("http://outro.test", refuse)
+
+
+@pytest.mark.parametrize("status", [204, 206])
+def test_only_status_200_is_accepted(status):
+    with pytest.raises(NetError, match=str(status)):
+        get("http://site.test", lambda r: respond(status, b"parte"))
+
+
+def test_total_timeout():
+    async def stuck(request):
+        await asyncio.sleep(5)
+
+    with pytest.raises(NetError, match="site demorou demais"):
+        get("http://site.test", stuck, total_timeout=0.2)
 
 
 def test_extracts_pdf_html_and_text():
@@ -192,13 +207,13 @@ def test_extracts_pdf_html_and_text():
         "<h1>Título</h1><p>Olá &amp; mundo</p></body></html>"
     )
     page = logic.extract_download(
-        fetch.Download("https://site.test/a?token=segredo", "text/html", "utf-8", html.encode())
+        Download("https://site.test/a?token=segredo", 200, "text/html", "utf-8", html.encode())
     )
     assert page.source == "https://site.test/a"
     assert "Olá & mundo" in page.text
     assert not any(word in page.text for word in ("alert", "menu", ".x"))
     latin = logic.extract_download(
-        fetch.Download("http://site.test", "text/plain", "", "ação".encode("cp1252"))
+        Download("http://site.test", 200, "text/plain", "", "ação".encode("cp1252"))
     )
     assert latin.text == "ação"
 
@@ -213,12 +228,12 @@ def test_extracts_pdf_html_and_text():
 )
 def test_unreadable_content(data, kind):
     with pytest.raises(logic.SummaryError):
-        logic.extract_download(fetch.Download("http://site.test", kind, "", data))
+        logic.extract_download(Download("http://site.test", 200, kind, "", data))
 
 
 def test_text_is_truncated_and_marked():
     data = b"a" * (logic.MAX_TEXT_CHARS + 10)
-    document = logic.extract_download(fetch.Download("http://site.test", "text/plain", "", data))
+    document = logic.extract_download(Download("http://site.test", 200, "text/plain", "", data))
     assert document.truncated and len(document.text) == logic.MAX_TEXT_CHARS
     assert "cortado" in logic.build_messages(document)[1]["content"]
 

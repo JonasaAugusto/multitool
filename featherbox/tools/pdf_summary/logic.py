@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from featherbox.tools.pdf_summary import fetch
+from featherbox_kit.net import Download
+
+from . import fetch
 
 MAX_PDF_PAGES = 500
 MAX_TEXT_CHARS = 200_000
@@ -182,7 +184,7 @@ def _public_name(url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
 
-def extract_download(download: fetch.Download) -> Document:
+def extract_download(download: Download) -> Document:
     source = _public_name(download.url)
     data, kind = download.data, download.content_type
     if data[:1024].lstrip().startswith(b"%PDF-") or kind == "application/pdf":

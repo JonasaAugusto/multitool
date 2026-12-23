@@ -10,7 +10,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
 
 from featherbox.services.deepseek import DeepSeekError, MissingKeyError
-from featherbox.tools.pdf_summary import fetch, logic
+from featherbox.tools.pdf_summary import logic
 from featherbox.ui.api import (
     Card,
     FileDropArea,
@@ -21,6 +21,7 @@ from featherbox.ui.api import (
     muted,
     row,
 )
+from featherbox_kit.net import NetError, parse_url
 
 NOTICE = (
     "Ao clicar em Resumir, o texto extraído do PDF ou da página sai deste computador e vai para "
@@ -116,11 +117,11 @@ class PdfSummaryPage(ToolPage):
             if self.path is None:
                 if not url:
                     raise logic.SummaryError("Escolha um PDF ou cole um link.")
-                fetch.parse_url(url)
+                parse_url(url)
             client = self.ctx.deepseek
             if not client.has_key:
                 raise MissingKeyError(NO_KEY)
-        except (logic.SummaryError, fetch.FetchError, DeepSeekError) as error:
+        except (logic.SummaryError, NetError, DeepSeekError) as error:
             self.status.show_message(str(error), "error")
             return
         self._clear_result()
@@ -154,7 +155,7 @@ class PdfSummaryPage(ToolPage):
 
     def _failed(self, error: Exception) -> None:
         self._set_busy(False)
-        if isinstance(error, logic.SummaryError | fetch.FetchError | DeepSeekError):
+        if isinstance(error, logic.SummaryError | NetError | DeepSeekError):
             message = str(error)
         else:
             message = f"Erro inesperado ({type(error).__name__})."
