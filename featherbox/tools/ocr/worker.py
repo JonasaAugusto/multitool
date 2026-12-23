@@ -16,7 +16,7 @@ def run(queue: Any, task: dict[str, Any]) -> None:
 
 
 def _recognize(queue: Any, task: dict[str, Any]) -> list[dict[str, Any]]:
-    from featherbox.tools.ocr import engine
+    from featherbox_kit.ocr import engine
 
     sources = [Path(s) for s in task["sources"]]
     queue.put(("stage", "Carregando os modelos…"))

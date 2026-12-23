@@ -14,7 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from featherbox.tools.ocr import layout, worker
+from featherbox.tools.ocr import worker
+from featherbox_kit.ocr import layout
 
 EXTENSIONS = ("png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif")
 FORMATS = ("txt", "json")
