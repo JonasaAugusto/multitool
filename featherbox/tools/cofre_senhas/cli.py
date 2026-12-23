@@ -244,9 +244,9 @@ def _parser() -> argparse.ArgumentParser:
         description="Cofre de senhas em um arquivo, cifrado com uma senha-mestra.",
         epilog=(
             "O arquivo de --dados é um JSON comum, que o kit não cifra; neste cofre, porém, cada "
-            "item já chega cifrado a ele, inclusive o título. Ainda assim, use-o em um programa "
-            "de cada vez e guarde cópias. As senhas são sempre digitadas sem aparecer: não há "
-            "opção nem variável de ambiente para elas."
+            "item já chega cifrado a ele, inclusive o título. Guarde cópias e, em pasta "
+            "sincronizada, use-o em um computador de cada vez. As senhas são sempre digitadas "
+            "sem aparecer: não há opção nem variável de ambiente para elas."
         ),
     )
     commands = parser.add_subparsers(dest="acao", required=True, metavar="ação")
