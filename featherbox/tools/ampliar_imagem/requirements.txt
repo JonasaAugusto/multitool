@@ -1,0 +1,5 @@
+numpy==2.5.4
+pillow==13.0.0
+onnxruntime==1.31.1
+# Só para baixar o modelo.
+httpx==0.28.1
