@@ -9,9 +9,10 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QComboBox, QHeaderView, QPlainTextEdit, QTableWidget, QTableWidgetItem
 
-from featherbox.services.deepseek import DeepSeekError, MissingKeyError
-from featherbox.tools.task_extractor import logic
-from featherbox.ui.api import Card, SaveButton, StatusLabel, ToolPage, button, muted, row
+from featherbox_kit.ai import AIError, require_key
+from featherbox_kit.qt.widgets import Card, SaveButton, StatusLabel, ToolPage, button, muted, row
+
+from . import logic
 
 NOTICE = (
     "Ao clicar em Extrair tarefas, a mensagem colada sai deste computador e vai para a API da "
@@ -94,17 +95,16 @@ class TaskExtractorPage(ToolPage):
             return
         try:
             messages = logic.build_messages(self.text.toPlainText())
-            client = self.ctx.deepseek
-            if not client.has_key:
-                raise MissingKeyError(NO_KEY)
-        except (logic.TaskError, DeepSeekError) as error:
+            client = self.ctx.ai
+            require_key(client, NO_KEY)
+        except (logic.TaskError, AIError) as error:
             self.status.show_message(str(error), "error")
             return
         self._show(logic.Extraction())
         self._set_busy(True)
         self.status.show_message("Lendo a mensagem com a DeepSeek…", "busy")
         self.task = self.ctx.run_async(
-            logic.extract(client, self.ctx.deepseek_model, messages), self._done, self._failed
+            logic.extract(client, self.ctx.ai_model, messages), self._done, self._failed
         )
 
     def _done(self, extraction: logic.Extraction) -> None:
@@ -173,7 +173,7 @@ class TaskExtractorPage(ToolPage):
 
     def _failed(self, error: Exception) -> None:
         self._set_busy(False)
-        if isinstance(error, logic.TaskError | DeepSeekError):
+        if isinstance(error, logic.TaskError | AIError):
             message = str(error)
         else:
             message = f"Erro inesperado ({type(error).__name__})."
@@ -191,3 +191,12 @@ class TaskExtractorPage(ToolPage):
     def shutdown(self) -> None:
         if self.task is not None and not self.task.done():
             self.task.cancel()
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    from .cli import deepseek_client
+
+    context = StandaloneContext("task_extractor", ai=deepseek_client())
+    raise SystemExit(run_page(TaskExtractorPage, context, title="Extrator de tarefas"))
