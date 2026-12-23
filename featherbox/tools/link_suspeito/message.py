@@ -82,6 +82,11 @@ class _Policy(Compat32):
 class _Part(Message):
     depth = 0
 
+    @property
+    def raw_size(self) -> int:
+        """Tamanho como veio. ``get_payload()`` decodificaria pelo charset que o anexo declara."""
+        return len(self._payload) if isinstance(self._payload, str) else 0
+
     def attach(self, payload):
         super().attach(payload)
         payload.depth = self.depth + 1
@@ -694,10 +699,9 @@ def _file_name(part: Message) -> str:
     return decode_words(_raw_text(name))[:500]
 
 
-def _size(part: Message) -> str:
+def _size(part: _Part) -> str:
     """Tamanho aproximado, calculado sem decodificar o conteúdo."""
-    payload = part.get_payload()
-    size = len(payload) if isinstance(payload, str) else 0
+    size = part.raw_size
     if _header(part, "Content-Transfer-Encoding").lower() == "base64":
         size = size * 3 // 4
     return f"{size / 1024**2:.1f} MB".replace(".", ",") if size >= 1024**2 else f"{size // 1024} KB"

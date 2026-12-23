@@ -366,6 +366,16 @@ def test_attachment_is_listed_and_never_decoded(monkeypatch):
     assert report.attachments == ("nota[U+001B][31m.pdf (application/pdf, 0 KB)",)
 
 
+@pytest.mark.parametrize("charset", ["punycode", "a\x00b", "zlib", "utf-7"])
+def test_attachment_with_a_hostile_charset(charset):
+    body = b"--b\r\nContent-Disposition: attachment; filename=a.pdf\r\n"
+    body += f"Content-Type: text/plain; charset={charset}\r\n\r\n".encode()
+    data = mail(body + b"\xffab-" * 100_000 + b"\r\n--b--", "multipart/mixed; boundary=b")
+    start = time.perf_counter()
+    assert message.inspect(data).attachments == ("a.pdf (text/plain, 390 KB)",)
+    assert time.perf_counter() - start < 2
+
+
 def test_ordinary_messages_stay_light():
     legitimate = page(
         "<p>Olá, Ana! Sua fatura chegou. Pague até dia 10.</p>"
