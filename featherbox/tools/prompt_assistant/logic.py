@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
+
+from featherbox_kit.ai import AIClient, Usage, parse_json
+from featherbox_kit.prompts import as_text, as_texts
 
 MAX_REQUEST_CHARS = 20_000
 
@@ -51,6 +54,7 @@ class Improved:
     prompt: str
     changes: list[str] = field(default_factory=list)
     questions: list[str] = field(default_factory=list)
+    usage: Usage = Usage()
 
 
 def build_messages(request: str, target: str = "geral", language: str = "pt") -> list[dict]:
@@ -68,21 +72,13 @@ def build_messages(request: str, target: str = "geral", language: str = "pt") ->
     ]
 
 
-def _clean(value: Any) -> str:
-    if not isinstance(value, str):
-        return ""
-    return value.encode("utf-8", "replace").decode("utf-8").strip()
-
-
-def _list(value: Any) -> list[str]:
-    return [t for t in map(_clean, value) if t] if isinstance(value, list) else []
-
-
 def parse_reply(data: Any) -> Improved:
-    if not isinstance(data, dict) or not _clean(data.get("prompt")):
+    if not isinstance(data, dict) or not as_text(data.get("prompt")):
         raise PromptError("A resposta da IA não veio no formato esperado. Tente de novo.")
     return Improved(
-        _clean(data["prompt"]), _list(data.get("melhorias")), _list(data.get("perguntas"))
+        as_text(data["prompt"]),
+        list(as_texts(data.get("melhorias"))),
+        list(as_texts(data.get("perguntas"))),
     )
 
 
@@ -97,5 +93,7 @@ def render_notes(result: Improved) -> str:
     return "\n\n".join(blocks)
 
 
-async def improve(client: Any, model: str, messages: list[dict]) -> Improved:
-    return parse_reply(await client.chat_json(messages, model=model))
+async def improve(client: AIClient, model: str | None, messages: list[dict]) -> Improved:
+    """Envia o pedido à IA. ``model`` None usa o modelo padrão do cliente."""
+    reply = await client.chat(messages, model=model, json_mode=True)
+    return replace(parse_reply(parse_json(reply)), usage=reply.usage)
