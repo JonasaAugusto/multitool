@@ -8,9 +8,10 @@ from typing import Any
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QPlainTextEdit
 
-from featherbox.services.deepseek import DeepSeekError
-from featherbox.tools.review_sentiment import logic
-from featherbox.ui.api import Card, StatusLabel, ToolPage, button, muted, row
+from featherbox_kit.ai import AIError
+from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
+
+from . import logic
 
 PRIVACY = (
     "Ao clicar em “Analisar”, os comentários são enviados à API da DeepSeek e saem deste "
@@ -82,7 +83,7 @@ class ReviewSentimentPage(ToolPage):
         return self.ctx.run_async(self._request(request), self._show, self._failed)
 
     async def _request(self, request: logic.Request) -> logic.Report:
-        return await logic.analyze(self.ctx.deepseek, self.ctx.deepseek_model, request)
+        return await logic.analyze(self.ctx.ai, self.ctx.ai_model, request)
 
     def _show(self, report: logic.Report) -> None:
         self.run_button.setEnabled(True)
@@ -92,5 +93,14 @@ class ReviewSentimentPage(ToolPage):
 
     def _failed(self, error: Exception) -> None:
         self.run_button.setEnabled(True)
-        message = str(error) if isinstance(error, DeepSeekError) else "Não foi possível concluir."
+        message = str(error) if isinstance(error, AIError) else "Não foi possível concluir."
         self.status.show_message(message, "error")
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    from .cli import deepseek_client
+
+    context = StandaloneContext("review_sentiment", ai=deepseek_client())
+    raise SystemExit(run_page(ReviewSentimentPage, context, title="Sentimento de reviews"))
