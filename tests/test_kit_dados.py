@@ -100,6 +100,46 @@ def test_none_counts_as_missing(store):
     assert store.item("c", item_id) is None and store.items("c") == []
 
 
+def test_transaction_is_all_or_nothing(store):
+    store.set("a", 1)
+    kept = store.add("c", "fica")
+    with pytest.raises(ZeroDivisionError), store.transaction():
+        store.set("a", 2)
+        store.remove("c", kept)
+        assert store.get("a") == 2 and store.items("c") == []
+        raise ZeroDivisionError
+    assert store.get("a") == 1 and store.items("c") == [(kept, "fica")]
+    with store.transaction():
+        store.set("a", store.get("a") + 1)
+        with store.transaction():  # faz parte da primeira
+            store.set("b", 3)
+    assert (store.get("a"), store.get("b")) == (2, 3)
+
+
+def test_transaction_error_undoes_the_inner_one_too(store):
+    with pytest.raises(ZeroDivisionError), store.transaction():
+        with store.transaction():
+            store.set("a", 1)
+        raise ZeroDivisionError
+    assert store.get("a") is None
+
+
+def test_transaction_keeps_other_threads_waiting(store):
+    store.set("total", 0)
+
+    def count():
+        for _ in range(10):
+            with store.transaction():
+                store.set("total", store.get("total") + 1)
+
+    threads = [threading.Thread(target=count) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert store.get("total") == 40
+
+
 # -- arquivo JSON -------------------------------------------------------------
 def test_json_file_appears_only_on_first_write(tmp_path):
     path = tmp_path / "nova" / "dados.json"
@@ -129,6 +169,21 @@ def test_failed_write_keeps_previous_content(tmp_path, monkeypatch, step):
     assert path.read_bytes() == before
     assert [p.name for p in tmp_path.iterdir()] == ["dados.json"]
     assert data.get("a") == 1
+
+
+def test_transaction_writes_the_file_once(tmp_path, monkeypatch):
+    path = tmp_path / "dados.json"
+    data, replaced, real = JsonData(path), [], os.replace
+    monkeypatch.setattr(os, "replace", lambda *args: (replaced.append(args), real(*args)))
+    with data.transaction():
+        data.set("a", 1)
+        data.add("c", 2)
+        assert not path.exists()
+    assert len(replaced) == 1 and data.get("a") == 1
+    before = path.read_bytes()
+    with data.transaction():
+        data.get("a")
+    assert len(replaced) == 1 and path.read_bytes() == before
 
 
 @pytest.mark.parametrize(
