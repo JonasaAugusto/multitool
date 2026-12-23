@@ -5,14 +5,12 @@ Reuso fora do app: `run(Job((Path("foto.png"),), "pdf"), pasta_de_trabalho)`.
 
 from __future__ import annotations
 
-import multiprocessing
-import queue as queue_module
 import shutil
 import threading
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+
+from featherbox_kit.processes import ProcessCancelled, ProcessError, run_process
 
 from . import formats, media, worker
 from .formats import ConversionError
@@ -195,45 +193,12 @@ def _python(job: Job, sources, destination: Path, cancel: threading.Event) -> Pa
         "quality": job.quality,
         "max_side": job.max_side,
     }
-    return Path(run_process(worker.run, task, cancel))
-
-
-def run_process(target: Callable[..., None], task: dict[str, Any], cancel: threading.Event) -> Any:
-    """Executa target(fila, task) num processo novo e devolve o valor da mensagem "done"."""
-    if cancel.is_set():
-        raise Cancelled("Conversão cancelada.")
-    context = multiprocessing.get_context("spawn")
-    messages = context.Queue()
-    process = context.Process(target=target, args=(messages, task), daemon=True)
-    process.start()
     try:
-        ended = False
-        while True:
-            if cancel.is_set():
-                raise Cancelled("Conversão cancelada.")
-            try:
-                kind, value = messages.get(timeout=0.1)
-            except queue_module.Empty:
-                if ended:
-                    raise ConversionError(
-                        f"O processo de conversão encerrou sem resposta (código "
-                        f"{process.exitcode}). Pode ter faltado memória."
-                    ) from None
-                ended = not process.is_alive()
-                continue
-            if kind == "done":
-                return value
-            raise ConversionError(value)
-    finally:
-        process.join(timeout=0 if cancel.is_set() else 15)
-        if process.is_alive():
-            process.terminate()
-            process.join(timeout=10)
-        if process.is_alive():
-            process.kill()
-            process.join()
-        messages.close()
-        messages.cancel_join_thread()
+        return Path(run_process(worker.run, task, cancel=cancel, name="conversão"))
+    except ProcessCancelled:
+        raise Cancelled("Conversão cancelada.") from None
+    except ProcessError as error:
+        raise ConversionError(str(error)) from error
 
 
 def human(size: float) -> str:

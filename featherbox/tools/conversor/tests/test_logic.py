@@ -1,6 +1,9 @@
 """Conversões reais de imagem e documento, com arquivos gerados no próprio teste."""
 
+import multiprocessing
+import os
 import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -48,6 +51,14 @@ def image(path: Path, size=(640, 480), mode="RGB", fmt=None, noisy=False):
         picture = Image.new(mode, size, (200, 30, 30, 120)[: len(mode)] if mode != "L" else 90)
     picture.save(path, fmt)
     return path
+
+
+def sleeping_worker(queue, task):
+    time.sleep(60)
+
+
+def dying_worker(queue, task):
+    os._exit(7)
 
 
 # -- formatos ------------------------------------------------------------------
@@ -270,3 +281,22 @@ def test_cancel(tmp_path):
     cancel.set()
     with pytest.raises(logic.Cancelled):
         logic.run(logic.Job((image(tmp_path / "a.png"),), "jpg"), tmp_path / "w", cancel=cancel)
+
+
+def test_cancel_in_the_middle_ends_the_process(tmp_path, monkeypatch):
+    source = tmp_path / "a.txt"
+    source.write_text("texto", "utf-8")
+    cancel = threading.Event()
+    monkeypatch.setattr(logic.worker, "run", sleeping_worker)
+    threading.Timer(1, cancel.set).start()
+    with pytest.raises(logic.Cancelled, match="^Conversão cancelada.$"):
+        logic.run(logic.Job((source,), "pdf"), tmp_path / "w", cancel=cancel)
+    assert not multiprocessing.active_children()
+
+
+def test_process_that_dies_is_explained(tmp_path, monkeypatch):
+    source = tmp_path / "a.txt"
+    source.write_text("texto", "utf-8")
+    monkeypatch.setattr(logic.worker, "run", dying_worker)
+    with pytest.raises(logic.ConversionError, match=r"processo de conversão .*\(código 7\)"):
+        logic.run(logic.Job((source,), "pdf"), tmp_path / "w")
