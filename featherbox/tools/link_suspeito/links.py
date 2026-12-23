@@ -68,6 +68,8 @@ mercadolivre|Mercado Livre|mercadolivre.com.br mercadolivre.com mercadolibre.com
 mercadolibre|Mercado Livre|mercadolivre.com.br mercadolibre.com|mundo|mercado libre
 pagbank|PagBank|pagbank.com.br pagbank.com pagseguro.uol.com.br||pagbank
 pagseguro|PagSeguro|pagseguro.com.br pagseguro.uol.com.br pagbank.com.br||pagseguro
+livelo|Livelo|livelo.com.br||livelo
+carrefour|Carrefour|carrefour.com.br carrefour.com|mundo|carrefour
 serasa|Serasa|serasa.com.br serasaexperian.com.br serasaexperian.com||serasa
 receitafederal|Receita Federal|||receita federal
 govbr|gov.br|||gov br
@@ -360,7 +362,7 @@ def _name_findings(host: str, name: str, domain: Domain) -> list[Finding]:
         before = f"www.{before}"
     match = re.search(
         r"(?:^|\.)([^.]+\.(?:com|net|org|gov|jus|edu)(?:\.br)?)$|"
-        r"(?:^|\.)([^.]+\.(?:com|net|org|gov|jus|edu)\.br)\.",
+        r"(?:^|\.)([^.]+\.(?:com|net|org|gov|jus|edu)\.br)[.-]",
         before,
     )
     if match:

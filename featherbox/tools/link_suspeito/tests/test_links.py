@@ -236,6 +236,7 @@ def test_huge_input_is_fast(text):
         ("https://caixa-atualizacao.com", "brand", 2),
         ("https://gov-br-multa.com", "brand", 2),
         ("https://gov.br.exemplo.xyz", "domain_in_subdomain", 3),
+        ("https://caixa.gov.br-fgts.exemplo.com", "domain_in_subdomain", 3),
         ("https://detran.sp.gov.br.exemplo.xyz", "domain_in_subdomain", 3),
         ("https://correios.github.io", "brand", 2),
         ("https://itau-login.s3.amazonaws.com", "brand", 2),
