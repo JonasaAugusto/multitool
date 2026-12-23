@@ -62,8 +62,8 @@ def normalize_url(text: str) -> str:
     return urlunsplit(parts)
 
 
-def parse_endpoints(text: str) -> tuple[Endpoint, ...]:
-    """Uma linha por serviço: "endereço" ou "rótulo | endereço"."""
+def parse_endpoints(text: str, limit: int | None = MAX_ENDPOINTS) -> tuple[Endpoint, ...]:
+    """Uma linha por serviço: "endereço" ou "rótulo | endereço". ``limit=None`` aceita todos."""
     endpoints: list[Endpoint] = []
     for line in text.splitlines():
         if not line.strip():
@@ -79,8 +79,8 @@ def parse_endpoints(text: str) -> tuple[Endpoint, ...]:
         endpoints.append(Endpoint(url, label.strip()[:MAX_LABEL]))
     if not endpoints:
         raise ProjectError("Informe pelo menos um endereço.")
-    if len(endpoints) > MAX_ENDPOINTS:
-        raise ProjectError(f"No máximo {MAX_ENDPOINTS} endereços por projeto.")
+    if limit is not None and len(endpoints) > limit:
+        raise ProjectError(f"No máximo {limit} endereços por projeto.")
     return tuple(endpoints)
 
 

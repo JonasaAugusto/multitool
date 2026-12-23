@@ -36,6 +36,11 @@ def test_parse_endpoints_rejects(text):
         logic.parse_endpoints(text)
 
 
+def test_limit_is_only_for_projects():
+    text = "\n".join(f"h{i}.test" for i in range(21))
+    assert len(logic.parse_endpoints(text, limit=None)) == 21
+
+
 def test_stored_junk_is_revalidated():
     assert logic.project_from_dict(None) is None
     assert logic.project_from_dict({"name": 3}) is None
