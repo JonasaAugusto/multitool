@@ -295,6 +295,53 @@ def test_without_ffmpeg_or_space(tmp_path, monkeypatch):
     assert not (tmp_path / "b.mp4").exists()
 
 
+@needs_ffmpeg
+def test_a_copy_that_differs_is_refused(tmp_path, monkeypatch):
+    source, copy = tmp_path / "a.mp4", tmp_path / "b.mp4"
+    ffmpeg(*IMAGE, *SOUND, source)
+    other = {
+        "som": (*IMAGE, "-f", "lavfi", "-i", "sine=f=900:d=1"),
+        "imagem": ("-f", "lavfi", "-i", "testsrc=s=64x48:r=10:d=1", *SOUND),
+        "duração": ("-f", "lavfi", "-i", "testsrc2=s=64x48:r=10:d=2", *SOUND),
+        "sincronia": ("-itsoffset", "0.5", "-i", source, "-i", source, "-map", "0:v")
+        + ("-map", "1:a", "-c", "copy"),
+        "rotação": ("-display_rotation", "90", "-i", source, "-c", "copy"),
+        "faixa a menos": IMAGE,
+    }
+    real, args_of = media.run_program, {}
+
+    def wrong_copy(args, **options):
+        if "-n" not in args:
+            return real(args, **options)
+        ffmpeg(*args_of["now"], copy)
+        return ProgramResult(0, b"", "")
+
+    monkeypatch.setattr(media, "run_program", wrong_copy)
+    for name, args in other.items():
+        args_of["now"] = args
+        with pytest.raises(CleanError, match="conferência"):
+            logic.clean(source, copy)
+            pytest.fail(name)
+        assert not copy.exists()
+
+
+@needs_ffmpeg
+def test_lost_color_is_told(tmp_path, monkeypatch):
+    source, real = tmp_path / "a.mp4", media.run_program
+    ffmpeg(*IMAGE, *("-colorspace", "bt709", "-color_trc", "bt709"), source)
+    assert media.LOOK_LOST not in logic.clean(source, tmp_path / "b.mp4").warnings
+
+    def forget(args, **options):
+        result = real(args, **options)
+        if str(tmp_path / "c.mp4") in args and "json" in args:
+            data = result.stdout.replace(b'"bt709"', b'"outra"')
+            return ProgramResult(0, data, "")
+        return result
+
+    monkeypatch.setattr(media, "run_program", forget)
+    assert media.LOOK_LOST in logic.clean(source, tmp_path / "c.mp4").warnings
+
+
 def test_an_endless_list_of_errors_stops_the_program(monkeypatch):
     def noisy(args, *, on_line, **_):
         for _ in range(media.MAX_ERRORS + 1):

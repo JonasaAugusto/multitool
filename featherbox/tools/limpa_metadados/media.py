@@ -31,6 +31,7 @@ MAX_BYTES = 20 * 1024**3
 MAX_FINDINGS = 200
 MAX_ERRORS = 2000  # linhas de erro antes de desistir do arquivo
 PROBE_SECONDS = 60
+TOLERANCE = 0.1  # segundos
 
 # Tipo: leitor e gravador do ffmpeg.
 AUDIO = {
@@ -56,6 +57,10 @@ CONTENT = (
 )
 DAMAGED = "O arquivo tem trechos danificados. Confira a cópia inteira antes de usar."
 UNKNOWN_TRACK = "Uma faixa que o ffmpeg não reconhece ficou de fora da cópia."
+LOOK_LOST = (
+    "A cópia perdeu uma indicação de cor, HDR ou proporção que o formato não guardou. Compare a "
+    "aparência dela com a do original."
+)
 _NOT_COPIED = "O ffmpeg não conseguiu copiar este arquivo. Nada foi salvo."
 _BROKEN = "O arquivo está corrompido ou não é do tipo indicado pela extensão. Nada foi salvo."
 _NOT_VERIFIED = "A conferência da cópia contra o original falhou. Nada foi salvo."
@@ -128,6 +133,11 @@ def clean_media(source: Path, partial: Path, kind: str, cancel: Any = None) -> R
         warnings.append(DAMAGED)
 
     copy = _probe(ffprobe, partial, reader, cancel)
+    warnings += _compare(tracks, copy)
+    before = _fingerprint(_ffmpeg(ffmpeg, source, reader, end), maps, cancel, seconds)
+    after = _fingerprint(_ffmpeg(ffmpeg, partial, reader), ["-map", "0"], cancel, seconds)
+    if before[0] != after[0] or abs(before[1] - after[1]) > TOLERANCE:
+        raise CleanError(_NOT_VERIFIED)
     removed = _removed(original, copy, tracks)
     if end < size:
         removed.append(Finding("Etiqueta no fim do arquivo", "ID3, APE ou letra"))
@@ -248,6 +258,52 @@ def _kept(data: dict[str, Any], kind: str) -> tuple[list[dict[str, Any]], list[s
             f"Este arquivo {kind.upper()} tem imagem ou legenda, e não só som. Nada foi salvo."
         )
     return kept, warnings
+
+
+# -- conferência --------------------------------------------------------------
+_SAME = ("codec_type", "codec_name", "width", "height", "pix_fmt", "sample_rate", "channels")
+_LOOK = ("color_range", "color_space", "color_transfer", "color_primaries", "sample_aspect_ratio")
+
+
+def _compare(tracks: list[dict[str, Any]], copy: dict[str, Any]) -> list[str]:
+    """Confere as características de cada faixa e avisa se alguma indicação de cor se perdeu."""
+    copied = copy["streams"]
+    if len(copied) != len(tracks) or copy.get("chapters"):
+        raise CleanError(_NOT_VERIFIED)
+    lost = False
+    for old, new in zip(tracks, copied, strict=True):
+        if any(old.get(key) != new.get(key) for key in _SAME) or _rotation(old) != _rotation(new):
+            raise CleanError(_NOT_VERIFIED)
+        if abs(_offset(old, tracks) - _offset(new, copied)) > TOLERANCE:
+            raise CleanError(_NOT_VERIFIED)
+        lost |= any(old.get(key) != new.get(key) for key in _LOOK)
+        lost |= bool(_extras(old) - _extras(new))
+    return [LOOK_LOST] if lost else []
+
+
+def _offset(track: dict[str, Any], tracks: list[dict[str, Any]]) -> float:
+    """Atraso em relação à primeira faixa: se mudasse, som e imagem sairiam de sincronia."""
+    start, first = (
+        re.fullmatch(r"-?[\d.]+", item.get("start_time", "")) for item in (track, tracks[0])
+    )
+    return float(start[0]) - float(first[0]) if start and first else 0.0
+
+
+def _extras(track: dict[str, Any]) -> set[str]:
+    return {item.get("side_data_type", "") for item in track.get("side_data_list", [])}
+
+
+def _fingerprint(
+    command: list[str], maps: list[str], cancel: Any, seconds: float
+) -> tuple[list[tuple[str, str]], float]:
+    """SHA-256 dos dados de cada faixa, na ordem, e a duração do que foi lido."""
+    output = ["-c", "copy", "-f", "streamhash", "-hash", "sha256", "-progress", "pipe:2", "-"]
+    result = _run([*command, *maps, *output], cancel, seconds)
+    hashes = _HASH.findall(result.stdout.decode("ascii", "replace"))
+    times = re.findall(r"^out_time_us=(\d+)", result.stderr, re.MULTILINE)
+    if result.returncode or len(hashes) != len(result.stdout.split()) or not hashes or not times:
+        raise CleanError(_NOT_VERIFIED)
+    return hashes, int(times[-1]) / 1_000_000
 
 
 # -- relatório ----------------------------------------------------------------
