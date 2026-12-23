@@ -433,3 +433,19 @@ def test_crash_while_decrypting_never_looks_finished(sealed, out, stage, count):
     crash("save_decrypted", sealed, out / "foto.png", stage, count)
     assert [p.name[:9] for p in out.iterdir()] == [".parcial-"]
     assert logic.leftovers(out) == list(out.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("error", "text"),
+    [
+        (OSError(errno.ENOSPC, "No space left on device"), "espaço do disco acabou"),
+        (PermissionError(errno.EACCES, "Permission denied", "a.txt"), "outro programa: a.txt"),
+        (FileNotFoundError(errno.ENOENT, "No such file", "a.txt"), "Não encontrado: a.txt"),
+        (FileExistsError(errno.EEXIST, "existe", "a.txt"), "a.txt já existe"),
+        (OSError(errno.EIO, "Input/output error"), "Não foi possível ler ou gravar."),
+        (age.WrongPassword("Senha errada."), "Senha errada."),
+        (RuntimeError("segredo"), "Erro inesperado. Nada foi salvo."),
+    ],
+)
+def test_errors_are_explained_in_portuguese(error, text):
+    assert text in logic.explain(error) and "segredo" not in logic.explain(error)

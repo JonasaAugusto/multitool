@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import shutil
@@ -12,7 +13,7 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import BinaryIO
 
-from featherbox_kit.files import same_file, saving_to
+from featherbox_kit.files import FileError, same_file, saving_to
 
 from .age_format import CHUNK, DEFAULT_LOG_N, AgeError, Reader, Writer, decrypting, encrypting
 
@@ -287,3 +288,24 @@ def write_checked(path: Path, blocks: Iterable[bytes], job: Job) -> int:
 def leftovers(folder: Path) -> list[Path]:
     """Sobras ``.parcial-*`` de uma queda, que podem ter conteúdo decifrado. Só lista."""
     return sorted(path for path in Path(folder).iterdir() if path.name.startswith(".parcial-"))
+
+
+def explain(error: Exception) -> str:
+    """Mensagem para o usuário. De um erro inesperado, só diz que houve um."""
+    if isinstance(error, AgeError | FileError):
+        return str(error)
+    if isinstance(error, FileExistsError):
+        return f"{error.filename or 'O destino'} já existe. Nada foi alterado."
+    if isinstance(error, OSError):
+        place = f": {error.filename}" if error.filename else "."
+        if error.errno in (errno.ENOSPC, errno.EDQUOT, errno.EFBIG):
+            return (
+                "O espaço do disco acabou, ou ele não aceita arquivos deste tamanho (pen drives em "
+                "FAT32 param em 4 GB). Nada foi salvo."
+            )
+        if isinstance(error, PermissionError):
+            return f"Sem permissão, ou em uso por outro programa{place}"
+        if isinstance(error, FileNotFoundError):
+            return f"Não encontrado{place}"
+        return f"Não foi possível ler ou gravar{place}"
+    return "Erro inesperado. Nada foi salvo."
