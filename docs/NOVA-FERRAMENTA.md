@@ -290,7 +290,7 @@ Outra ferramenta que precise disso exige mudar este contrato antes do código.
 | `deepseek` | `DeepSeekClient`, o cliente pronto; só no `cli.py` e nos testes |
 | `programs` | `find_program` e `run_program`: ffmpeg e outros executáveis, com andamento e cancelamento |
 | `download` | `fetch`: modelos com revisão fixa, retomada, espaço em disco e SHA-256 |
-| `files` | `FileError`, `saving_to` (não deixa arquivo pela metade), `check_destination`, `same_file` |
+| `files` | `FileError`, `saving_to` (não deixa arquivo pela metade), `check_destination`, `same_file`, `exclusive` (trava entre programas) |
 | `cli` | entrada, saída, erros e andamento da linha de comando |
 | `cli_ai` | `--modelo`, `--uso`, aviso de privacidade e cliente com a chave do ambiente |
 | `data` | `DataStore`, `MemoryData` e `JsonData`: dados salvos |
@@ -413,7 +413,13 @@ self._unsubscribe = ctx.data_restored.subscribe(self.refresh)  # no __init__
 self._unsubscribe()  # no shutdown()
 ```
 
-- `JsonData` levanta `FileError` se o arquivo estiver ilegível, sem sobrescrevê-lo: mostre a mensagem.
+- `JsonData` levanta `FileError`, sem gravar, se o arquivo estiver ilegível ou se outro programa não o
+  soltar em 5 segundos: mostre a mensagem.
+- Vai gravar conforme o que leu? Ponha as duas coisas em `with data.transaction():`. Ninguém grava no
+  meio, e um erro desfaz tudo. Atualize a tela depois do `with`, que é quando a gravação acontece, e
+  não espere pelo usuário nem pela rede dentro dele. Exemplo: `cofre_senhas/logic.py`.
+- Vários programas podem usar o mesmo JSON no mesmo computador. Entre computadores não há garantia: a
+  trava não passa pela sincronização (OneDrive, Dropbox), e em pasta de rede depende do servidor.
 - Na tela avulsa, `--dados arquivo.json` abre com `StandaloneContext("minha_tool",
   data=JsonData(caminho))`; sem a opção, nada vai para o disco. Exemplo: o fim de `ping/ui.py`.
 
