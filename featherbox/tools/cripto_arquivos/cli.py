@@ -94,7 +94,7 @@ def _decrypt(args: argparse.Namespace) -> None:
     destination = args.saida or _beside(source, module.decrypted_name(source))
     if not folder:
         check_destination(destination, replace=args.substituir)
-    found = logic.leftovers(destination.parent) if destination.parent.is_dir() else []
+    found = logic.leftovers(destination.parent)
     if found:
         _warn("Há sobras de uma operação interrompida, que podem ter conteúdo decifrado:")
         for path in found[:_SHOWN]:

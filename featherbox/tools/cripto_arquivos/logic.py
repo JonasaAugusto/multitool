@@ -294,7 +294,10 @@ def write_checked(path: Path, blocks: Iterable[bytes], reread: Callable[[int, in
 
 def leftovers(folder: Path) -> list[Path]:
     """Sobras ``.parcial-*`` de uma queda, que podem ter conteúdo decifrado. Só lista."""
-    return sorted(path for path in Path(folder).iterdir() if path.name.startswith(".parcial-"))
+    try:
+        return sorted(path for path in Path(folder).iterdir() if path.name.startswith(".parcial-"))
+    except OSError:  # a operação em si dirá o que há de errado com a pasta
+        return []
 
 
 def explain(error: Exception) -> str:
