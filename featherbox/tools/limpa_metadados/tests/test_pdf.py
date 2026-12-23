@@ -453,6 +453,13 @@ def test_cancel_stops_the_process(tmp_path):
     assert not partial.exists() and not multiprocessing.active_children()
 
 
+def test_limits_of_the_library_are_not_called_damage(tmp_path):
+    writer = document()
+    writer.root_object[name("/Extra")] = ArrayObject([NumberObject(1)] * 100_001)
+    with pytest.raises(CleanError, match="memória demais"):
+        clean(tmp_path, saved(writer))
+
+
 def test_too_big(tmp_path, monkeypatch):
     (tmp_path / "doc.pdf").write_bytes(saved(document()))
     monkeypatch.setattr(pdf, "MAX_BYTES", 100)

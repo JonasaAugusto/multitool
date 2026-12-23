@@ -209,7 +209,10 @@ def rewrite(source: Path, partial: Path, accept_loss: bool) -> Report:
     except (CleanError, OSError, MemoryError):
         raise
     except Exception as error:  # o pypdf levanta exceções variadas em PDF malformado
-        raise CleanError(_BROKEN) from error
+        from pypdf.errors import LimitReachedError
+
+        heavy = isinstance(error, LimitReachedError)  # tetos do próprio pypdf
+        raise CleanError(_TOO_HEAVY if heavy else _BROKEN) from error
     finally:
         log.removeHandler(repairs)
         log.propagate = before
