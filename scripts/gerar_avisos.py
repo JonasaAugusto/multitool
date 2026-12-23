@@ -134,7 +134,7 @@ Python a partir do lock.
 |---|---|---|---|
 {TABELA}
 
-## Componentes nativos que vão no executável
+## Componentes nativos e dados que vão no executável
 
 | Componente | Vem de | Licença |
 |---|---|---|
@@ -152,6 +152,7 @@ Python a partir do lock.
 | FreeType (usado sob a FTL), HarfBuzz, libjpeg-turbo, libtiff, libwebp, libavif, Little CMS e outras | pillow | permissivas (`LICENSE` do Pillow) |
 | Modelos PP-OCRv6 (PaddleOCR) | rapidocr | Apache-2.0 |
 | Fontes Roboto e ícones do tema Material | qt-material | Apache-2.0 e BSD-2-Clause |
+| Public Suffix List (cópia de 2025-04-07) | tldextract | MPL-2.0 |
 | Bootloader do PyInstaller | pyinstaller | GPL-2.0 com exceção para o programa empacotado |
 
 ## Obrigações LGPL
@@ -181,6 +182,8 @@ Publicar apenas o código-fonte deste repositório não distribui nenhuma dessas
 
 - **MPL-2.0** (certifi, tqdm): copyleft por arquivo; os arquivos não são modificados e o
   código-fonte está nas páginas do PyPI acima.
+- **Public Suffix List** (MPL-2.0): vai no tldextract, sem modificação. O próprio arquivo é o
+  código-fonte; a origem é <https://publicsuffix.org/list/public_suffix_list.dat>.
 - **Apache-2.0**: os arquivos `NOTICE` existentes são copiados junto com as licenças.
 
 ## O que não é distribuído
