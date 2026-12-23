@@ -324,3 +324,105 @@ def test_closing_stops_the_analysis(page, wait, tmp_path, monkeypatch):
     page.shutdown()
     wait(page.task.done)
     assert seen == [True] and page.report is None and not page._timer.isActive()
+
+
+def names(table):
+    return [table.item(i, 0).text() for i in range(table.rowCount())]
+
+
+def crumbs(page):
+    found = [page.trail.itemAt(i).widget() for i in range(page.trail.count())]
+    return [w for w in found if hasattr(w, "click")]
+
+
+@pytest.fixture
+def tree(tmp_path):
+    root = tmp_path / "raiz"
+    write(root / "fotos" / "praia" / "a.jpg", 40_000)
+    write(root / "fotos" / "b.jpg", 20_000)
+    write(root / "notas" / "c.txt", 5000)
+    write(root / "d.bin", 30_000)
+    return root
+
+
+def test_lists_and_map(page, analyze, tree):
+    analyze(tree)
+    assert names(page.here) == ["fotos", "notas"]
+    assert names(page.folders) == ["fotos", "fotos\\praia", "notas"]
+    assert names(page.files) == ["fotos\\praia\\a.jpg", "d.bin", "fotos\\b.jpg", "notas\\c.txt"]
+    assert [tile.name for tile in page.map.tiles] == ["fotos\\", "d.bin", "notas\\"]
+    assert page.here_note.text() == "2 pastas" and not page.up_button.isEnabled()
+    assert page.here.item(0, 4).text() == "2"
+
+
+def test_go_in_and_back(page, analyze, tree, qtbot):
+    analyze(tree)
+    qtbot.mouseDClick(page.map, Qt.MouseButton.LeftButton, pos=center(page.map, 0))
+    assert page.folder.name == "fotos" and names(page.here) == ["praia"]
+    page.here.setCurrentCell(0, 0)
+    qtbot.keyClick(page.here, Qt.Key.Key_Return)
+    assert page.folder.name == "praia" and len(crumbs(page)) == 3
+    page.up_button.click()
+    assert page.folder.name == "fotos"
+    assert page.map.tiles[page.map.current].name == "praia\\"  # de onde se veio
+    crumbs(page)[0].click()
+    assert page.folder is page.report.root
+    page.go_up()
+    assert page.folder is page.report.root
+
+
+def test_selection_is_the_same_everywhere(page, analyze, tree, qtbot):
+    analyze(tree)
+    qtbot.mouseClick(page.map, Qt.MouseButton.LeftButton, pos=center(page.map, 1))
+    assert page.selection[1] == str(tree / "d.bin")
+    assert page.files.currentRow() == 1 and page.here.currentRow() == -1
+    page.folders.setCurrentCell(0, 0)
+    assert page.selection[1] == str(tree / "fotos")
+    assert page.map.current == 0 and page.here.currentRow() == 0 and page.files.currentRow() == -1
+    page.files.setCurrentCell(0, 0)
+    assert page.selection[1] == str(tree / "fotos" / "praia" / "a.jpg")
+    assert page.map.current == -1  # não está na pasta do mapa
+    page._row_opened(page.files, 0)
+    assert page.folder is page.report.root  # arquivo não se abre
+
+
+def test_long_trail_and_strange_names(page):
+    folder = make_folder("C:\\raiz")
+    for name in ("um", "dois", "tres & quatro", "ci\u202enco", "seis"):
+        child = make_folder(name)
+        child.parent = folder
+        folder = child
+    page._show_report(make_report(make_folder("C:\\raiz")), [])
+    page.open_folder(folder)
+    assert [w.text() for w in crumbs(page)] == [
+        "C:\\raiz",
+        "tres && quatro",
+        "ci<U+202E>nco",
+        "seis",
+    ]
+
+
+def test_states_of_cloud_and_unread_items(page):
+    cloud, part = logic.FileItem("n.mp4", 0, 10, True), logic.FileItem("p.mp4", 5, 10, True)
+    locked = make_folder("fechada")
+    locked.partial = True
+    root = make_folder("C:\\raiz", folders=[locked])
+    files = (("C:\\raiz\\p.mp4", part), ("C:\\raiz\\n.mp4", cloud))
+    page._show_report(make_report(root, largest_files=files), [locked])
+    assert [page.files.item(i, 5).text() for i in (0, 1)] == ["parte na nuvem", "só na nuvem"]
+    assert page.here.item(0, 5).text() == "incompleta"
+
+
+def test_huge_tree_is_shown_quickly(page, analyze, tmp_path, monkeypatch):
+    folders = [make_folder(f"p{i:05}", files=[("x", i + 1)]) for i in range(20_000)]
+    report = make_report(make_folder("C:\\raiz", folders=folders))
+    monkeypatch.setattr(logic, "scan", lambda *a: report)
+    started = time.monotonic()
+    analyze(tmp_path)
+    page.grab()
+    assert time.monotonic() - started < 2
+    assert page.here.rowCount() == page.folders.rowCount() == ui.MAX_ROWS
+    assert len(page.map.tiles) == treemap.MAX_TILES
+    assert page.here_note.text() == "As 200 maiores de 20.000 pastas."
+    page.analyze()
+    assert page.map.tiles == [] and page.here.rowCount() == 0  # o resultado antigo sai na hora

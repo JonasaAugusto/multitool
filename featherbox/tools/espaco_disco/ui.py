@@ -3,17 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import heapq
+import os
 import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QDir, Qt, QTimer
+from PySide6.QtCore import QDir, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QComboBox,
+    QHBoxLayout,
+    QHeaderView,
     QLabel,
     QPlainTextEdit,
     QSizePolicy,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -22,11 +30,13 @@ from featherbox_kit.qt import dialogs
 from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
 
 from . import logic
-from .treemap import count, plain_tip
+from .treemap import Treemap, count, plain_tip
 
 MAX_ROWS = 200
 _REFRESH_MS = 200
 _CANCEL_PATIENCE = 2.0  # segundos até a tela deixar de esperar uma pasta que não responde
+_TRAIL_END = 3  # pastas mostradas no fim da trilha, além da primeira
+_TRAIL_CHARS = 32
 
 
 def _breakable(text: str) -> str:
@@ -63,11 +73,80 @@ class _ElidedLabel(QLabel):
         self.setText(self.fontMetrics().elidedText(self.full, middle, self.width()))
 
 
+def _state(item: logic.Folder | logic.FileItem) -> str:
+    if isinstance(item, logic.Folder):
+        return "incompleta" if item.partial else ""
+    if not item.online_only:
+        return ""
+    return "parte na nuvem" if item.allocated else "só na nuvem"
+
+
+class _ItemTable(QTableWidget):
+    """Itens do maior ao menor. Cada linha guarda o item e o caminho dele."""
+
+    def __init__(self, title: str) -> None:
+        self.headers = (title, "No disco", "Aparente", "Parte", "Arquivos", "Situação")
+        super().__init__(0, len(self.headers))
+        self.entries: list[tuple[logic.Folder | logic.FileItem, str]] = []
+        self.setHorizontalHeaderLabels(self.headers)
+        self.verticalHeader().hide()
+        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setTabKeyNavigation(False)
+        self.setWordWrap(False)
+        self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.setMinimumHeight(260)
+        header = self.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+
+    def fill(
+        self,
+        items: list[tuple[logic.Folder | logic.FileItem, str]],
+        base: str,
+        total: int,
+    ) -> None:
+        """``base`` é a pasta de onde partem os nomes; ``total``, os bytes que valem 100%."""
+        with QSignalBlocker(self):
+            self.entries = items
+            self.clearContents()
+            self.setRowCount(len(items))
+            for index, (item, path) in enumerate(items):
+                files = f"{item.file_count:,}" if isinstance(item, logic.Folder) else ""
+                share = 100 * item.allocated / total if total else 0
+                values = (
+                    logic.visible(path.removeprefix(base).lstrip("\\/")),
+                    logic.format_size(item.allocated),
+                    logic.format_size(item.logical),
+                    f"{share:.1f}%".replace(".", ","),
+                    files.replace(",", "."),
+                    _state(item),
+                )
+                for column, value in enumerate(values):
+                    cell = QTableWidgetItem(value)
+                    if 1 <= column <= 4:
+                        cell.setTextAlignment(
+                            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                        )
+                    self.setItem(index, column, cell)
+                self.item(index, 0).setToolTip(plain_tip(logic.visible(path)))
+
+    def select(self, item: logic.Folder | logic.FileItem | None) -> None:
+        """Marca a linha de ``item``, se houver, sem avisar."""
+        found = next((i for i, (other, _) in enumerate(self.entries) if other is item), -1)
+        with QSignalBlocker(self):
+            self.setCurrentCell(found, 0 if found >= 0 else -1)
+        self.viewport().update()
+
+
 class DiskPage(ToolPage):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(ctx, parent)
         self.task: asyncio.Task | None = None
+        self.selection: tuple[logic.Folder | logic.FileItem | None, str] = (None, "")
         self.report: logic.Report | None = None
+        self.folder: logic.Folder | None = None  # a que está no mapa
         self._progress = logic.Progress()
         self._cancel: threading.Event | None = None  # o da análise em curso; None sem análise
         self._latest: threading.Event | None = None  # só o resultado desta análise é mostrado
@@ -253,7 +332,53 @@ class DiskPage(ToolPage):
         card.body.addLayout(row(self.details_button))
         card.body.addWidget(self.details)
         layout.addWidget(card)
+        layout.addWidget(self._build_items(), 1)
         return panel
+
+    def _build_items(self) -> Card:
+        card = Card("Onde está o espaço")
+        self.up_button = button("Pasta acima")
+        self.up_button.clicked.connect(self.go_up)
+        self.trail = QHBoxLayout()
+        self.trail.setSpacing(4)
+        line = row(self.up_button, stretch=False)
+        line.addLayout(self.trail)
+        line.addStretch(1)
+        card.body.addLayout(line)
+        card.body.addWidget(
+            muted(
+                "O tamanho do bloco é o espaço no disco. Nome com \\ no fim é pasta: duplo clique "
+                "ou Enter mostra o que há nela. As setas também andam pelo mapa."
+            )
+        )
+        self.map = Treemap()
+        self.map.selected.connect(self._map_selected)
+        self.map.opened.connect(self.open_folder)
+        self.map.up_requested.connect(self.go_up)
+        card.body.addWidget(self.map, 1)
+
+        self.tabs = QTabWidget()
+        self.here = _ItemTable("Pasta")
+        self.here_note = muted("")
+        self.folders = _ItemTable("Pasta")
+        self.files = _ItemTable("Arquivo")
+        self.files.setColumnHidden(4, True)
+        whole = f"De tudo o que foi analisado, até {MAX_ROWS}."
+        for table, title, note in (
+            (self.here, "Pastas desta pasta", self.here_note),
+            (self.folders, "Maiores pastas", muted(f"{whole} Cada pasta inclui as subpastas.")),
+            (self.files, "Maiores arquivos", muted(whole)),
+        ):
+            tab = QWidget()
+            layout = QVBoxLayout(tab)
+            layout.setContentsMargins(0, 8, 0, 0)
+            layout.addWidget(note)
+            layout.addWidget(table)
+            self.tabs.addTab(tab, title)
+            table.itemSelectionChanged.connect(lambda t=table: self._row_selected(t))
+            table.itemActivated.connect(lambda cell, t=table: self._row_opened(t, cell.row()))
+        card.body.addWidget(self.tabs)
+        return card
 
     def _show_report(
         self, report: logic.Report | None, largest: list[logic.Folder] | None = None
@@ -261,8 +386,22 @@ class DiskPage(ToolPage):
         self.report = report
         self.results.setVisible(report is not None)
         if report is None:
+            self.folder = None
+            self.map.set_folder(None)
+            for table in (self.here, self.folders, self.files):
+                table.fill([], "", 0)
             return
         self._show_summary(report)
+        root = report.root
+        self.folders.fill(
+            [(folder, folder.path()) for folder in largest or ()], root.name, root.allocated
+        )
+        self.files.fill(
+            [(item, path) for path, item in report.largest_files[:MAX_ROWS]],
+            root.name,
+            root.allocated,
+        )
+        self.open_folder(root)
         if report.cancelled:
             self.status.show_message(
                 "Análise cancelada: o resultado é parcial, só com o que já tinha sido lido.", "warn"
@@ -300,6 +439,77 @@ class DiskPage(ToolPage):
         self.details_button.setVisible(bool(lines))
         self.details_button.setChecked(False)
         self.details.hide()
+
+    # -- navegação ----------------------------------------------------------
+    def open_folder(self, folder: logic.Folder) -> None:
+        """Mostra ``folder`` no mapa e na lista. Não abre nada fora da tela."""
+        self.folder = folder
+        self.map.set_folder(folder)
+        base = folder.path()
+        shown = heapq.nlargest(MAX_ROWS, folder.folders, key=lambda child: child.allocated)
+        self.here.fill(
+            [(child, os.path.join(base, child.name)) for child in shown], base, folder.allocated
+        )
+        total = count(len(folder.folders), "pasta", "pastas")
+        self.here_note.setText(
+            f"As {len(shown)} maiores de {total}." if len(shown) < len(folder.folders) else total
+        )
+        self._build_trail(folder)
+        self._select(None, "")
+
+    def go_up(self) -> None:
+        folder = self.folder
+        if folder is not None and folder.parent is not None:
+            self.open_folder(folder.parent)
+            self._select(folder, folder.path())
+
+    def _build_trail(self, folder: logic.Folder) -> None:
+        while self.trail.count():
+            self.trail.takeAt(0).widget().deleteLater()
+        chain = []
+        step: logic.Folder | None = folder
+        while step is not None:
+            chain.insert(0, step)
+            step = step.parent
+        shown: list[logic.Folder | None] = list(chain)
+        if len(chain) > _TRAIL_END + 1:
+            shown = [chain[0], None, *chain[-_TRAIL_END:]]
+        middle = Qt.TextElideMode.ElideMiddle
+        for position, item in enumerate(shown):
+            if position:
+                self.trail.addWidget(QLabel("›"))
+            if item is None:
+                self.trail.addWidget(QLabel("…"))
+                continue
+            name = logic.visible(item.name)
+            width = self.fontMetrics().averageCharWidth() * _TRAIL_CHARS
+            crumb = button(self.fontMetrics().elidedText(name, middle, width).replace("&", "&&"))
+            crumb.setToolTip(plain_tip(name))
+            crumb.setEnabled(item is not folder)
+            crumb.clicked.connect(lambda _=False, target=item: self.open_folder(target))
+            self.trail.addWidget(crumb)
+        self.up_button.setEnabled(folder.parent is not None)
+
+    def _map_selected(self, item: logic.Folder | logic.FileItem | None) -> None:
+        self._select(item, os.path.join(self.folder.path(), item.name) if item else "")
+
+    def _row_selected(self, table: _ItemTable) -> None:
+        index = table.currentRow()
+        if index >= 0:
+            self._select(*table.entries[index])
+
+    def _row_opened(self, table: _ItemTable, index: int) -> None:
+        item = table.entries[index][0]
+        if isinstance(item, logic.Folder):
+            self.open_folder(item)
+
+    def _select(self, item: logic.Folder | logic.FileItem | None, path: str) -> None:
+        """Deixa o mapa e as listas com o mesmo item marcado, onde ele aparecer."""
+        self.selection = (item, path)
+        if item is not None:  # sem item, o mapa já está sem destaque ou no bloco "Outros"
+            self.map.select(item)
+        for table in (self.here, self.folders, self.files):
+            table.select(item)
 
     def shutdown(self) -> None:
         self._latest = None
