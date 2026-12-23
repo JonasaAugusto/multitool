@@ -66,7 +66,7 @@ youtube = ["yt-dlp==2026.12.12", "yt-dlp-ejs==0.9.0"]
 featherbox = "featherbox.cli:main"
 
 [project.gui-scripts]
-featherbox-app = "featherbox.app:main"
+featherbox-app = "featherbox.cli:window_main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["featherbox", "featherbox_kit"]

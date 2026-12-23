@@ -2,7 +2,7 @@
 
 import sys
 
-from featherbox.app import main
+from featherbox.cli import window_main
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(window_main())

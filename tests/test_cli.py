@@ -1,8 +1,10 @@
 """Comando ``featherbox``: ajuda e argumentos errados não abrem o app nem tocam nos dados."""
 
 import os
+import runpy
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -58,3 +60,58 @@ def test_module_does_not_load_the_app_or_create_data(tmp_path, option, code):
     assert "featherbox.cli" in done.stderr
     assert "featherbox.app" not in done.stderr and "PySide6" not in done.stderr
     assert not data.exists()
+
+
+# -- featherbox-app e Featherbox.exe, sem console -------------------------------
+@pytest.fixture
+def boxes(monkeypatch):
+    shown = []
+    monkeypatch.setattr(cli, "_show_box", lambda text, *, error: shown.append((text, error)))
+    return shown
+
+
+def run_without_console(monkeypatch, args):
+    # No corpo do teste: o pytest troca a saída padrão depois das fixtures.
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stdout", None)
+        patch.setattr(sys, "stderr", None)
+        return cli.window_main(args)
+
+
+@pytest.mark.parametrize(
+    ("args", "code", "expected"),
+    [
+        (["--help"], 0, "Uso: featherbox"),
+        (["-h"], 0, "Uso: featherbox"),
+        (["--errado"], 2, "Argumento desconhecido: --errado."),
+        (["exportar", "--help"], 0, "destino"),
+        (["exportar"], 2, "destino"),
+    ],
+)
+def test_windowed_program_shows_a_box_and_leaves(opened, boxes, monkeypatch, args, code, expected):
+    assert run_without_console(monkeypatch, args) == code
+    [(text, error)] = boxes
+    assert expected in text and error is (code != 0)
+    assert not opened
+
+
+@pytest.mark.parametrize("args", [[], ["--autoteste"], ["--autoteste", "pasta"]])
+def test_windowed_program_still_opens_the_app(opened, boxes, monkeypatch, args):
+    assert run_without_console(monkeypatch, args) == 0
+    assert opened == [args] and not boxes
+
+
+def test_windowed_program_with_output_uses_it(opened, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_show_box", lambda *_a, **_k: pytest.fail("não devia abrir caixa"))
+    assert cli.window_main(["--help"]) == 0
+    assert "Uso: featherbox" in capsys.readouterr().out and not opened
+
+
+def test_both_windowed_programs_use_the_safe_entry(monkeypatch):
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]
+    assert project["gui-scripts"] == {"featherbox-app": "featherbox.cli:window_main"}
+    calls = []
+    monkeypatch.setattr(cli, "window_main", lambda: calls.append(1) or 0)
+    with pytest.raises(SystemExit) as stop:
+        runpy.run_path(str(ROOT / "packaging" / "launcher.py"), run_name="__main__")
+    assert stop.value.code == 0 and calls == [1]

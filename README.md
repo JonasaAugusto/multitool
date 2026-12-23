@@ -151,7 +151,8 @@ dispensam o PySide6, a tela é opcional e, nas ferramentas com IA, dá para usar
 
 Por enquanto, estão nesse formato `qr_code`, `proofreader` e `transcricao`; as demais serão
 convertidas. O comando roda pelo repositório, não pelo executável. Com o projeto instalado no
-ambiente, `featherbox` faz o mesmo no console, e `featherbox-app` abre o app sem console.
+ambiente, `featherbox` faz o mesmo no console, e `featherbox-app` abre o app sem console
+(`--help` mostra a ajuda, sem abrir o app).
 
 ## Arquitetura
 
