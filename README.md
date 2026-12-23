@@ -20,11 +20,26 @@ Projeto pessoal e de portfólio, sob licença MIT.
 - Configurações guardadas no DuckDB; temas Fluent e Material, claro e escuro.
 - Backup cifrado no Google Drive ou em arquivo.
 
-### Ferramentas (29)
+### Ferramentas (37)
 
 "Precisa de" lista o que não vem com o app. **DeepSeek** significa chave própria, internet e envio
 do conteúdo à DeepSeek, sempre por clique. Cada pasta em `featherbox/tools/` tem o seu README com
-formatos, limites e privacidade.
+formatos, limites e privacidade. Três ainda não estão nas tabelas: captura de tela, espaço em disco e
+leitor de JWT.
+
+#### Segurança
+
+| Ferramenta | O que faz | Precisa de |
+|---|---|---|
+| Cofre de senhas | guarda senhas cifradas com uma senha-mestra, gera senhas e copia fora do histórico do Windows; bloqueia-se sozinho | nada |
+| Senha vazada | diz se uma senha aparece em vazamentos conhecidos; envia só os 5 primeiros caracteres do hash dela | internet |
+| Criptografar arquivos | protege arquivos e pastas com senha, no formato aberto [age](https://age-encryption.org) | nada |
+| Limpar metadados | cria cópias de fotos, PDF, Office, áudio e vídeo sem autor, local e datas, e mostra o que restou | ffmpeg (só áudio e vídeo) |
+| Link suspeito | procura indícios de golpe em um link ou e-mail `.eml`, sem abrir nada | nada; DeepSeek só para a segunda opinião |
+
+**Senha perdida não tem recuperação**, nem a do cofre nem a de um arquivo criptografado. Cada uma tem
+limites: não encontrar uma senha vazada nem indício de golpe não prova que está tudo bem, e a limpeza
+não tira tudo nem muda o que aparece na foto.
 
 #### Mídia
 
@@ -94,6 +109,8 @@ Versão 0.1.0, usada até agora em um único computador de desenvolvimento. Veri
 Ainda **não verificado**: uso manual de cada tela por uma pessoa; computador sem Python instalado;
 rede com antivírus que inspeciona HTTPS (a correção está testada, mas não nesse ambiente); fotos
 reais, manuscritos e áudios longos; execução do CI no GitHub.
+Nas ferramentas de segurança, também não: histórico (Win+V) e nuvem da área de transferência, bloqueio e
+suspensão reais do Windows, cópias limpas abertas no Office e no Adobe, mídia de celular e `.eml` reais.
 
 ## Limitações
 
@@ -149,7 +166,7 @@ A pasta criada funciona sem o Featherbox: traz a ferramenta, só as partes usada
 `featherbox_kit`, os requisitos, as licenças e um README com exemplo. A lógica e a linha de comando
 dispensam o PySide6, a tela é opcional e, nas ferramentas com IA, dá para usar outro fornecedor.
 
-Vale para as 29; o nome é o da pasta em `featherbox/tools/`. Na pasta exportada, com o
+Vale para as 37; o nome é o da pasta em `featherbox/tools/`. Na pasta exportada, com o
 `requirements.txt` instalado (e o `requirements-tela.txt`, para a tela):
 
 ```powershell
@@ -162,6 +179,8 @@ Featherbox. A tela guarda tudo só na memória ou, com `--dados`, num arquivo JS
 ```powershell
 python -m ping.ui --dados enderecos.json
 ```
+
+A exceção é o cofre de senhas: nesse arquivo, os itens dele já entram cifrados com a senha-mestra.
 
 O comando `exportar` roda pelo repositório, não pelo executável. Com o projeto instalado no
 ambiente, `featherbox` faz o mesmo no console, e `featherbox-app` abre o app sem console
@@ -201,7 +220,7 @@ ignorada sem derrubar o app. Dependências de cada uma viram extras no `pyprojec
 | Python + PySide6 (Essentials) | interface nativa sem navegador embutido; LGPL |
 | QSS próprio + qt-material | visual Fluent e Material com licenças compatíveis com MIT |
 | DuckDB (+ vss) | banco embarcado, um arquivo, similaridade vetorial para a busca |
-| cryptography (Fernet, scrypt) + DPAPI | cifragem em repouso e backup portátil |
+| cryptography (Fernet, scrypt, Argon2id, ChaCha20-Poly1305) + DPAPI | cifragem em repouso, backup portátil, cofre e arquivos |
 | qasync + httpx | chamadas de rede sem travar a interface |
 | truststore | HTTPS verificado pelo repositório de certificados do Windows |
 | APScheduler | agendamento do ping |
@@ -225,6 +244,7 @@ usados.
 | Dados em repouso | segredos, dados das ferramentas e nomes de arquivos da Lixeira são cifrados com Fernet antes de ir ao DuckDB. Preferências comuns (tema, prazos) não são cifradas. |
 | Onde fica a chave | aleatória, em `%LOCALAPPDATA%\Featherbox\chave-dados.dpapi`, protegida pela **DPAPI** do Windows (só o mesmo usuário na mesma máquina a abre). Se não puder ser aberta, o app avisa e não a sobrescreve. |
 | Limites | não protege contra programas rodando como o seu usuário. Arquivos no staging ficam em claro até serem salvos, excluídos ou expirarem. |
+| Cofre de senhas | cifra própria, por cima da do banco: Argon2id e ChaCha20-Poly1305. Sem a senha-mestra, nem o banco nem o backup mostram os itens. Não protege de um programa malicioso enquanto está aberto. |
 | Login `admin`/`1234` | **simbólico**: só evita um clique casual. Não é controle de acesso. |
 | Chaves de API | a chave da DeepSeek é sua (tela ou `.env`); não vai para log, git nem backup. |
 | HTTPS | sempre verificado, pelo repositório de certificados do Windows (inclui a autoridade de antivírus ou proxy que você já tenha instalada). |
