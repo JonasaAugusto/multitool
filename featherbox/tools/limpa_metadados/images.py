@@ -2,8 +2,8 @@
 
 Vale a lista do que fica. Um bloco que não está nela sai, mesmo desconhecido. Depois de gravada, a
 cópia é relida por outro leitor (``_inspect``), que percorre os blocos por conta própria: confere se
-os dados da imagem são os do original e conta o que restou. Só a leitura do EXIF e a do perfil de cor
-são comuns aos dois.
+os dados da imagem são os do original e conta o que restou. Só a leitura do EXIF e a do perfil
+de cor são comuns aos dois.
 """
 
 from __future__ import annotations
