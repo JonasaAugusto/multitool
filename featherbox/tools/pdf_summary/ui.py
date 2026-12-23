@@ -30,11 +30,7 @@ NOTICE = (
     "a API da DeepSeek. Com um link, este computador também acessa o site informado. Não use "
     "documentos sigilosos."
 )
-REVIEW_HINT = (
-    "A IA pode errar: confira prazos e valores no original. Se não salvar, o arquivo fica na "
-    "Lixeira até expirar."
-)
-NO_KEY = "Informe sua chave da DeepSeek em Configurações (ou DEEPSEEK_API_KEY no .env)."
+REVIEW_HINT = "A IA pode errar: confira prazos e valores no original."
 
 
 class PdfSummaryPage(ToolPage):
@@ -88,7 +84,7 @@ class PdfSummaryPage(ToolPage):
             lambda path: self.status.show_message(f"Salvo em {path}", "ok")
         )
         result.body.addLayout(row(self.copy_button, self.save_button))
-        result.body.addWidget(muted(REVIEW_HINT))
+        result.body.addWidget(muted(f"{REVIEW_HINT} {ctx.unsaved_note}"))
         self.body.addWidget(result)
         self.body.addStretch(1)
 
@@ -121,7 +117,7 @@ class PdfSummaryPage(ToolPage):
                     raise logic.SummaryError("Escolha um PDF ou cole um link.")
                 parse_url(url)
             client = self.ctx.ai
-            require_key(client, NO_KEY)
+            require_key(client)
         except (logic.SummaryError, NetError, AIError) as error:
             self.status.show_message(str(error), "error")
             return
