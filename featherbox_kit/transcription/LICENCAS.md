@@ -35,7 +35,7 @@ SOFTWARE.
 
 ## Pesos do modelo: Systran/faster-whisper-large-v3 (MIT)
 
-- Não acompanham o código: são baixados só a pedido, cerca de 3,09 GB.
+- Não acompanham o código: são baixados só a pedido, cerca de 2,9 GB.
 - Origem: <https://huggingface.co/Systran/faster-whisper-large-v3>, revisão fixa
   `edaa852ec7e145841d8ffdb056a99866b5f0a478`.
 - A página do modelo, nessa revisão, declara `license: mit` e diz que é a conversão de

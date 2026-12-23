@@ -5,6 +5,12 @@ O motor mora em ``featherbox_kit.transcription``; ``transcribe`` e seus tipos s�
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
+from pathlib import Path
+
+from featherbox_kit.download import is_complete
+from featherbox_kit.transcription import model
 from featherbox_kit.transcription.runner import (
     Cancelled,
     Result,
@@ -21,6 +27,7 @@ __all__ = [
     "Status",
     "TASKS",
     "TranscriptionError",
+    "default_models_dir",
     "render",
     "timestamp",
     "to_srt",
@@ -43,6 +50,22 @@ LANGUAGES = (
     ("zh", "Chinês"),
 )
 PARAGRAPH_GAP = 1.5  # segundos de pausa que abrem um novo parágrafo no texto
+
+
+def default_models_dir(env: Mapping[str, str] | None = None) -> Path:
+    """Onde procurar e baixar o modelo fora do app. Não cria a pasta.
+
+    A do Featherbox vem primeiro, para não baixar de novo o que ele já baixou.
+    """
+    env = os.environ if env is None else env
+    local = env.get("LOCALAPPDATA") or env.get("XDG_DATA_HOME")
+    base = Path(local) if local else Path.home() / ".local" / "share"
+    app = base / "Featherbox" / "models" / "transcricao"
+    own = base / "transcricao" / "modelos"  # a mesma que StandaloneContext usa
+    for folder in (app, own):
+        if is_complete(folder / model.FOLDER, model.FILES):
+            return folder
+    return app if app.is_dir() else own
 
 
 # -- formatos ----------------------------------------------------------------

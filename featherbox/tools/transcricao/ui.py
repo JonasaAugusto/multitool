@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import multiprocessing
 import shutil
 import threading
 from pathlib import Path
@@ -541,3 +542,11 @@ class TranscriptionPage(ToolPage):
         self._cancel.set()
         self._download_cancel.set()
         self._timer.stop()
+
+
+if __name__ == "__main__":
+    multiprocessing.freeze_support()
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    context = StandaloneContext("transcricao", models_dir=logic.default_models_dir())
+    raise SystemExit(run_page(TranscriptionPage, context, title="Transcrição de áudio"))

@@ -12,7 +12,8 @@ enviado para a internet.
 
 ## Dependências
 
-- Python, em `requirements.txt`: `ctranslate2` (MIT), `tokenizers` (Apache-2.0), `numpy` (BSD).
+- Python, em `requirements.txt`: `ctranslate2` (MIT), `tokenizers` (Apache-2.0), `numpy` (BSD)
+  e `httpx` (BSD), este só para baixar o modelo.
 - **ffmpeg** (programa externo, não acompanha o app): `winget install --id Gyan.FFmpeg -e`.
 - **Modelo:** `Systran/faster-whisper-large-v3` (MIT), cerca de 2,9 GB. Só é baixado quando você
   clica em "Baixar modelo", com revisão e SHA-256 fixos, e retoma se for interrompido. Fica em
@@ -50,17 +51,57 @@ decodificado pelo ffmpeg direto para a memória (sem arquivos intermediários) e
 janelas de 30 s com o algoritmo do Whisper original; pausas longas são puladas. Como em qualquer
 Whisper, revise o resultado: o modelo pode errar nomes e, em áudio ruidoso, inventar trechos.
 
-## Reuso fora do app
+## Usar em outro projeto
+
+A lógica não usa Qt e nenhum áudio sai do computador. Este exemplo converte trechos prontos em
+legenda, sem modelo e sem internet:
 
 ```python
-from featherbox.tools.transcricao import logic
+from transcricao import logic
 
-# chame sob `if __name__ == "__main__":` (usa multiprocessing)
-result = logic.transcribe(audio, pasta_do_modelo, ffmpeg="ffmpeg", device="cpu")
-print(logic.to_srt(result.segments))
+segments = [(0.0, 1.8, "Bom dia, pessoal."), (2.1, 4.5, "Vamos começar a reunião.")]
+print(logic.render(segments, "srt"))
 ```
+
+Para transcrever de verdade são precisos o ffmpeg e o modelo (veja os comandos abaixo):
+
+```text
+from pathlib import Path
+
+from featherbox_kit.programs import find_program
+from featherbox_kit.transcription import model
+from transcricao import logic
+
+if __name__ == "__main__":  # obrigatório: a transcrição roda em outro processo
+    folder, _ = model.locate(logic.default_models_dir())  # None se ainda não foi baixado
+    result = logic.transcribe(
+        Path("reuniao.mp3"), folder, ffmpeg=find_program("ffmpeg"), language="pt"
+    )
+    print(logic.to_text(result.segments))
+```
+
+`transcribe` bloqueia até terminar. Passe `status=logic.Status()` para acompanhar e
+`cancel=threading.Event()` para interromper. Falhas levantam `TranscriptionError`, com mensagem em
+português. O motor aceita outros modelos Whisper no formato do CTranslate2: basta passar a pasta.
+Se o modelo não for da família large-v3, ela precisa ter o `preprocessor_config.json` dele.
+
+Pela linha de comando:
+
+```text
+python -m transcricao.cli --baixar-modelo
+python -m transcricao.cli reuniao.mp3 --idioma pt --formato srt --saida reuniao.srt
+```
+
+O modelo (cerca de 2,9 GB, licença MIT) só é baixado com `--baixar-modelo`. Sem `--modelos`, a
+pasta é a do Featherbox (`%LOCALAPPDATA%\Featherbox\models\transcricao`), se existir, ou
+`%LOCALAPPDATA%\transcricao\modelos`; o cache do Hugging Face também é consultado. O andamento sai
+no stderr e o texto, na saída padrão. Códigos: 0 certo, 1 falha, 2 uso errado, 130 interrompido.
+
+A tela, com os requisitos dela instalados, abre com `python -m transcricao.ui`.
 
 ## Testes
 
-`pytest featherbox/tools/transcricao` não usa o modelo nem a internet. Para o teste com o modelo
-real, defina `FEATHERBOX_TEST_WHISPER_MODEL` (pasta do modelo) e `FEATHERBOX_TEST_WHISPER_AUDIO`.
+`pytest featherbox/tools/transcricao tests/test_kit_transcricao.py` não usa o modelo nem a
+internet. Os testes do motor estão no segundo, junto do código em `featherbox_kit/transcription`.
+Para o teste com o modelo real, defina `FEATHERBOX_TEST_WHISPER_MODEL` (pasta do modelo) e
+`FEATHERBOX_TEST_WHISPER_AUDIO`.
