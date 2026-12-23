@@ -1,17 +1,23 @@
 import io
 import json
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 from featherbox_kit.data import JsonData
 
-from .. import cli
+from .. import cli, runner
 from .test_logic import ChatOnly
 
 REPLY = json.dumps(
     {"risco": "medio", "resumo": "Lista\x1b[2J arquivos.", "motivos": ["um", "dois"]}
 )
+
+PACKAGE = cli.__name__.rpartition(".")[0]
+ROOT = Path(__file__).parents[PACKAGE.count(".") + 2]
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="executa cmd")
 
 
 @pytest.fixture(autouse=True)
@@ -142,3 +148,198 @@ def test_help_warns_about_sending(capsys):
     assert stop.value.code == 0
     text = " ".join(capsys.readouterr().out.split())
     assert "enviados à DeepSeek" in text and "NÃO é cifrado" in text
+
+
+# -- rodar --------------------------------------------------------------------
+@pytest.fixture
+def started(monkeypatch):
+    """Registra o que seria executado, sem executar."""
+    plans = []
+
+    def fake_start(self):
+        plans.append(self.plan)
+        self.exit_code = 0
+        self._done.set()
+
+    monkeypatch.setattr(runner.CommandRun, "start", fake_start)
+    return plans
+
+
+@pytest.fixture
+def typed(monkeypatch):
+    """Finge uma pessoa no terminal; ajuste .answer. As perguntas ficam em .questions."""
+
+    class Person:
+        answer = ""
+        questions: list[str] = []
+
+        def ask(self, question):
+            self.questions.append(question)
+            return self.answer
+
+    person = Person()
+    person.questions = []
+    monkeypatch.setattr(cli, "_is_terminal", lambda stream: True)
+    monkeypatch.setattr(cli, "_ask", person.ask)
+    return person
+
+
+def _risk(level):
+    return ChatOnly(json.dumps({"risco": level, "resumo": "Lista.", "motivos": []}))
+
+
+@pytest.mark.parametrize("extra", [[], ["--sem-revisao"]])
+def test_redirected_input_never_runs(library, extra):
+    for stdin in ({"input": b"rodar\nassumo o risco\n"}, {"stdin": subprocess.DEVNULL}):
+        done = subprocess.run(
+            [sys.executable, "-m", cli.__name__, "rodar", "listar arquivos", *_data(library)]
+            + extra,
+            capture_output=True,
+            cwd=ROOT,
+            timeout=60,
+            **stdin,
+        )
+        assert done.returncode == 2 and done.stdout == b""
+        assert "terminal" in done.stderr.decode("utf-8")
+
+
+def test_refusal_comes_before_sending(library, started, capsys):
+    client = _risk("baixo")
+    assert cli.main(["rodar", "listar arquivos", *_data(library)], client) == 2
+    assert not client.calls and not started
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="NUL do Windows")
+def test_the_null_device_is_not_a_person():
+    with open("NUL") as null:
+        assert null.isatty() and not cli._is_terminal(null)
+
+
+def test_there_is_no_way_to_skip_the_question(library, typed, started):
+    for option in ("--sim", "-y", "--yes", "--confirmar", "--forcar"):
+        with pytest.raises(SystemExit) as stop:
+            cli.main(["rodar", "listar arquivos", *_data(library), option], _risk("baixo"))
+        assert stop.value.code == 2
+    assert not started and not typed.questions
+
+
+@windows_only
+@pytest.mark.parametrize(
+    "level,answer,runs",
+    [
+        ("baixo", "rodar\n", True),
+        ("medio", " RODAR \r\n", True),
+        ("baixo", "\n", False),
+        ("baixo", "", False),
+        ("baixo", "s\n", False),
+        ("baixo", "assumo o risco\n", False),
+        ("alto", "rodar\n", False),
+        ("alto", "assumo o risco\n", True),
+    ],
+)
+def test_only_the_right_confirmation_runs(library, typed, started, capsys, level, answer, runs):
+    typed.answer = answer
+    code = cli.main(["rodar", "listar arquivos", *_data(library)], _risk(level))
+    assert len(started) == int(runs) and code == (0 if runs else 1)
+    assert ("assumo o risco" in typed.questions[0]) == (level == "alto")
+    assert ("Nada foi executado" in capsys.readouterr().err) != runs
+
+
+@windows_only
+@pytest.mark.parametrize("how", ["sem chave", "falha", "--sem-revisao"])
+def test_without_a_review_the_stronger_confirmation_is_needed(library, typed, started, capsys, how):
+    client = None if how == "sem chave" else ChatOnly("{quebrado")
+    args = ["rodar", "listar arquivos", *_data(library)]
+    if how == "--sem-revisao":
+        args.append(how)
+    typed.answer = "rodar"
+    assert cli.main(args, client) == 1 and not started
+    assert "NÃO HOUVE REVISÃO" in capsys.readouterr().err
+    typed.answer = "assumo o risco"
+    assert cli.main(args, client) == 0 and len(started) == 1
+    if how == "--sem-revisao":
+        assert not client.calls
+
+
+@windows_only
+def test_shows_exactly_what_will_run(library, typed, started, tmp_path, capsys):
+    client = _risk("baixo")
+    file = tmp_path / "lote.txt"
+    file.write_bytes("echo ação\r\necho dois\r\n\r\n".encode())
+    typed.answer = "rodar"
+    args = ["rodar", "--arquivo", str(file), "--tipo", "cmd", "--pasta", str(tmp_path)]
+    assert cli.main(args, client) == 0
+    out, err = capsys.readouterr()
+    plan = started[0]
+    assert plan.command == "echo ação\necho dois" and plan.cwd == tmp_path.resolve()
+    assert json.loads(client.calls[0][0][1]["content"])["comando"] == plan.command
+    assert out == "" and "  | echo ação\n  | echo dois\n" in err
+    assert plan.invocation in err and f"Pasta de trabalho: {tmp_path.resolve()}" in err
+
+
+@windows_only
+def test_nothing_is_asked_when_the_command_is_refused(library, typed, started, tmp_path, capsys):
+    client = _risk("baixo")
+    saved = _data(library)
+    for args, expected in (
+        (["rodar", "saudação", *saved], "só texto"),
+        (["rodar", "invisível", *saved], "U+202E"),
+        (["rodar", "listar arquivos", *saved, "--pasta", str(tmp_path / "nao")], "não existe"),
+    ):
+        assert cli.main(args, client) == 1
+        assert expected in capsys.readouterr().err
+    assert not typed.questions and not client.calls and not started
+
+
+@windows_only
+def test_a_title_cannot_forge_the_screen(library, typed, started, capsys):
+    typed.answer = "nao"
+    assert cli.main(["rodar", library.items("snippets")[2][0], *_data(library)], _risk("baixo"))
+    err = capsys.readouterr().err
+    assert "\x1b" not in err and "Snippet: Falso?[2J título\n" in err
+
+
+@windows_only
+@pytest.mark.parametrize(
+    "text,expected,code",
+    [
+        ("echo olá\necho dois\nexit /b 3", ["olá", "dois"], 3),
+        ("echo um & exit 0", ["um"], 0),
+        ("exit -1", [], -1),
+    ],
+)
+def test_approved_command_really_runs(typed, tmp_path, capsys, text, expected, code):
+    file = tmp_path / "lote.txt"
+    file.write_text(text, "utf-8")
+    typed.answer = "rodar"
+    args = ["rodar", "--arquivo", str(file), "--tipo", "cmd", "--pasta", str(tmp_path)]
+    assert cli.main(args, _risk("baixo")) == code
+    assert capsys.readouterr().out.split() == expected
+
+
+@windows_only
+def test_interrupting_stops_the_command(typed, tmp_path, monkeypatch, capsys):
+    file = tmp_path / "lote.txt"
+    file.write_text("ping -n 60 127.0.0.1 >nul", "utf-8")
+    runs = []
+    original = runner.CommandRun.drain
+
+    def interrupt(self):
+        if self in runs:
+            return original(self)
+        runs.append(self)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner.CommandRun, "drain", interrupt)
+    typed.answer = "rodar"
+    args = ["rodar", "--arquivo", str(file), "--tipo", "cmd", "--pasta", str(tmp_path)]
+    assert cli.main(args, _risk("baixo")) == 130
+    assert runs[0].done and runs[0].stopped and "Interrompido" in capsys.readouterr().err
+
+
+def test_run_help_explains_the_exit_code(capsys):
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["rodar", "--help"])
+    assert stop.value.code == 0
+    text = " ".join(capsys.readouterr().out.split())
+    assert "código de saída é o do próprio comando" in text and "assumo o risco" in text

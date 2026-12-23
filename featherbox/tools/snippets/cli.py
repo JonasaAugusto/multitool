@@ -4,18 +4,28 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ctypes
 import sys
+import tempfile
 import unicodedata
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
 from featherbox_kit.cli_ai import add_ai, client_or_env, deepseek_client, show_usage
 from featherbox_kit.data import JsonData
 
-from . import logic
+from . import logic, runner
 
 __all__ = ["deepseek_client", "main"]  # a tela avulsa (ui.py) usa o mesmo cliente
+
+CONFIRM = "rodar"
+CONFIRM_RISK = "assumo o risco"  # sem revisão ou com risco alto
+_REFUSED = 2
+_INTERRUPTED = 130
 
 
 def _visible(text: str) -> str:
@@ -98,6 +108,111 @@ def _review(args: argparse.Namespace, client: AIClient | None) -> int:
     return 0
 
 
+# -- execução ---------------------------------------------------------------------
+def _is_terminal(stream: Any) -> bool:
+    """Uma pessoa está ali. No Windows, isatty() também diz sim para o NUL."""
+    try:
+        if not stream.isatty():
+            return False
+        if sys.platform != "win32":
+            return True
+        import msvcrt
+
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+        return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(ctypes.c_ulong())))
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _ask(question: str) -> str:
+    """Uma linha digitada depois da pergunta; o que foi digitado ou colado antes é descartado."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        while msvcrt.kbhit():
+            msvcrt.getwch()
+    print(question, end="", file=sys.stderr, flush=True)
+    return sys.stdin.readline()
+
+
+@contextmanager
+def _temp_dir() -> Iterator[Path]:
+    with tempfile.TemporaryDirectory(prefix="snippets-", ignore_cleanup_errors=True) as folder:
+        yield Path(folder)
+
+
+def _approved(title: str, plan: runner.ExecutionPlan, outcome: logic.ReviewOutcome) -> bool:
+    """Mostra tudo o que vai rodar e só devolve True com a confirmação digitada."""
+    lines = plan.command.split("\n")
+    shown = "\n".join(f"  | {line}" for line in lines)
+    risky = outcome.review is None or outcome.review.risk == "alto"
+    word = CONFIRM_RISK if risky else CONFIRM
+    print(
+        f"{_review_text(outcome)}\n"
+        + (f"Snippet: {_one_line(title)}\n" if title else "")
+        + f"Comando exato ({logic.KIND_LABELS[plan.shell]}, {len(lines)} linha(s)):\n{shown}\n"
+        f"Chamada: {plan.invocation}\n"
+        f"Pasta de trabalho: {_one_line(str(plan.cwd))}\n",
+        file=sys.stderr,
+    )
+    answer = _ask(f'Para executar, digite "{word}" e Enter. Qualquer outra resposta nega: ')
+    return answer.strip().casefold() == word
+
+
+def _execute(plan: runner.ExecutionPlan) -> int:
+    """Roda o comando já aprovado e devolve o código de saída dele."""
+    run = runner.CommandRun(plan, _temp_dir)
+    run.start()
+    try:
+        finished = False
+        while not finished:
+            finished = run.wait(0.1)  # antes do drain, para não perder o final da saída
+            sys.stdout.write(run.drain())
+            sys.stdout.flush()
+    except KeyboardInterrupt:
+        print("Interrompido.", file=sys.stderr)
+        return _INTERRUPTED
+    finally:
+        if not run.done:
+            run.stop()
+            run.wait(5)
+    code = run.exit_code or 0
+    return code - 2**32 if code >= 2**31 else code  # o Windows usa 32 bits sem sinal
+
+
+def _run(args: argparse.Namespace, client: AIClient | None) -> int:
+    # A saída de erros também: é nela que o comando e a pergunta aparecem.
+    if not (_is_terminal(sys.stdin) and _is_terminal(sys.stderr)):
+        print(
+            "Erro: rodar exige uma pessoa em um terminal para ler o comando e confirmar.",
+            file=sys.stderr,
+        )
+        return _REFUSED
+    if sys.platform != "win32":
+        raise logic.SnippetError("A execução só funciona no Windows.")
+    title, shell, text = _command(args)
+    folder = args.pasta.resolve() if args.pasta else None
+    if folder and not folder.is_dir():
+        raise logic.SnippetError(f"A pasta de trabalho não existe: {folder}")
+    plan = runner.build_plan(shell, text, folder)
+    outcome = logic.ReviewOutcome(failure="Você pediu para não enviar o comando à IA.")
+    if not args.sem_revisao:
+        try:
+            client = client_or_env(client)
+            print("Enviando o comando para revisão…", file=sys.stderr)
+            outcome = asyncio.run(
+                logic.review_command(client, args.modelo, plan.shell, plan.command)
+            )
+        except AIError as error:
+            outcome = logic.ReviewOutcome(failure=f"Falta a chave: {error}")
+        if args.uso:
+            show_usage(outcome.usage)
+    if not _approved(title, plan, outcome):
+        print("Execução negada. Nada foi executado.", file=sys.stderr)
+        return 1
+    return _execute(plan)
+
+
 def _add_data(parser: argparse.ArgumentParser, *, required: bool) -> None:
     parser.add_argument(
         "--dados",
@@ -146,6 +261,26 @@ def _parser() -> argparse.ArgumentParser:
     add_ai(review, "o tipo de terminal e o comando inteiro")
     cli.add_output(review)
     review.set_defaults(run=_review, source=review)
+
+    run = commands.add_parser(
+        "rodar",
+        help="revisa, mostra o comando e só executa depois da confirmação digitada",
+        epilog=(
+            f'A confirmação é "{CONFIRM}" ou, sem revisão ou com risco alto, "{CONFIRM_RISK}"; '
+            "não há opção que a dispense e a entrada redirecionada é recusada (código 2). "
+            "O código de saída é o do próprio comando; 1 também indica que ele não foi executado "
+            f"e {_INTERRUPTED}, que foi interrompido com Ctrl+C."
+        ),
+    )
+    _add_source(run)
+    run.add_argument("--pasta", type=Path, help="pasta de trabalho (padrão: a do usuário)")
+    run.add_argument(
+        "--sem-revisao",
+        action="store_true",
+        help="não envia o comando à IA; a confirmação passa a ser a de risco",
+    )
+    add_ai(run, "o tipo de terminal e o comando inteiro, salvo com --sem-revisao,")
+    run.set_defaults(run=_run, source=run)
     return parser
 
 
