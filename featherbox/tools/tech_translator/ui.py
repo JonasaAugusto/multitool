@@ -16,7 +16,6 @@ NOTICE = (
     "Ao clicar em Traduzir, o texto e o contexto saem deste computador e vão para a API da "
     "DeepSeek. Não cole senhas, chaves ou conteúdo que não possa ser compartilhado."
 )
-NO_KEY = "Informe sua chave da DeepSeek em Configurações (ou DEEPSEEK_API_KEY no .env)."
 
 
 class TechTranslatorPage(ToolPage):
@@ -78,7 +77,7 @@ class TechTranslatorPage(ToolPage):
                 self.text.toPlainText(), self.direction.currentData(), self.context.text()
             )
             client = self.ctx.ai
-            require_key(client, NO_KEY)
+            require_key(client)
         except (logic.TranslationError, AIError) as error:
             self.status.show_message(str(error), "error")
             return
