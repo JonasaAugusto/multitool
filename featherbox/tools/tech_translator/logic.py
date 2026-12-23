@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 import secrets
 from dataclasses import dataclass
-from typing import Any
+
+from featherbox_kit.ai import AIClient, Usage
 
 MAX_TEXT_CHARS = 30_000
 MAX_CONTEXT_CHARS = 1_000
@@ -42,6 +43,7 @@ class TranslationError(ValueError):
 class Translation:
     text: str
     truncated: bool = False
+    usage: Usage = Usage()
 
 
 def build_messages(text: str, direction: str = "auto", context: str = "") -> list[dict[str, str]]:
@@ -73,6 +75,10 @@ def clean_reply(content: str) -> str:
     return text
 
 
-async def translate(client: Any, model: str, messages: list[dict[str, str]]) -> Translation:
+async def translate(
+    client: AIClient, model: str | None, messages: list[dict[str, str]]
+) -> Translation:
+    """Envia o pedido à IA. ``model`` None usa o modelo padrão do cliente."""
     result = await client.chat(messages, model=model)
-    return Translation(clean_reply(result.content), result.finish_reason == "length")
+    text = clean_reply(result.content)
+    return Translation(text, result.finish_reason == "length", result.usage)
