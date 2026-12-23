@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
+import time
+
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication
 
-from .. import explorer, logic, treemap
+from featherbox.ui import dialogs
+from featherbox_kit.qt.host import StandaloneContext
+
+from .. import explorer, logic, treemap, ui
 
 
 @pytest.fixture(autouse=True)
@@ -129,3 +137,190 @@ def test_layout_is_not_redone_when_painting(qtbot, monkeypatch):
     assert len(calls) == done and chart.current == 0
     chart.set_folder(None)
     assert chart.current == -1 and not chart.grab().isNull()
+
+
+# -- tela -----------------------------------------------------------------------
+@pytest.fixture
+def loop():
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    yield loop
+    loop.run_until_complete(asyncio.sleep(0))
+    loop.run_until_complete(loop.shutdown_default_executor())
+    asyncio.set_event_loop(None)
+    loop.close()
+
+
+@pytest.fixture
+def wait(loop):
+    """Roda o laço e os eventos do Qt até a condição valer."""
+
+    def run(condition, timeout=5.0):
+        async def pump():
+            limit = time.monotonic() + timeout
+            while not condition():
+                assert time.monotonic() < limit, "a condição não valeu a tempo"
+                QApplication.processEvents()
+                await asyncio.sleep(0.005)
+
+        loop.run_until_complete(pump())
+
+    return run
+
+
+@pytest.fixture
+def page(qtbot, loop):
+    page = ui.DiskPage(StandaloneContext("espaco_disco"))
+    qtbot.addWidget(page)
+    page.resize(900, 1000)
+    page.show()
+    yield page
+    page.shutdown()
+
+
+@pytest.fixture
+def analyze(page, wait):
+    def run(path):
+        page.set_place(str(path))
+        page.run_button.click()
+        wait(lambda: page.report is not None)
+        return page.report
+
+    return run
+
+
+def write(path, size):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x" * size)
+    return path
+
+
+def make_report(root, **values):
+    fields = {
+        "largest_files": (),
+        "errors": (),
+        "error_count": 0,
+        "links_skipped": 0,
+        "online_only_logical": 0,
+        "cancelled": False,
+    }
+    return logic.Report(root=root, **{**fields, **values})
+
+
+def test_nothing_is_read_before_the_click(page, tmp_path, monkeypatch):
+    monkeypatch.setattr(logic, "scan", lambda *a: pytest.fail("analisou sem clique"))
+    assert page.places.count() >= 1 and not page.run_button.isEnabled()
+    monkeypatch.setattr(dialogs, "ask_directory", lambda *a: str(tmp_path))
+    page.choose_button.click()
+    page.on_show()
+    assert page.places.currentData() == str(tmp_path) and page.run_button.isEnabled()
+    monkeypatch.setattr(dialogs, "ask_directory", lambda *a: "")
+    page.choose_button.click()
+    assert page.places.currentData() == str(tmp_path)
+    assert page.task is None and page.results.isHidden()
+
+
+def test_summary(page, analyze, tmp_path):
+    write(tmp_path / "a" / "um.bin", 5000)
+    write(tmp_path / "dois.bin", 100)
+    report = analyze(tmp_path)
+    assert report.root.logical == 5100
+    text = page.summary.text()
+    assert "em 2 arquivos" in text and "Tamanho aparente: 5,0 KB" in text
+    assert page.status.text() == "Análise concluída." and page.run_button.text() == "Analisar"
+    assert page.cloud.isHidden() and page.links.isHidden() and page.details_button.isHidden()
+
+
+def test_summary_tells_what_was_not_read_and_what_is_online(page, analyze, tmp_path, monkeypatch):
+    report = make_report(
+        make_folder("raiz", files=[("a", 10)]),
+        errors=("C:\\x: sem permissão",),
+        error_count=3,
+        links_skipped=1,
+        online_only_logical=2048,
+    )
+    monkeypatch.setattr(logic, "scan", lambda *a: report)
+    analyze(tmp_path)
+    assert "Somente online: 2,0 KB" in page.cloud.text() and page.cloud.isVisible()
+    assert "1 link ou junção" in page.links.text()
+    assert "3 itens não puderam ser lidos" in page.unread.text()
+    assert page.details.isHidden()
+    page.details_button.click()
+    assert page.details.isVisible()
+    assert page.details.toPlainText() == "C:\\x: sem permissão\n… e mais 2."
+    assert "não pôde ser lida" in page.status.text()
+
+
+def test_missing_folder_and_unexpected_error(page, wait, tmp_path, monkeypatch):
+    page.set_place(str(tmp_path / "sumiu"))
+    page.run_button.click()
+    wait(lambda: page.task.done() and page.run_button.text() == "Analisar")
+    assert "não existe" in page.status.text() and page.results.isHidden()
+
+    def broken(*args):
+        raise RuntimeError("C:\\segredo.txt")
+
+    monkeypatch.setattr(logic, "scan", broken)
+    page.run_button.click()
+    wait(lambda: page.run_button.text() == "Analisar")
+    assert page.status.text() == "Falha inesperada (RuntimeError)."
+
+
+def test_screen_answers_during_the_analysis_and_cancel_is_quick(page, wait, tmp_path, monkeypatch):
+    def slow(root, progress, cancel):
+        progress.files, progress.allocated, progress.current = 1234, 4096, "C:\\lenta"
+        assert cancel.wait(5)
+        return make_report(make_folder("raiz", files=[("a", 10)]), cancelled=True)
+
+    monkeypatch.setattr(logic, "scan", slow)
+    ticks = []
+    page._timer.timeout.connect(lambda: ticks.append(1))
+    page.set_place(str(tmp_path))
+    page.run_button.click()
+    wait(lambda: len(ticks) >= 2)
+    assert page.status.text() == "Analisando: 1.234 arquivos, 4,0 KB"
+    assert page.reading.full == "C:\\lenta" and page.reading.isVisible()
+    assert page.run_button.text() == "Cancelar" and not page.places.isEnabled()
+    started = time.monotonic()
+    page.run_button.click()
+    assert page.run_button.text() == "Cancelando…" and not page.run_button.isEnabled()
+    wait(lambda: page.report is not None)
+    assert time.monotonic() - started < 1
+    assert "parcial" in page.status.text() and "Resultado parcial" in page.summary.text()
+    assert not page._timer.isActive() and page.places.isEnabled()
+
+
+def test_late_result_is_ignored(page, wait, loop, tmp_path, monkeypatch):
+    """Uma pasta que não responde nem ao cancelamento não prende a tela."""
+    monkeypatch.setattr(ui, "_CANCEL_PATIENCE", 0.1)
+    release = threading.Event()
+    old, new = make_report(make_folder("antiga")), make_report(make_folder("nova"))
+    monkeypatch.setattr(logic, "scan", lambda *a: release.wait(5) and old)
+    page.set_place(str(tmp_path))
+    page.run_button.click()
+    first = page.task
+    page.run_button.click()
+    wait(lambda: page.run_button.text() == "Analisar")
+    assert "ainda não respondeu" in page.status.text()
+    monkeypatch.setattr(logic, "scan", lambda *a: new)
+    page.run_button.click()
+    wait(lambda: page.report is not None)
+    release.set()
+    wait(first.done)
+    loop.run_until_complete(asyncio.sleep(0.02))  # tempo de o aviso chegar à tela
+    assert page.report is new
+
+
+def test_closing_stops_the_analysis(page, wait, tmp_path, monkeypatch):
+    seen = []
+
+    def slow(root, progress, cancel):
+        seen.append(cancel.wait(5))
+        return make_report(make_folder("raiz"), cancelled=True)
+
+    monkeypatch.setattr(logic, "scan", slow)
+    page.set_place(str(tmp_path))
+    page.run_button.click()
+    page.shutdown()
+    wait(page.task.done)
+    assert seen == [True] and page.report is None and not page._timer.isActive()
