@@ -1,9 +1,9 @@
 """Limpeza de imagens por blocos, sem recodificar: os dados da imagem são copiados como estão.
 
 Vale a lista do que fica. Um bloco que não está nela sai, mesmo desconhecido. Depois de gravada, a
-cópia é relida por outro leitor (``_inspect``), que percorre os blocos por conta própria: ele confere
-se os dados da imagem são os do original e conta o que restou. Só a leitura do EXIF e a do perfil de
-cor são comuns aos dois.
+cópia é relida por outro leitor (``_inspect``), que percorre os blocos por conta própria: confere se
+os dados da imagem são os do original e conta o que restou. Só a leitura do EXIF e a do perfil de cor
+são comuns aos dois.
 """
 
 from __future__ import annotations
@@ -39,6 +39,7 @@ HDR = "O mapa de brilho HDR foi removido; em telas HDR a foto pode parecer menos
 
 _CUT = "O arquivo está cortado ou corrompido. Nada foi salvo."
 _NOT_VERIFIED = "A conferência da cópia contra a imagem original falhou. Nada foi salvo."
+_TOO_BIG = "A imagem passa do limite de 500 MB. Nada foi salvo."
 _TOO_MANY = "A imagem tem blocos demais. Nada foi salvo."
 Check = Callable[[], None]
 Piece = bytes | memoryview
@@ -81,8 +82,9 @@ def detect(head: bytes) -> str | None:
 
 def clean_image(source: Path, partial: Path, check: Check = lambda: None) -> Report:
     """Grava em ``partial``, que não pode existir, a cópia limpa e conferida de ``source``."""
-    with source.open("rb") as stream:
-        data = stream.read(MAX_BYTES + 1)
+    if source.stat().st_size > MAX_BYTES:
+        raise CleanError(_TOO_BIG)
+    data = source.read_bytes()  # read(limite) reservaria o limite inteiro na memória
     kind, draft = _clean(data, check)
     original = _inspect(kind, data, check)
     with partial.open("xb") as stream:
@@ -104,7 +106,7 @@ def clean_data(data: bytes, check: Check = lambda: None) -> tuple[bytes, Report]
 
 def _clean(data: bytes, check: Check) -> tuple[str, _Draft]:
     if len(data) > MAX_BYTES:
-        raise CleanError("A imagem passa do limite de 500 MB. Nada foi salvo.")
+        raise CleanError(_TOO_BIG)
     kind = detect(data[:12])
     if kind is None:
         raise CleanError("O conteúdo não é uma imagem JPEG, PNG ou WebP. Nada foi salvo.")
