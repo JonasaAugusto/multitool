@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import argparse
 import getpass
-import os
 import sys
 from pathlib import Path
 
 from featherbox_kit import cli
+from featherbox_kit.files import same_file
 
 from . import logic, payloads
 
@@ -138,16 +138,9 @@ def _one(args: argparse.Namespace) -> None:
         )
 
 
-def _same_file(first: Path, second: Path) -> bool:
-    try:
-        return os.path.samefile(first, second)
-    except OSError:  # um dos dois não existe
-        return os.path.normcase(first.resolve()) == os.path.normcase(second.resolve())
-
-
 def _batch(args: argparse.Namespace) -> int:
     if args.saida is not None:
-        if _same_file(args.saida, args.csv):
+        if same_file(args.saida, args.csv):
             raise logic.PayloadError(
                 f"{args.saida} é o CSV de origem, que nunca é alterado. "
                 "Escolha outro nome em --saida."
