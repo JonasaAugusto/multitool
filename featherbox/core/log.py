@@ -44,7 +44,7 @@ def _patch(record) -> None:
 
 
 class _KitHandler(logging.Handler):
-    """Leva os registros do featherbox_kit (logging padrão) ao loguru, que remove os segredos."""
+    """Leva ao loguru, que remove os segredos, o que o kit e as ferramentas registram em logging."""
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
@@ -54,14 +54,17 @@ class _KitHandler(logging.Handler):
 
 
 _kit_handler = _KitHandler()
+# Usam o logging padrão para também funcionarem fora do app.
+_FORWARDED = ("featherbox_kit", "featherbox.tools")
 
 
 def setup_logging(logs_dir: Path | None, *, console: bool = True) -> None:
     logger.remove()
     logger.configure(patcher=_patch)
-    kit_logger = logging.getLogger("featherbox_kit")
-    kit_logger.setLevel(logging.INFO)
-    kit_logger.addHandler(_kit_handler)  # repetir a chamada não duplica: é sempre o mesmo objeto
+    for name in _FORWARDED:
+        source = logging.getLogger(name)
+        source.setLevel(logging.INFO)
+        source.addHandler(_kit_handler)  # repetir a chamada não duplica: é sempre o mesmo objeto
     if console and sys.stderr is not None:
         logger.add(sys.stderr, level="INFO", backtrace=False, diagnose=False)
     if logs_dir is not None:

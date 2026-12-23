@@ -14,8 +14,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from loguru import logger as loguru_logger
 
 from featherbox.core import tooldata
+from featherbox.core.log import setup_logging
 from featherbox_kit import events, service
 from featherbox_kit.data import JsonData, MemoryData
 from featherbox_kit.files import FileError
@@ -221,6 +223,27 @@ def test_service_defaults_do_nothing():
     plain.on_settings_changed({"x"})
     plain.shutdown()
     assert plain.is_active() is False
+
+
+# -- registro de eventos do app -----------------------------------------------
+@pytest.mark.parametrize("name", ["featherbox_kit.events", "featherbox.tools.ping.service"])
+def test_standard_logging_reaches_app_once_and_redacted(name):
+    lines = []
+    try:
+        setup_logging(None, console=False)
+        setup_logging(None, console=False)
+        loguru_logger.add(lines.append, format="{level} {message}")
+        logging.getLogger(name).info("chave %s", "sk-chave-falsa-de-teste")
+        logging.getLogger(name).debug("detalhe que não interessa")
+        try:
+            raise RuntimeError("Bearer abcdefghijklmnop")
+        except RuntimeError:
+            logging.getLogger(name).exception("quebrou")
+    finally:
+        loguru_logger.remove()
+    assert len(lines) == 2
+    assert lines[0].strip() == "INFO chave sk-***"
+    assert "RuntimeError: Bearer ***" in lines[1]
 
 
 # -- independência ------------------------------------------------------------
