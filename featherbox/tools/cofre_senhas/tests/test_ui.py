@@ -437,3 +437,25 @@ def test_lock_during_a_save_says_if_it_was_saved(page):
     assert_locked(page)
     assert "salvo antes do bloqueio" in page.status.text() and page.ctx.changes == [1]
     assert "Terceiro" in stored(page) and "Terceiro" not in everything(page)
+
+
+# -- excluir ------------------------------------------------------------------------
+def test_delete_asks_first(page):
+    assert not page.delete_button.isEnabled()
+    page.list.setCurrentRow(0)
+    page.delete_button.click()
+    assert BANK.title in everything(page._dialog)
+    page._dialog.reject()
+    assert len(stored(page)) == 2
+    page.delete_button.click()
+    page._dialog.confirm_button.click()
+    assert list(stored(page)) == [MAIL.title] and titles(page) == [MAIL.title]
+    assert page.title.text() == "" and page.ctx.changes == [1]
+
+
+def test_locking_closes_the_question_with_the_title(page):
+    page.list.setCurrentRow(0)
+    page.ask_delete()
+    page.lock()
+    assert_locked(page)
+    assert len(stored(page)) == 2

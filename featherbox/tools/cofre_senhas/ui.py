@@ -192,7 +192,9 @@ class VaultPage(ToolPage):
         card.body.addLayout(form)
         self.save_button = button("Salvar item", "primary", "save")
         self.save_button.clicked.connect(self.save_entry)
-        card.body.addLayout(row(self.save_button))
+        self.delete_button = button("Excluir", "danger", "trash")
+        self.delete_button.clicked.connect(self.ask_delete)
+        card.body.addLayout(row(self.save_button, self.delete_button))
         return card
 
     # -- estados ------------------------------------------------------------
@@ -438,6 +440,7 @@ class VaultPage(ToolPage):
         for name in self._widgets():
             self._fill(name, getattr(entry, name))
         self._loaded = self._values()
+        self.delete_button.setEnabled(bool(entry.id))
         self.status.clear()
 
     def _selected(self, item: QListWidgetItem | None, _previous: Any = None) -> None:
@@ -522,3 +525,33 @@ class VaultPage(ToolPage):
                 self._fill(name, text)
         self.refresh_list()
         self.status.show_message(message, "error")
+
+    def ask_delete(self) -> None:
+        if self._jobs or not self._entry.id:
+            return
+        entry_id = self._entry.id
+        self._open_dialog(
+            ConfirmDialog(
+                "Excluir item",
+                f"Excluir “{self._entry.title}” de vez? Cópias de segurança feitas antes "
+                "continuam com ele.",
+                "Excluir",
+                lambda: self._delete(entry_id),
+                self,
+            )
+        )
+
+    def _delete(self, entry_id: str) -> None:
+        self._run(
+            "Excluindo…",
+            lambda vault: vault.remove(entry_id),
+            lambda _: self._deleted(),
+            self._not_saved,
+            saves=True,
+            late=("O item foi excluído antes do bloqueio.", "O item não foi excluído."),
+        )
+
+    def _deleted(self) -> None:
+        self._load(_NEW)
+        self.refresh_list()
+        self.status.show_message("Item excluído.", "ok")
