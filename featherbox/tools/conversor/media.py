@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+from featherbox.core.media import INPUT_LIMITS
 from featherbox.tools.conversor.formats import AUDIO_OUT, ConversionError
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -136,9 +137,7 @@ def command(
         "error",
         "-nostats",
         "-y",
-        # Só arquivos locais: uma lista de reprodução disfarçada não acessa a rede.
-        "-protocol_whitelist",
-        "file,pipe",
+        *INPUT_LIMITS,
         "-i",
         str(source.resolve()),
         *output_arguments(target, quality, max_side),
@@ -160,8 +159,7 @@ def duration(ffmpeg: str, source: Path) -> float:
                 program,
                 "-v",
                 "error",
-                "-protocol_whitelist",
-                "file,pipe",
+                *INPUT_LIMITS,
                 "-show_entries",
                 "format=duration",
                 "-of",
@@ -229,7 +227,9 @@ def _explain(log: str) -> str:
         return "O arquivo não tem a faixa de áudio ou vídeo necessária para este formato."
     if "Unknown encoder" in log:
         return "O ffmpeg instalado não tem o codificador necessário (use a versão completa)."
-    if "Invalid data found" in log or "moov atom not found" in log:
+    if any(
+        text in log for text in ("Invalid data found", "moov atom not found", "not on whitelist")
+    ):
         return "O arquivo está corrompido ou não é do tipo indicado pela extensão."
     if "No space left" in log:
         return "Não há espaço em disco suficiente."

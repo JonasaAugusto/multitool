@@ -386,6 +386,86 @@ def test_media_errors(tmp_path):
         run(tmp_path, [playlist], "mp3")
 
 
+TONE = ["-f", "lavfi", "-i", "sine=frequency=440:duration=1"]
+PICTURE = ["-f", "lavfi", "-i", "testsrc=size=64x64:rate=25:duration=1"]
+
+
+def generate(path: Path, *arguments) -> Path:
+    command = [FFMPEG, "-nostdin", "-loglevel", "error", "-y", *map(str, arguments), str(path)]
+    subprocess.run(command, check=True)
+    return path
+
+
+# Cada extensão aceita, com o que se grava de costume nela.
+RECORDED = {
+    "mp3": "-c:a libmp3lame",
+    "wav": "",
+    "flac": "",
+    "ogg": "-c:a libvorbis",
+    "opus": "-c:a libopus",
+    "m4a": "-c:a aac",
+    "aac": "-c:a aac",
+    "wma": "-c:a wmav2",
+    "aiff": "",
+    "amr": "-c:a libopencore_amrnb -ar 8000 -ac 1 -b:a 12.2k",
+    "mp4": "-c:v mpeg4",
+    "mkv": "-c:v mpeg4",
+    "webm": "-c:v libvpx",
+    "avi": "-c:v mpeg4",
+    "mov": "-c:v mpeg4",
+    "wmv": "-c:v wmv2",
+    "flv": "-c:v flv1 -ar 44100",
+    "m4v": "-c:v mpeg4 -f mp4",
+    "mpg": "-c:v mpeg1video",
+    "mpeg": "-c:v mpeg2video -f vob",
+    "ts": "-c:v mpeg2video",
+    "3gp": "-c:v mpeg4 -c:a aac",
+}
+# Variantes menos comuns com as mesmas extensões: outro contêiner ou a faixa sem contêiner.
+VARIANTS = [
+    ("wav", "-f w64"),
+    ("wav", "-rf64 always"),
+    ("flac", "-c:a flac -f ogg"),
+    ("m4a", "-c:a alac"),
+    ("aac", "-c:a aac -f latm"),
+    ("aiff", "-f caf"),
+    ("amr", "-c:a libvo_amrwbenc -ar 16000 -ac 1"),
+    ("m4v", "-c:v mpeg4 -an -f m4v"),
+    ("mp4", "-c:v libx264 -an -f h264"),
+    ("mp4", "-c:v libx265 -x265-params log-level=none -an -f hevc"),
+    ("mpg", "-c:v mpeg1video -an -f mpeg1video"),
+    ("mpg", "-c:v mpeg2video -an -f mpeg2video"),
+    ("ts", "-c:v mpeg2video -mpegts_m2ts_mode 1 -f mpegts"),
+]
+
+
+def test_every_media_extension_is_tested():
+    assert set(RECORDED) == {*formats.INPUTS[formats.AUDIO], *formats.INPUTS[formats.VIDEO]}
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("ext,options", [*RECORDED.items(), *VARIANTS])
+def test_every_input_format_is_read(tmp_path, ext, options):
+    video = ext in formats.INPUTS[formats.VIDEO]
+    inputs = [*PICTURE, *TONE] if video else TONE
+    source = generate(tmp_path / f"original.{ext}", *inputs, *options.split())
+    target = "avi" if video and ext != "avi" else "mkv" if video else "opus"
+    if ext == "opus":
+        target = "wav"
+    assert streams(run(tmp_path, [source], target).path)
+
+
+@needs_ffmpeg
+def test_input_opens_only_the_chosen_file(tmp_path):
+    generate(tmp_path / "outro.ts", *TONE, "-c:a", "aac")
+    source = tmp_path / "video.mp4"
+    source.write_text("ffconcat version 1.0\nfile outro.ts\nduration 1\n", "utf-8", newline="\n")
+    assert media.duration(FFMPEG, source) == 0
+    with pytest.raises(logic.ConversionError, match="corrompido"):
+        run(tmp_path, [source], "mp3")
+    assert not list(tmp_path.rglob("*.mp3"))
+
+
 @needs_ffmpeg
 def test_media_cancel_kills_ffmpeg(tmp_path):
     source = media_file(tmp_path / "v.mkv", video=True, seconds=20)
