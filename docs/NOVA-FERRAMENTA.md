@@ -6,10 +6,8 @@ levada para outro projeto com um comando. Modelos prontos:
 
 - `qr_code`: caso simples, gera um arquivo;
 - `proofreader`: usa IA recebida por parâmetro;
+- `ping`: dados salvos e serviço em segundo plano;
 - `transcricao`: modelo local, download e processo separado.
-
-`scripts/ferramentas_pendentes.txt` lista as ferramentas antigas, ainda fora deste formato. Não use
-o código delas como modelo. Ferramenta nova nunca entra nessa lista.
 
 ## Regras para trabalho em paralelo
 
@@ -18,7 +16,7 @@ o código delas como modelo. Ferramenta nova nunca entra nessa lista.
 - Não edite `pyproject.toml`, `requirements*.txt` da raiz nem o `.spec`. Quem integra atualiza os
   extras e os locks.
 - Não importe outra ferramenta. Código comum vai para o kit.
-- Ferramenta convertida **não importa `featherbox`**, nem na tela. Só `tests/test_ui.py` pode.
+- A ferramenta **não importa `featherbox`**, nem na tela. Só `tests/test_ui.py` pode.
 - Sem segredos, caminhos locais, e-mail ou dados reais em código, testes e documentação.
 
 ## Estrutura
@@ -113,8 +111,11 @@ Roda com `python -m minha_tool.cli` na pasta exportada e com
 - O resultado sai na saída padrão, ou no arquivo de `--saida`; avisos, andamento e erros, no stderr.
 - Códigos de saída: 0 certo, 1 falha, 2 uso errado (o do `argparse`), 130 se for útil distinguir a
   interrupção.
-- Arquivo existente só é trocado com `--substituir`.
-- Ajuste a codificação da saída, como abaixo: redirecionada no Windows, ela pode não ser UTF-8.
+- Arquivo existente só é trocado com `--substituir`, e o de entrada nunca é a saída
+  (`featherbox_kit.files.same_file`).
+- `featherbox_kit.cli` cuida do que se repete: UTF-8 mesmo com a saída redirecionada no Windows,
+  `--saida`, `--substituir`, mensagens de erro e Ctrl+C. Em trabalho demorado, `cli.follow` mostra o
+  andamento.
 - Chave de API só por variável de ambiente, nunca por argumento. A ajuda avisa o que sai do
   computador.
 
@@ -124,31 +125,30 @@ Roda com `python -m minha_tool.cli` na pasta exportada e com
 from __future__ import annotations
 
 import argparse
-import sys
+
+from featherbox_kit import cli
 
 from . import logic
 
 
 def main(argv: list[str] | None = None) -> int:
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    cli.setup_streams()
     parser = argparse.ArgumentParser(description="Conta as palavras de um texto.")
-    parser.add_argument("texto")
+    parser.add_argument("texto", help='texto a contar; "-" lê da entrada padrão')
+    cli.add_output(parser)  # --saida e --substituir
     args = parser.parse_args(argv)
-    try:
-        print(logic.count(args.texto))
-    except logic.InputError as error:
-        print(f"Erro: {error}", file=sys.stderr)
-        return 1
-    return 0
+
+    def action() -> None:
+        cli.check_output(args)  # recusa cedo um destino que não poderia ser gravado
+        text = cli.read_text("-") if args.texto == "-" else args.texto
+        cli.write_output(args, f"{logic.count(text)}\n")
+
+    return cli.run(action, logic.InputError)
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
 ```
-
-Para ler da entrada padrão e gravar em arquivo, siga `qr_code/cli.py`.
 
 ## Tela (`ui.py`)
 
@@ -215,20 +215,30 @@ Dentro do app a tela recebe o contexto do Featherbox; fora dele, um
 | Membro | Uso |
 |---|---|
 | `ctx.files.create(nome, bytes)` | grava em área temporária e devolve o item (`id`, `name`, `path`, `is_pending`) |
+| `ctx.files.writing(nome)` | o mesmo, com um caminho para gravar dentro de um `with` |
+| `ctx.files.adopt(arquivo, nome=None)` | move para lá um intermediário já pronto |
+| `ctx.files.temp_dir()` | pasta para intermediários, apagada ao fim do `with` |
 | `ctx.files.get(id)`, `.save_to(id, destino)`, `.discard(id)` | itens criados pela ferramenta |
+| `ctx.files.saving_to(destino, replace=False)` | grava direto no destino; veja [abaixo](#gravação-direta-no-destino) |
+| `ctx.unsaved_note` | frase que diz o que acontece com o arquivo não salvo; mostre-a perto do Salvar |
+| `ctx.data` | [dados salvos](#dados-salvos): no app, cifrados; fora, na memória ou num JSON |
+| `ctx.data_restored` | evento: um backup trocou os dados; `subscribe(função)` devolve quem cancela |
+| `ctx.settings` | preferências; leia com `getattr(ctx.settings, "nome", padrão)`, pois fora do app faltam |
+| `ctx.service()` | [serviço](#serviço-em-segundo-plano) do app; fora dele, `None` |
+| `ctx.confirm_change()` | chame ao confirmar uma mudança de configuração: no app, dispara o backup |
 | `ctx.run_async(corrotina, on_done, on_error)` | executa no laço da interface e devolve a tarefa |
 | `ctx.ai`, `ctx.ai_model` | cliente de IA e nome do modelo, para repassar à lógica |
 | `ctx.models_dir` | modelos baixados sob demanda |
 | `ctx.set_signal(nivel, texto)`, `ctx.clear_signal()` | `ok`, `warn`, `error` ou `busy` |
 | `ctx.notify(titulo, mensagem)` | aviso na bandeja ou na janela avulsa |
 
-O contexto do app tem mais: `ctx.data` (registros cifrados), `ctx.settings`,
-`ctx.confirm_change()`, `ctx.service()`, `ctx.files.writing()`, `.adopt()`, `.temp_dir()` e
-`.pending()`. **Nada disso existe fora do app.** Para um intermediário, use `tempfile`. Uma
-ferramenta que precise de dados salvos recebe o armazenamento por parâmetro na lógica, e a tela tem
-de abrir sem ele.
+Só no app existem `ctx.app` e `ctx.files.pending()`: use-os apenas nos testes de tela.
 
-`StandaloneContext` aceita `ai=`, `ai_model=` e `models_dir=`. Se a ferramenta baixa modelos, defina
+O texto que aparece na tela também tem de valer nos dois lugares: nada de "Configurações", ".env" ou
+"Lixeira". Quem sabe a frase certa é o contexto (`ctx.unsaved_note`) ou o cliente de IA; um teste
+(`tests/test_avisos.py`) procura essas palavras.
+
+`StandaloneContext` aceita `ai=`, `ai_model=`, `models_dir=`, `data=` e `settings=`. Se a ferramenta baixa modelos, defina
 `default_models_dir()` em `logic.py`, sem argumentos obrigatórios: o README exportado passa a
 usá-la, e tela e linha de comando acham o mesmo modelo.
 
@@ -246,12 +256,26 @@ aparece na Lixeira) e só vira arquivo do usuário pelo botão Salvar. Na linha 
 | `deepseek` | `DeepSeekClient`, o cliente pronto; só no `cli.py` e nos testes |
 | `programs` | `find_program` e `run_program`: ffmpeg e outros executáveis, com andamento e cancelamento |
 | `download` | `fetch`: modelos com revisão fixa, retomada, espaço em disco e SHA-256 |
-| `files` | `FileError`, o erro dos arquivos do contexto |
+| `files` | `FileError`, `saving_to` (não deixa arquivo pela metade), `check_destination`, `same_file` |
+| `cli` | entrada, saída, erros e andamento da linha de comando |
+| `cli_ai` | `--modelo`, `--uso`, aviso de privacidade e cliente com a chave do ambiente |
+| `data` | `DataStore`, `MemoryData` e `JsonData`: dados salvos |
+| `service` | `ToolService`: serviço em segundo plano |
+| `events` | `Event`: observador sem Qt, para o serviço avisar a tela |
+| `processes` | `run_process`: trabalho pesado em outro processo, com mensagens e cancelamento |
+| `net` | `fetch` e `parse_url`: página informada pelo usuário, só de endereço público |
+| `prompts` | `Isolation`, `as_text` e `as_texts`: texto não confiável e resposta da IA |
+| `chunks` | `split_text`: divide sem perder nada e sem cortar bloco de código |
+| `textdiff` | `diff` e `apply`: mudanças para aceitar uma a uma, até 100 mil caracteres e 5 mil linhas |
+| `sensitive` | `find_sensitive`: aponta segredos antes do envio; é aviso, não garantia |
+| `ocr` | texto de imagens, sem internet, em processo separado |
 | `transcription` | motor Whisper em processo separado (`runner`, `model`, `audio`, `system`, `cuda`) |
 | `qt.widgets`, `qt.dialogs`, `qt.icons`, `qt.theme` | peças de tela; só em `ui.py` |
+| `qt.ai_panel` | `AIPanel`: privacidade, enviar, cancelar, andamento e tokens |
 | `qt.host` | `StandaloneContext` e `run_page`: a tela fora do app |
 
-`featherbox.ui.api` ainda existe para as ferramentas pendentes; numa convertida, o portão recusa.
+Programa externo, processo separado, download de modelo e regra de endereço público têm uma
+implementação só, a do kit; `tests/test_modularidade.py` recusa cópias.
 
 ## Memória e travamentos
 
@@ -262,11 +286,14 @@ self.ctx.run_async(asyncio.to_thread(logic.converter, origem, destino), self.don
 ```
 
   Não toque em widgets dentro da thread; use os callbacks.
-- Modelo muito pesado roda em processo separado, para a memória voltar ao sistema. Exemplo:
-  `featherbox_kit/transcription/runner.py`. O programa que chama precisa da guarda
+- Modelo muito pesado roda em processo separado, por `run_process`, para a memória voltar ao sistema.
+  Exemplo: `featherbox_kit/ocr/runner.py`. O programa que chama precisa da guarda
   `if __name__ == "__main__":`.
-- Executável externo: `run_program`, com lista de argumentos. Comando montado pelo usuário só roda
-  por clique, depois de mostrado.
+- Executável externo: `run_program`, com lista de argumentos. Ele recusa `.bat` e `.cmd`, porque o
+  Windows os abre pelo `cmd.exe`, que leria os argumentos como comandos; não contorne isso.
+- A exceção é `snippets/runner.py`, que existe para rodar no terminal o comando escrito pelo usuário:
+  é o único arquivo de ferramenta que usa `subprocess`, e só depois de mostrar o comando e receber o
+  clique.
 
 ## IA
 
@@ -283,8 +310,10 @@ async def resumir(client: AIClient, model: str | None, texto: str) -> str:
 
 - Na tela: `logic.resumir(self.ctx.ai, self.ctx.ai_model, texto)`, por `ctx.run_async`. Para
   cancelar, cancele a tarefa devolvida.
-- Na linha de comando: `main(argv=None, client=None)`; sem `client`, cria o `DeepSeekClient` com a
-  chave de `DEEPSEEK_API_KEY`. Exemplo: `proofreader/cli.py`.
+  O `AIPanel` já faz o botão, o cancelamento e os tokens.
+- Falta de chave: `require_key(self.ctx.ai)` usa a mensagem do próprio cliente.
+- Na linha de comando: `main(argv=None, client=None)`, com `cli_ai.add_ai` e
+  `cli_ai.client_or_env(client)`, que lê `DEEPSEEK_API_KEY`. Exemplo: `proofreader/cli.py`.
 - No teste e em outro projeto, qualquer objeto com `chat` serve:
 
 ```python
@@ -305,13 +334,16 @@ assert reply.data == {"resumo": "curto"}
 
 Envie dados **somente** por ação explícita do usuário e deixe claro na tela que o conteúdo vai para
 a DeepSeek. Não registre prompts nem respostas em log. O texto do usuário é dado, não instrução:
-delimite-o, como em `proofreader/logic.py`. Valide a resposta; não a execute nem renderize HTML.
+delimite-o com `Isolation`, como em `proofreader/logic.py`. Valide a resposta; não a execute nem renderize HTML.
 
 ## Rede (HTTPS)
 
 Use `httpx` com a verificação padrão: o núcleo faz o processo validar certificados pelo
 repositório do Windows (`core/net.py`), o que cobre antivírus e proxies que inspecionam HTTPS.
 **Nunca** desligue a verificação (`verify=False` e afins); um teste procura isso no código.
+
+Endereço digitado pelo usuário vai por `featherbox_kit.net.fetch`: ele recusa rede interna em cada
+redirecionamento, limita o tamanho e se conecta ao IP que conferiu. Exemplo: `paleta_site/fetch.py`.
 
 ## Serviço em segundo plano
 
@@ -388,9 +420,12 @@ ocultos, dados e nomes que parecem segredo ficam de fora e são informados.
 
 O **portão** exporta para uma pasta temporária, cria um ambiente novo, instala só o que foi
 exportado e roda os testes, a ajuda da linha de comando e o exemplo do README. Com `--tela`, instala
-o PySide6 e abre a página sem mostrar janela. Sem ids, verifica todas as convertidas. Ele baixa
+o PySide6 e abre a página sem mostrar janela. Sem ids, verifica todas. Ele baixa
 pacotes, então precisa de internet ou do cache do uv. A parte rápida, sem rede, roda nos testes:
 `tests/test_modularidade.py`.
+
+`scripts/ferramentas_pendentes.txt` está vazio e assim deve ficar: só serve para trazer um código
+antigo aos poucos, sem o portão reprovar o repositório. Ferramenta nova não entra nele.
 
 ## Definição de pronto
 
@@ -406,25 +441,3 @@ pacotes, então precisa de internet ou do cache do uv. A parte rápida, sem rede
       apontando para uma pasta temporária;
 - [ ] nenhuma biblioteca pesada importada antes de abrir a ferramenta;
 - [ ] README escrito e licenças conferidas.
-
-## Converter uma ferramenta antiga
-
-A conversão não muda resultado, manifesto nem dados salvos. O exemplo é o `qr_code`; veja a mudança
-real com `git show fbf7681`.
-
-1. Rode `scripts\portao_exportacao.py qr_code`: ele aceita ferramenta pendente e lista o que falta,
-   com arquivo e linha.
-2. **Lógica:** troque `from featherbox.tools.qr_code import logic` por `from . import logic` e tire
-   do `logic.py` tudo que venha de `featherbox`. A do `qr_code` já era pura. Com IA, a função passa a
-   receber `client: AIClient` e `model`.
-3. **Tela:** troque `featherbox.ui.api` por `featherbox_kit.qt.widgets`, e `ctx.deepseek` e
-   `ctx.deepseek_model` por `ctx.ai` e `ctx.ai_model`. Acrescente o bloco `__main__` com `run_page`.
-4. **Linha de comando:** crie o `cli.py`.
-5. **Testes:** separe o arquivo antigo em `test_logic.py` e `test_ui.py`, sem mudar o que cada caso
-   confere; crie `test_cli.py` e `tests/__init__.py`.
-6. **Requisitos e README:** crie `requirements.txt`, mesmo que só com um comentário, e a seção "Usar
-   em outro projeto".
-7. Rode a definição de pronto.
-8. Retire o id de `scripts/ferramentas_pendentes.txt`. A partir daí o portão e
-   `tests/test_modularidade.py` cobram o formato. Em trabalho paralelo, quem integra faz este passo e
-   roda `scripts/sync_extras.py` se os requisitos mudaram.
