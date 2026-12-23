@@ -149,7 +149,11 @@ def decrypt_file(
         total = content_size(sealed)
         check_space(partial.parent, total)
         reader = unlock(sealed, password, job, allow_high_cost=allow_high_cost)
-        write_checked(partial, _blocks(reader, job, total), job)
+        write_checked(
+            partial,
+            _blocks(reader, job, total),
+            lambda done, size: job.step("Conferindo", done, size),
+        )
         reader.finish()  # sem ele, um arquivo cortado poderia passar por inteiro
 
 
@@ -262,8 +266,11 @@ def flush_to_disk(out: BinaryIO) -> None:
     os.fsync(out.fileno())
 
 
-def write_checked(path: Path, blocks: Iterable[bytes], job: Job) -> int:
-    """Grava num arquivo novo, força a gravação no disco e relê para conferir."""
+def write_checked(path: Path, blocks: Iterable[bytes], reread: Callable[[int, int], None]) -> int:
+    """Grava num arquivo novo, força a gravação no disco e relê para conferir.
+
+    ``reread(feito, total)`` é chamada a cada bloco relido e pode levantar ``Cancelled``.
+    """
     digest, size = hashlib.sha256(), 0
     with open(path, "xb") as out:
         for data in blocks:
@@ -276,7 +283,7 @@ def write_checked(path: Path, blocks: Iterable[bytes], job: Job) -> int:
         while data := file.read(CHUNK):
             written.update(data)
             done += len(data)
-            job.step("Conferindo", done, size)
+            reread(done, size)
     if written.digest() != digest.digest():
         raise CryptoFileError(
             "O que foi gravado não confere com o que foi lido e foi descartado. O disco pode estar "
