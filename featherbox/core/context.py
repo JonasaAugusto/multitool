@@ -249,7 +249,12 @@ class AppServices:
             stored = self.settings.get_secret("deepseek_api_key")
             return stored or self.env.deepseek_api_key.get_secret_value()
 
-        return DeepSeekClient(api_key, base_url=self.env.deepseek_base_url)
+        return DeepSeekClient(
+            api_key,
+            base_url=self.env.deepseek_base_url,
+            missing_key="Informe sua chave da DeepSeek em Configurações "
+            "(ou DEEPSEEK_API_KEY no .env).",
+        )
 
     @cached_property
     def search(self) -> SmartSearch:

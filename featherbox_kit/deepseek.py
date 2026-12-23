@@ -59,13 +59,16 @@ class DeepSeekClient:
         base_url: str = "https://api.deepseek.com",
         timeout: float = 120.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        missing_key: str = "Informe a chave da DeepSeek na variável de ambiente DEEPSEEK_API_KEY.",
     ) -> None:
+        """missing_key é o aviso de quando falta a chave: diga onde o seu projeto a recebe."""
         parts = urlsplit(base_url)
         local = parts.hostname in ("127.0.0.1", "localhost", "::1")
         if parts.scheme != "https" and not (parts.scheme == "http" and local):
             raise DeepSeekError("A URL da DeepSeek precisa usar HTTPS.")
         self._api_key = api_key
         self.base_url = base_url.rstrip("/")
+        self.missing_key = missing_key
         self._timeout = timeout
         self._transport = transport
 
@@ -88,9 +91,7 @@ class DeepSeekClient:
         """
         key = self._api_key().strip()
         if not key:
-            raise MissingKeyError(
-                "Informe sua chave da DeepSeek em Configurações (ou DEEPSEEK_API_KEY no .env)."
-            )
+            raise MissingKeyError(self.missing_key)
         if not (key.isascii() and key.isprintable()):
             # Sem isto, o erro do httpx sobre o cabeçalho traria a própria chave.
             raise AuthError(_STATUS_MESSAGES[401])

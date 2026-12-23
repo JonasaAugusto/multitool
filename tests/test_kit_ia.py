@@ -258,6 +258,19 @@ def test_require_key():
     require_key(FakeAI("{}"), "x")  # outro fornecedor não precisa ter has_key
 
 
+def test_missing_key_message_comes_from_the_client():
+    """Fora do app não há Configurações: quem cria o cliente diz onde a chave é informada."""
+    for options, expected in (
+        ({}, "variável de ambiente DEEPSEEK_API_KEY"),
+        ({"missing_key": "Fale com o suporte."}, "^Fale com o suporte.$"),
+    ):
+        client = DeepSeekClient(lambda: "", **options)
+        with pytest.raises(MissingKeyError, match=expected):
+            require_key(client)
+        with pytest.raises(MissingKeyError, match=expected):
+            asyncio.run(client.chat(MESSAGES))
+
+
 @pytest.fixture
 def no_key(monkeypatch):
     monkeypatch.delenv(cli_ai.KEY_VARIABLE, raising=False)

@@ -180,9 +180,10 @@ def test_log_redaction():
 
 def test_deepseek_against_fake_server(make_services, fake_deepseek):
     services = make_services(deepseek_base_url=fake_deepseek.url)
-    with pytest.raises(MissingKeyError):
+    message = "Informe sua chave da DeepSeek em Configurações (ou DEEPSEEK_API_KEY no .env)."
+    with pytest.raises(MissingKeyError) as caught:
         asyncio.run(services.deepseek.chat([{"role": "user", "content": "oi"}]))
-    assert fake_deepseek.requests == []
+    assert str(caught.value) == message and fake_deepseek.requests == []
 
     services.settings.set_secret("deepseek_api_key", "chave-de-teste")
     fake_deepseek.reply = '{"ok": true}'
