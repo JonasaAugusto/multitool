@@ -31,6 +31,7 @@ MAX_BYTES = 20 * 1024**3
 MAX_FINDINGS = 200
 MAX_ERRORS = 2000  # linhas de erro antes de desistir do arquivo
 PROBE_SECONDS = 60
+HEADER_BYTES = 16 * 1024 * 1024
 TOLERANCE = 0.1  # segundos
 
 # Tipo: leitor e gravador do ffmpeg.
@@ -116,6 +117,8 @@ def clean_media(source: Path, partial: Path, kind: str, cancel: Any = None) -> R
     tracks, warnings = _kept(original, kind)
     maps = [arg for track in tracks for arg in ("-map", f"0:{track['index']}")]
     extra = {"mp3": ["-id3v2_version", "0", "-write_id3v1", "0"], "wav": ["-rf64", "auto"]}
+    if reader == "matroska":  # sem as somas do cabeçalho, que _blank_vorbis deixaria erradas
+        extra[kind] = ["-write_crc32", "0"]
     result = _run(
         [
             *_ffmpeg(ffmpeg, source, reader, end),
@@ -132,13 +135,14 @@ def clean_media(source: Path, partial: Path, kind: str, cancel: Any = None) -> R
     if _errors(result):
         warnings.append(DAMAGED)
 
+    hidden = _blank_vorbis(partial) if reader == "matroska" else []
     copy = _probe(ffprobe, partial, reader, cancel)
     warnings += _compare(tracks, copy)
     before = _fingerprint(_ffmpeg(ffmpeg, source, reader, end), maps, cancel, seconds)
     after = _fingerprint(_ffmpeg(ffmpeg, partial, reader), ["-map", "0"], cancel, seconds)
     if before[0] != after[0] or abs(before[1] - after[1]) > TOLERANCE:
         raise CleanError(_NOT_VERIFIED)
-    removed = _removed(original, copy, tracks)
+    removed = _removed(original, copy, tracks) + hidden
     if end < size:
         removed.append(Finding("Etiqueta no fim do arquivo", "ID3, APE ou letra"))
     return Report(
@@ -258,6 +262,41 @@ def _kept(data: dict[str, Any], kind: str) -> tuple[list[dict[str, Any]], list[s
             f"Este arquivo {kind.upper()} tem imagem ou legenda, e não só som. Nada foi salvo."
         )
     return kept, warnings
+
+
+def _blank_vorbis(partial: Path) -> list[Finding]:
+    """No MKV e no WebM, o ffmpeg mantém os textos do cabeçalho do som Vorbis: aqui são apagados."""
+    found = []
+    with partial.open("r+b") as stream:
+        head = stream.read(HEADER_BYTES)
+        for match in re.finditer(rb"\x03vorbis", head):
+            for start, end in _vorbis_comments(head, match.end()):
+                name, equal, value = head[start:end].partition(b"=")
+                if equal and value.strip():
+                    text = value.decode("utf-8", "replace")
+                    found.append(_describe(name.decode("utf-8", "replace"), text))
+                    stream.seek(end - len(value))
+                    stream.write(b" " * len(value))
+    return found
+
+
+def _vorbis_comments(head: bytes, place: int) -> list[tuple[int, int]]:
+    """Início e fim de cada texto; para no primeiro que não couber no que foi lido."""
+
+    def number() -> int:
+        nonlocal place
+        place += 4
+        return int.from_bytes(head[place - 4 : place], "little")
+
+    place += number()  # o nome do codificador
+    spans: list[tuple[int, int]] = []
+    for _ in range(number()):
+        size = number()
+        if place + size >= len(head):
+            break
+        spans.append((place, place + size))
+        place += size
+    return spans
 
 
 # -- conferência --------------------------------------------------------------

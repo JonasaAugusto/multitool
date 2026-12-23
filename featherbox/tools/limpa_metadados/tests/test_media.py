@@ -296,6 +296,26 @@ def test_without_ffmpeg_or_space(tmp_path, monkeypatch):
 
 
 @needs_ffmpeg
+@pytest.mark.parametrize("suffix", ["mkv", "webm"])
+def test_text_inside_the_vorbis_header_goes(tmp_path, suffix):
+    """Outros programas deixam ali os textos do arquivo OGG de origem; o ffmpeg não os mostra."""
+    source = tmp_path / f"a.{suffix}"
+    ffmpeg(*SOUND, "-c:a", "libvorbis", source)
+    data = source.read_bytes()
+    start = data.index(b"\x03vorbis") + 7
+    size = int.from_bytes(data[start : start + 4], "little")
+    text = b"TITLE=SECRET".ljust(size - 4, b"!")  # no lugar do nome do codificador
+    numbers = [n.to_bytes(4, "little") for n in (0, 2, len(text))]  # mais o texto que já havia
+    end = start + 4 + size + 4
+    source.write_bytes(data[:start] + b"".join(numbers) + text + data[end:])
+    assert len(source.read_bytes()) == len(data)
+
+    report = assert_clean(source, tmp_path / f"b.{suffix}")
+    assert named(report.removed)["Título"].startswith("SECRET")
+    assert report.warnings == (media.CONTENT,)
+
+
+@needs_ffmpeg
 def test_a_copy_that_differs_is_refused(tmp_path, monkeypatch):
     source, copy = tmp_path / "a.mp4", tmp_path / "b.mp4"
     ffmpeg(*IMAGE, *SOUND, source)
