@@ -62,7 +62,7 @@ if __name__ == "__main__":  # obrigatório: a conversão roda em outro processo
         outcome = logic.run(logic.Job((source,), "docx"), Path(folder, "trabalho"))
         assert outcome.name == "nota.docx"
         assert outcome.path.read_bytes().startswith(b"PK")
-        print(logic.summary(outcome))
+        print(outcome.name, outcome.after, "bytes")
 ```
 
 `run` bloqueia até terminar e grava só na pasta de trabalho; mova `outcome.path` para onde quiser.
