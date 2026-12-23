@@ -6,7 +6,9 @@ para que consultar este módulo não custe memória a quem não vai rodar um mod
 
 from __future__ import annotations
 
+import ctypes
 import os
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -50,3 +52,32 @@ def open_session(path: Path, *, threads: int) -> InferenceSession:
         raise InferenceError(
             f"O modelo {path.name} está corrompido ou não é compatível. Baixe-o de novo."
         ) from None
+
+
+# -- memória -----------------------------------------------------------------
+class _MemoryStatus(ctypes.Structure):  # MEMORYSTATUSEX
+    _fields_ = [
+        ("size", ctypes.c_uint32),
+        ("load", ctypes.c_uint32),
+        ("total", ctypes.c_uint64),
+        ("available", ctypes.c_uint64),
+        ("page_file_total", ctypes.c_uint64),
+        ("page_file_available", ctypes.c_uint64),
+        ("virtual_total", ctypes.c_uint64),
+        ("virtual_available", ctypes.c_uint64),
+        ("extended_virtual_available", ctypes.c_uint64),
+    ]
+
+
+def available_memory() -> int | None:
+    """Bytes de memória física livres agora, ou None se o sistema não informar."""
+    if sys.platform == "win32":
+        query = ctypes.WinDLL("kernel32").GlobalMemoryStatusEx
+        query.argtypes, query.restype = [ctypes.c_void_p], ctypes.c_int
+        status = _MemoryStatus(size=ctypes.sizeof(_MemoryStatus))
+        return status.available if query(ctypes.byref(status)) else None
+    try:
+        free = os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, ValueError, OSError):  # o macOS não informa as páginas livres
+        return None
+    return free if free > 0 else None

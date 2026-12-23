@@ -9,7 +9,12 @@ import sys
 import pytest
 
 from featherbox_kit import inference
-from featherbox_kit.inference import InferenceError, default_threads, open_session
+from featherbox_kit.inference import (
+    InferenceError,
+    available_memory,
+    default_threads,
+    open_session,
+)
 from featherbox_kit.ocr.engine import models_folder
 
 MODEL = models_folder() / "ch_ppocr_mobile_v2.0_cls_mobile.onnx"
@@ -61,3 +66,25 @@ def test_folder_is_not_accepted_as_model(tmp_path):
 def test_default_threads_leave_a_core_free(monkeypatch, cores, expected):
     monkeypatch.setattr(inference.os, "cpu_count", lambda: cores)
     assert default_threads() == expected
+
+
+# -- memória -----------------------------------------------------------------
+def test_available_memory_is_part_of_the_physical_memory():
+    free = available_memory()
+    assert free is not None
+    if sys.platform == "win32":
+        status = inference._MemoryStatus(size=64)
+        assert inference.ctypes.windll.kernel32.GlobalMemoryStatusEx(inference.ctypes.byref(status))
+        total = status.total
+    else:
+        total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    assert 0 < free < total
+
+
+def test_available_memory_is_none_when_the_system_does_not_tell(monkeypatch):
+    def unknown(name):
+        raise ValueError("unrecognized configuration name")
+
+    monkeypatch.setattr(inference.sys, "platform", "darwin")
+    monkeypatch.setattr(inference.os, "sysconf", unknown, raising=False)
+    assert available_memory() is None
