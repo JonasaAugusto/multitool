@@ -235,3 +235,30 @@ def test_unreadable_exif_leaves_with_a_warning(tmp_path, exif):
     result, report = clean(tmp_path, dirty, ".jpg")
     assert result == base
     assert any("ilegível" in text for text in report.warnings)
+
+
+def test_exif_content_is_listed(tmp_path):
+    _, report = clean(tmp_path, dirty_jpeg(IMAGES["jpeg_simples"], tiff(6, ">")), ".jpg")
+    found = {(item.name, item.detail) for item in report.removed}
+    assert found >= {
+        ("Localização (GPS)", ""),
+        ("Miniatura", ""),
+        ("Marca da câmera", "SEGREDO Camera"),
+        ("Autor", "SEGREDO Fulana"),
+        ("Data da foto", "2024:01:31 12:00:00"),
+        ("Número de série da câmera", "SEGREDO-123"),
+    }
+
+
+def test_exif_that_points_to_itself_ends(tmp_path):
+    loop = b"II*\0\x08\0\0\0\x02\0" + struct.pack("<HHII", 0x8769, 4, 1, 8) * 2 + b"\x08\0\0\0"
+    base = IMAGES["jpeg_simples"]
+    dirty = base[:20] + segment(0xE1, b"Exif\0\0" + loop) + base[20:]
+    assert clean(tmp_path, dirty, ".jpg")[0] == base
+
+
+def test_exif_cut_after_the_orientation_still_counts(tmp_path):
+    cut = oriented(6)[:-4]  # sem o ponteiro final, como gravam alguns programas
+    base = IMAGES["jpeg_simples"]
+    dirty = base[:20] + segment(0xE1, b"Exif\0\0" + cut) + base[20:]
+    assert oriented(6) in clean(tmp_path, dirty, ".jpg")[0]

@@ -5,6 +5,7 @@ Vale a lista do que fica. Um bloco que não está nela sai, mesmo desconhecido.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import struct
@@ -17,6 +18,7 @@ from .report import CleanError, Finding, Report
 MAX_BYTES = 500 * 1024 * 1024
 MAX_BLOCKS = 100_000
 MAX_FINDINGS = 200
+MAX_FIELDS = 1000  # por EXIF; blocos que apontam uns para os outros não têm fim
 
 VISIBLE = (
     "O que aparece na foto não muda: rostos, placas, textos e lugares visíveis continuam nela."
@@ -118,37 +120,92 @@ def _drop_xmp(draft: _Draft, payload: bytes, name: str = "XMP") -> None:
 
 
 def _drop_exif(draft: _Draft, payload: bytes) -> None:
-    """Tira o EXIF e guarda só a orientação, a do primeiro que a tiver."""
+    """Tira o EXIF, conta o que havia nele e guarda só a orientação, a do primeiro que a tiver."""
     draft.drop("EXIF", _size(len(payload)))
-    orientation = _orientation(payload)
-    if orientation is None:
+    exif = _read_exif(payload)
+    if exif is None:
         draft.warnings.append(UNREADABLE_EXIF)
-    elif draft.orientation == 1:
-        draft.orientation = orientation
+        return
+    draft.removed.extend(exif.found)
+    if draft.orientation == 1:
+        draft.orientation = exif.orientation
 
 
 # -- EXIF --------------------------------------------------------------------
-_ORIENTATION = 0x0112
+_ORIENTATION, _EXIF_IFD, _GPS_IFD, _THUMBNAIL = 0x0112, 0x8769, 0x8825, 0x0201
+_EXIF_NAMES = {
+    0x010E: "Descrição",
+    0x010F: "Marca da câmera",
+    0x0110: "Modelo da câmera",
+    0x0131: "Programa",
+    0x0132: "Data",
+    0x013B: "Autor",
+    0x8298: "Direitos autorais",
+    0x9003: "Data da foto",
+    0x927C: "Dados do fabricante",
+    0x9286: "Comentário no EXIF",
+    0x9C9B: "Título",
+    0x9C9C: "Comentário no EXIF",
+    0x9C9D: "Autor",
+    0x9C9E: "Palavras-chave",
+    0x9C9F: "Assunto",
+    0xA430: "Dono da câmera",
+    0xA431: "Número de série da câmera",
+    0xA435: "Número de série da lente",
+}
 
 
-def _orientation(tiff: bytes) -> int | None:
-    """1 a 8; 1 se o campo não existir ou não valer; ``None`` se o EXIF for ilegível."""
+@dataclass
+class _Exif:
+    orientation: int = 1
+    found: list[Finding] = field(default_factory=list)
+    fields: int = 0
+
+
+def _read_exif(tiff: bytes) -> _Exif | None:
+    """O que interessa ao relatório; ``None`` se o bloco principal for ilegível."""
     order = {b"II*\0": "<", b"MM\0*": ">"}.get(tiff[:4])
     if order is None:
         return None
+    exif = _Exif()
     try:
         (start,) = struct.unpack_from(order + "I", tiff, 4)
-        (count,) = struct.unpack_from(order + "H", tiff, start)
-        for number in range(count):
-            entry = start + 2 + 12 * number
-            tag, kind = struct.unpack_from(order + "HH", tiff, entry)
-            if tag == _ORIENTATION:
-                form = {3: "H", 4: "I"}.get(kind, "H")
-                (value,) = struct.unpack_from(order + form, tiff, entry + 8)
-                return value if 1 <= value <= 8 else 1
-    except struct.error:
-        return None
-    return 1
+        following = _read_ifd(tiff, order, start, exif)
+    except struct.error:  # cortado no meio: vale o que já foi lido
+        return exif if exif.found or exif.orientation > 1 else None
+    with contextlib.suppress(struct.error):  # o segundo bloco descreve a miniatura
+        if following:
+            _read_ifd(tiff, order, following, exif, nested=True)
+    return exif
+
+
+def _read_ifd(tiff: bytes, order: str, start: int, exif: _Exif, *, nested: bool = False) -> int:
+    """Lê um bloco de campos e devolve a posição do seguinte. Só desce um nível."""
+    (count,) = struct.unpack_from(order + "H", tiff, start)
+    for number in range(count):
+        exif.fields += 1
+        if exif.fields > MAX_FIELDS:
+            raise struct.error("campos demais")
+        entry = start + 2 + 12 * number
+        tag, kind, amount, value = struct.unpack_from(order + "HHII", tiff, entry)
+        if tag == _ORIENTATION and not nested:
+            if kind == 3:
+                (value,) = struct.unpack_from(order + "H", tiff, entry + 8)
+            exif.orientation = value if 1 <= value <= 8 else 1
+        elif tag == _GPS_IFD:
+            exif.found.append(Finding("Localização (GPS)"))
+        elif tag == _THUMBNAIL:
+            exif.found.append(Finding("Miniatura"))
+        elif tag in _EXIF_NAMES:
+            place = entry + 8 if amount <= 4 else value
+            raw = tiff[place : place + min(amount, 400)] if kind in (1, 2) else b""
+            encoding = "utf-16-le" if 0x9C9B <= tag <= 0x9C9F else "utf-8"
+            exif.found.append(Finding(_EXIF_NAMES[tag], raw.decode(encoding, "replace")))
+        elif tag == _EXIF_IFD and not nested:
+            with contextlib.suppress(struct.error):
+                _read_ifd(tiff, order, value, exif, nested=True)
+    (following,) = struct.unpack_from(order + "I", tiff, start + 2 + 12 * count)
+    return following
 
 
 def _minimal_exif(orientation: int) -> bytes:
