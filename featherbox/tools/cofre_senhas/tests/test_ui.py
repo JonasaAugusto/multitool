@@ -5,6 +5,7 @@ import threading
 import time
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QHideEvent
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QListWidget, QPlainTextEdit, QWidget
 
@@ -15,6 +16,7 @@ from featherbox_kit.qt.host import StandaloneContext
 
 from .. import ui
 from ..logic import Entry, KdfParams, Vault
+from ..session import AutoLock
 
 MINIMUM = KdfParams(memory_kib=65_536, iterations=3, lanes=4)
 MASTER = "mestra-ficticia-123"
@@ -99,6 +101,22 @@ def clipboard(monkeypatch):
     fake = FakeClipboard()
     monkeypatch.setattr(
         ui, "SecretClipboard", lambda **options: SecretClipboard(clipboard=fake, **options)
+    )
+    return fake
+
+
+class Computer:
+    """O relógio e a sessão do Windows, simulados."""
+
+    now = 0.0
+    locked: bool | None = False
+
+
+@pytest.fixture(autouse=True)
+def computer(monkeypatch):
+    fake = Computer()
+    monkeypatch.setattr(
+        ui, "AutoLock", lambda: AutoLock(clock=lambda: fake.now, session=lambda: fake.locked)
     )
     return fake
 
@@ -603,3 +621,65 @@ def test_restored_backup_locks_and_reads_again(page):
     assert page.create_panel.isVisible()  # a cópia não tinha cofre
     page.shutdown()
     page.ctx.data_restored.emit()  # sem assinatura, nada acontece
+
+
+def test_time_without_use_locks_and_use_postpones(page, computer, qtbot):
+    assert page._check_timer.isActive() and page._check_timer.interval() == 2000
+    page.list.setCurrentRow(0)
+    computer.now += 240
+    page.check_autolock()
+    qtbot.keyClick(page.title, Qt.Key.Key_End)
+    computer.now += 240
+    page.check_autolock()
+    qtbot.mouseClick(page.list.viewport(), Qt.MouseButton.LeftButton)
+    computer.now += 299
+    page.check_autolock()
+    assert page.vault.is_open
+    computer.now += 1
+    page._check_timer.timeout.emit()
+    assert_locked(page)
+    assert "sem uso" in page.status.text() and not page._check_timer.isActive()
+
+
+@pytest.mark.parametrize("answer,opened", [(True, False), (None, True)])
+def test_locked_windows_locks_the_vault(page, computer, answer, opened):
+    computer.locked = answer
+    page.check_autolock()
+    assert page.vault.is_open is opened
+
+
+def test_opening_restarts_the_time(make_page, computer):
+    page = make_page(filled(MemoryData()))
+    computer.now += 10_000
+    open_vault(page)
+    page.check_autolock()
+    assert page.vault.is_open
+
+
+def test_unsaved_edit_is_warned_and_then_dropped(page, computer, qtbot):
+    computer.now += 280
+    page.check_autolock()
+    assert page.warning.text() == ""  # nada a perder
+    page.list.setCurrentRow(0)
+    page.title.setText("Editado")
+    page.check_autolock()
+    assert "edição não salva" in page.warning.text()
+    qtbot.keyClick(page.title, Qt.Key.Key_End)
+    assert page.warning.text() == "" and page.autolock.remaining() == 300
+    computer.now += 271
+    page.check_autolock()
+    assert page.warning.isVisible()
+    computer.now += 30
+    page.check_autolock()
+    assert_locked(page)
+    assert "Editado" not in stored(page)
+
+
+def test_typing_in_a_dialog_counts_as_use(page, computer, qtbot):
+    page.ask_generate()
+    computer.now += 200
+    qtbot.keyClick(page._dialog.length, Qt.Key.Key_Up)
+    assert page.autolock.remaining() == 300
+    computer.now += 300
+    page.check_autolock()
+    assert_locked(page)

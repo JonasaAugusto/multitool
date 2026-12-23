@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QHideEvent
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -37,9 +37,13 @@ from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted
 
 from . import logic
 from .dialogs import ConfirmDialog, GeneratorDialog, SecretDialog, wipe
+from .session import AutoLock
 
 _ID_ROLE = Qt.ItemDataRole.UserRole
 _COPY_SECONDS = 20
+_CHECK_MS = 2000
+_WARN_SECONDS = 30
+_ACTIVITY = (QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.InputMethod)
 _REVEAL_MS = 10_000
 _NEW = logic.Entry(id="", title="")
 _log = logging.getLogger(__name__)
@@ -57,6 +61,9 @@ class VaultPage(ToolPage):
         self._closed = False
         # A cópia tem prazo próprio e sobrevive ao bloqueio, para dar tempo de colar.
         self.clipboard = SecretClipboard(seconds=_COPY_SECONDS, parent=self)
+        self.autolock = AutoLock()
+        self._check_timer = QTimer(self, interval=_CHECK_MS)  # só anda com o cofre aberto
+        self._check_timer.timeout.connect(self.check_autolock)
         self._dialog: SecretDialog | None = None
         self._shown: dict[str, logic.Entry] = {}  # itens na lista, por id
         self._entry = _NEW  # o item no formulário
@@ -81,6 +88,7 @@ class VaultPage(ToolPage):
         self.status = StatusLabel()
         self.body.addWidget(self.status)
         self.body.addStretch()
+        self._watch(self)
         self._unsubscribe = ctx.data_restored.subscribe(self._data_restored)
         self.refresh_state()
 
@@ -156,10 +164,12 @@ class VaultPage(ToolPage):
         layout.addLayout(row(self.lock_button))
         layout.addWidget(
             muted(
-                "O cofre se bloqueia sozinho ao sair desta tela ou ocultar a janela. O que não "
-                "foi salvo se perde."
+                "O cofre se bloqueia sozinho depois de um tempo sem uso, ao sair desta tela, ao "
+                "ocultar a janela e quando o Windows é bloqueado. O que não foi salvo se perde."
             )
         )
+        self.warning = StatusLabel()
+        layout.addWidget(self.warning)
         self.unreadable = StatusLabel()
         layout.addWidget(self.unreadable)
         self.content = QWidget()
@@ -235,6 +245,28 @@ class VaultPage(ToolPage):
     def _data_restored(self) -> None:
         self.lock("Uma cópia de segurança foi restaurada. Abra com a senha-mestra dela.")
 
+    def _watch(self, root: QWidget) -> None:
+        """Teclas e cliques em ``root`` contam como uso do cofre."""
+        for widget in (root, *root.findChildren(QWidget)):
+            widget.installEventFilter(self)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() in _ACTIVITY:
+            self.autolock.touch()
+            if self.warning.text():
+                self.warning.clear()
+        return False
+
+    def check_autolock(self) -> None:
+        if self.autolock.should_lock():
+            self.lock("O cofre foi bloqueado: ficou sem uso ou o Windows foi bloqueado.")
+        elif self.autolock.remaining() <= _WARN_SECONDS and self._edits():
+            self.warning.show_message(
+                f"O cofre será bloqueado em menos de {_WARN_SECONDS} s, e a edição não salva se "
+                "perde. Pressione uma tecla ou clique aqui para continuar.",
+                "warn",
+            )
+
     def shutdown(self) -> None:
         if self._closed:
             return
@@ -279,6 +311,7 @@ class VaultPage(ToolPage):
         self._session += 1
         interrupted = self._jobs > 0 or not self.open_panel.isHidden()
         old, self.vault = self.vault, self._new_vault()
+        self._check_timer.stop()
         self._clear_screen()
         if self._jobs:
             # Quem grava segura o cofre, e a tela não pode esperar.
@@ -302,7 +335,7 @@ class VaultPage(ToolPage):
         self.list.blockSignals(False)
         self._reveal.setChecked(False)
         wipe(self)
-        for label in (self.count, self.unreadable):
+        for label in (self.count, self.unreadable, self.warning):
             label.clear()
         self.understood.setChecked(False)
         self.status.clear()
@@ -412,6 +445,8 @@ class VaultPage(ToolPage):
         self._load(_NEW)
         self.refresh_list()
         self._show(self.open_panel)
+        self.autolock.touch()
+        self._check_timer.start()
 
     def _not_opened(self, error: Exception, message: str) -> None:
         if isinstance(error, logic.VaultDamaged):
@@ -517,6 +552,7 @@ class VaultPage(ToolPage):
         if self._dialog is not None:
             self._dialog.dismiss()
         self._dialog = dialog
+        self._watch(dialog)
         dialog.finished.connect(self._dialog_closed)
         dialog.open()
 
