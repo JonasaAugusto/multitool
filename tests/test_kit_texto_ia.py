@@ -7,6 +7,7 @@ import re
 
 import pytest
 
+from featherbox.tools.proofreader import logic as proofreader
 from featherbox_kit import prompts
 
 NONCE = "0123456789abcdef"
@@ -62,3 +63,18 @@ def test_as_texts_keeps_only_texts():
 @pytest.mark.parametrize("value", [None, "abc", 5, {"a": "b"}])
 def test_as_texts_ignores_what_is_not_a_list(value):
     assert prompts.as_texts(value) == ()
+
+
+# -- adoção no proofreader -----------------------------------------------------
+def test_proofreader_sends_the_same_messages(monkeypatch):
+    monkeypatch.setattr(prompts.secrets, "token_hex", lambda size: NONCE)
+    request = proofreader.prepare("Nos vamos.", "README")
+    assert request.nonce == NONCE
+    assert request.messages == [
+        {"role": "system", "content": proofreader._SYSTEM.format(nonce=NONCE)},
+        {
+            "role": "user",
+            "content": f"<objetivo-{NONCE}>\nREADME\n</objetivo-{NONCE}>\n"
+            f"<texto-{NONCE}>\nNos vamos.\n</texto-{NONCE}>",
+        },
+    ]

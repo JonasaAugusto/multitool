@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import secrets
 from dataclasses import dataclass, replace
 from typing import Any
 
 from featherbox_kit.ai import AIClient, AIError, Usage, ask_json
+from featherbox_kit.prompts import Isolation, as_text, as_texts
 
 MAX_CHARS = 12_000
 MAX_GOAL_CHARS = 300
@@ -74,27 +74,21 @@ def prepare(text: str, goal: str = "") -> Request:
     goal = " ".join(goal.split())
     if len(goal) > MAX_GOAL_CHARS:
         raise InputError(f"Descreva o objetivo em até {MAX_GOAL_CHARS} caracteres.")
-    nonce = secrets.token_hex(8)
-    user = f"<texto-{nonce}>\n{text}\n</texto-{nonce}>"
+    isolation = Isolation()
+    user = isolation.wrap("texto", text)
     if goal:
-        user = f"<objetivo-{nonce}>\n{goal}\n</objetivo-{nonce}>\n{user}"
+        user = f"{isolation.wrap('objetivo', goal)}\n{user}"
     messages = [
-        {"role": "system", "content": _SYSTEM.format(nonce=nonce)},
+        {"role": "system", "content": _SYSTEM.format(nonce=isolation.nonce)},
         {"role": "user", "content": user},
     ]
-    return Request(text, nonce, messages)
-
-
-def _string(value: Any) -> str:
-    return value.strip() if isinstance(value, str) else ""
+    return Request(text, isolation.nonce, messages)
 
 
 def parse(data: Any, request: Request) -> Correction:
     if not isinstance(data, dict) or not isinstance(data.get("texto_corrigido"), str):
         raise ResponseError("A resposta veio em um formato inesperado. Tente de novo.")
-    text = data["texto_corrigido"]
-    for tag in (f"<texto-{request.nonce}>", f"</texto-{request.nonce}>"):
-        text = text.replace(tag, "")
+    text = Isolation(request.nonce).strip(data["texto_corrigido"])
     text = text.strip("\n").rstrip()
     if not text.strip():
         raise ResponseError("O texto corrigido veio vazio. Tente de novo.")
@@ -103,15 +97,13 @@ def parse(data: Any, request: Request) -> Correction:
     for item in raw if isinstance(raw, list) else []:
         if not isinstance(item, dict):
             continue
-        before, after = _string(item.get("original")), _string(item.get("correcao"))
+        before, after = as_text(item.get("original")), as_text(item.get("correcao"))
         if (before or after) and before != after:
-            changes.append(Change(before, after, _string(item.get("motivo"))))
-    notes = data.get("observacoes")
-    notes = notes if isinstance(notes, list) else []
+            changes.append(Change(before, after, as_text(item.get("motivo"))))
     return Correction(
         text,
         tuple(changes),
-        tuple(filter(None, map(_string, notes))),
+        as_texts(data.get("observacoes")),
         modified=text != request.original,
     )
 
