@@ -149,8 +149,21 @@ A pasta criada funciona sem o Featherbox: traz a ferramenta, só as partes usada
 `featherbox_kit`, os requisitos, as licenças e um README com exemplo. A lógica e a linha de comando
 dispensam o PySide6, a tela é opcional e, nas ferramentas com IA, dá para usar outro fornecedor.
 
-Por enquanto, estão nesse formato `qr_code`, `proofreader` e `transcricao`; as demais serão
-convertidas. O comando roda pelo repositório, não pelo executável. Com o projeto instalado no
+Vale para as 29; o nome é o da pasta em `featherbox/tools/`. Na pasta exportada, com o
+`requirements.txt` instalado (e o `requirements-tela.txt`, para a tela):
+
+```powershell
+python -m qr_code.cli "https://example.com" --saida qr.png
+```
+
+Ferramentas com dados salvos, como o ping, o painel de status e os snippets, não usam o banco do
+Featherbox. A tela guarda tudo só na memória ou, com `--dados`, num arquivo JSON **sem cifra**:
+
+```powershell
+python -m ping.ui --dados enderecos.json
+```
+
+O comando `exportar` roda pelo repositório, não pelo executável. Com o projeto instalado no
 ambiente, `featherbox` faz o mesmo no console, e `featherbox-app` abre o app sem console
 (`--help` mostra a ajuda, sem abrir o app).
 
@@ -161,9 +174,9 @@ featherbox/
   app.py            ciclo de vida: janela, bandeja, instância única, saída com backup
   core/             sem Qt: banco, criptografia, configurações, staging, registro, contexto
   services/         DeepSeek, Google Drive e backup (importados sob demanda)
-  ui/               casca do app e ui/api.py, usada pelas ferramentas ainda não convertidas
+  ui/               casca do app
   tools/<id>/       uma pasta por ferramenta: tool.toml, tela, lógica, testes, README
-featherbox_kit/     base independente do app: IA, programas externos, download, transcrição e telas
+featherbox_kit/     base independente do app: IA, dados, rede, programas externos, OCR, transcrição e telas
 ```
 
 ### Memória mínima por carregamento preguiçoso
