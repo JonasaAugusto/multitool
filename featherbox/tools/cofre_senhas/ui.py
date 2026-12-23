@@ -35,7 +35,7 @@ from featherbox_kit.qt.password_field import PasswordField
 from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
 
 from . import logic
-from .dialogs import ConfirmDialog, SecretDialog, wipe
+from .dialogs import ConfirmDialog, GeneratorDialog, SecretDialog, wipe
 
 _ID_ROLE = Qt.ItemDataRole.UserRole
 _COPY_SECONDS = 20
@@ -198,7 +198,9 @@ class VaultPage(ToolPage):
         form.addRow("Senha", self.item_password)
         self.copy_button = button("Copiar senha")
         self.copy_button.clicked.connect(self.copy_password)
-        form.addRow("", row(self.copy_button))
+        self.generate_button = button("Gerar senha…", icon="refresh")
+        self.generate_button.clicked.connect(self.ask_generate)
+        form.addRow("", row(self.copy_button, self.generate_button))
         form.addRow("Endereço", self.url)
         form.addRow("Notas", self.notes)
         card.body.addLayout(form)
@@ -587,3 +589,11 @@ class VaultPage(ToolPage):
             self._reveal_timer.start()
         else:
             self._reveal_timer.stop()
+
+    def ask_generate(self) -> None:
+        if not self._jobs and self.vault.is_open:
+            self._open_dialog(GeneratorDialog(self._use_generated, self))
+
+    def _use_generated(self, password: str) -> None:
+        self._fill("password", password)
+        self.status.show_message("Senha preenchida. Falta salvar o item.", "warn")

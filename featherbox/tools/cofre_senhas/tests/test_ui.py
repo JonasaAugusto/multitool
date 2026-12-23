@@ -528,3 +528,35 @@ def test_shown_password_hides_again(page, qtbot):
     page._reveal.trigger()
     page.lock()
     assert page.item_password.echoMode() == hidden
+
+
+def test_generate_fills_the_field_and_saves_only_when_asked(page):
+    page.list.setCurrentRow(0)
+    page.generate_button.click()
+    dialog = page._dialog
+    first = dialog.password.text()
+    assert len(first) == 20 and dialog.password.echoMode() == QLineEdit.EchoMode.Password
+    dialog.again_button.click()
+    assert dialog.password.text() != first
+    dialog.length.setValue(32)
+    for name in ("lower", "upper", "symbols"):
+        dialog.options[name].setChecked(False)
+    chosen = dialog.password.text()
+    assert len(chosen) == 32 and chosen.isdigit()
+    dialog.options["digits"].setChecked(False)
+    assert dialog.password.text() == "" and not dialog.use_button.isEnabled()
+    dialog.options["digits"].setChecked(True)
+    chosen = dialog.password.text()
+    dialog.use_button.click()
+    assert page.item_password.text() == chosen and dialog.password.text() == ""
+    assert stored(page)[BANK.title].password == BANK.password
+    page.save_entry()
+    assert stored(page)[BANK.title].password == chosen
+
+
+def test_locking_closes_the_generator(page):
+    page.ask_generate()
+    generated = page._dialog.password.text()
+    page.lock()
+    assert_locked(page)
+    assert generated not in everything(page)
