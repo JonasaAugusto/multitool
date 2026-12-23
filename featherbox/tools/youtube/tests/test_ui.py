@@ -16,6 +16,27 @@ def page(qtbot, tool_context, tmp_path):
     return widget
 
 
+@pytest.mark.parametrize("saved", [5, True, ["C:/"], {"a": 1}, "", "a\0b", "Z:/nao/existe"])
+def test_opens_with_an_invalid_saved_folder(qtbot, tool_context, saved):
+    from ..ui import YoutubePage, _downloads
+
+    ctx = tool_context("youtube")
+    ctx.data.set("pasta", saved)
+    widget = YoutubePage(ctx)
+    qtbot.addWidget(widget)
+    assert widget.folder == _downloads()
+
+
+def test_saved_folder_is_kept(qtbot, tool_context, tmp_path):
+    from ..ui import YoutubePage
+
+    ctx = tool_context("youtube")
+    ctx.data.set("pasta", str(tmp_path))
+    widget = YoutubePage(ctx)
+    qtbot.addWidget(widget)
+    assert widget.folder == tmp_path and str(tmp_path) in widget.folder_label.text()
+
+
 def test_params_only_fill_the_form(page):
     assert not page.run_button.isEnabled()
     page.apply_params({"url": URL, "modo": "audio", "qualidade": "720", "outro": 1})

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 from pathlib import Path
 from typing import Any
@@ -79,7 +80,9 @@ class YoutubePage(ToolPage):
         card.body.addLayout(self.form)
 
         saved = ctx.data.get("pasta")
-        self.folder = Path(saved) if saved and Path(saved).is_dir() else _downloads()
+        # Um backup adulterado pode trazer outro tipo de valor.
+        valid = isinstance(saved, str) and os.path.isdir(saved)
+        self.folder = Path(saved) if valid else _downloads()
         self.folder_label = QLabel()
         self.folder_label.setTextFormat(Qt.TextFormat.PlainText)
         self.folder_label.setWordWrap(True)
