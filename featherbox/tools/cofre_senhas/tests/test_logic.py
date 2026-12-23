@@ -17,6 +17,7 @@ from ..logic import Entry, KdfParams, Vault, VaultDamaged, VaultError, VaultLock
 
 MINIMUM = KdfParams(memory_kib=65_536, iterations=3, lanes=4)  # o piso: testes rápidos
 PASSWORD = "senha-mestra fictícia"
+NEW_PASSWORD = "outra senha fictícia"
 
 
 def new_vault(data):
@@ -55,14 +56,14 @@ def test_wrong_password_opens_nothing_and_writes_nothing(data):
     before = data.path.read_bytes()
     vault = Vault(data)
     with pytest.raises(WrongPassword):
-        vault.unlock("outra senha fictícia")
+        vault.unlock(NEW_PASSWORD)
     assert not vault.is_open and data.path.read_bytes() == before
 
 
 def test_wrong_password_locks_a_vault_that_was_open(data):
     vault = new_vault(data)
     with pytest.raises(WrongPassword):
-        vault.unlock("outra senha fictícia")
+        vault.unlock(NEW_PASSWORD)
     assert not vault.is_open
 
 
@@ -118,7 +119,7 @@ def test_two_windows_creating_at_once_keep_the_first(monkeypatch):
     monkeypatch.setattr(fmt, "new_header", slow)
     late = Vault(data, params=MINIMUM)
     with pytest.raises(VaultError, match="Já existe"):
-        late.create("outra senha fictícia")
+        late.create(NEW_PASSWORD)
     assert not late.is_open and reopened(data).is_open
 
 
@@ -384,8 +385,10 @@ def die(*args, **kwargs):
 setattr(module, name, die)
 if action == "add":
     vault.add(logic.Entry("", "Novo", password="segredo-de-teste-9"))
-else:
+elif action == "update":
     vault.update(logic.Entry(vault.entries()[0].id, "Novo", password="segredo-de-teste-9"))
+else:
+    vault.change_password("senha-mestra fictícia", "outra senha fictícia")
 """
 
 
@@ -414,3 +417,102 @@ def test_crash_while_saving_keeps_a_vault_that_opens(data, vault, step, action):
         assert data.path.read_bytes() == before and after.entries() == entries
     for leftover in data.path.parent.iterdir():  # um .part abandonado também só tem texto cifrado
         assert b"segredo" not in leftover.read_bytes()
+
+
+# -- trocar a senha-mestra ----------------------------------------------------------
+def test_change_password(data, vault):
+    records, header = data.items("registros"), data.get("cofre")
+    vault.change_password(PASSWORD, NEW_PASSWORD)
+    assert data.items("registros") == records  # nem os registros nem a ordem mudam
+    changed = data.get("cofre")
+    assert changed["id"] == header["id"]
+    assert changed["kdf"]["sal"] != header["kdf"]["sal"]
+    assert changed["chave"]["nonce"] != header["chave"]["nonce"]
+    with pytest.raises(WrongPassword):
+        reopened(data)
+    assert reopened(data, NEW_PASSWORD).entries() == vault.entries()
+    extra = vault.add(MAIL)  # quem trocou continua com o cofre aberto e gravando
+    assert extra in reopened(data, NEW_PASSWORD).entries()
+
+
+def test_change_password_needs_the_current_one(data, vault):
+    before = data.path.read_bytes()
+    with pytest.raises(WrongPassword):
+        vault.change_password(NEW_PASSWORD, NEW_PASSWORD)
+    assert data.path.read_bytes() == before and vault.is_open
+
+
+def test_change_password_with_the_vault_locked(data, vault):
+    vault.lock()
+    vault.change_password(PASSWORD, NEW_PASSWORD)
+    assert not vault.is_open
+    vault.unlock(NEW_PASSWORD)
+    assert len(vault.entries()) == 2
+
+
+def test_locking_during_the_change_does_not_spoil_the_key(data, vault, monkeypatch):
+    """O bloqueio zera a chave em uso; a nova senha não pode embrulhar uma chave zerada."""
+    real, entries = fmt.rewrap, vault.entries()
+
+    def slow(*args):
+        vault.lock()
+        return real(*args)
+
+    monkeypatch.setattr(fmt, "rewrap", slow)
+    vault.change_password(PASSWORD, NEW_PASSWORD)
+    assert not vault.is_open and reopened(data, NEW_PASSWORD).entries() == entries
+
+
+def test_new_header_is_checked_before_replacing_the_old(data, vault, monkeypatch):
+    before = data.path.read_bytes()
+    real = fmt.rewrap
+    monkeypatch.setattr(
+        fmt, "rewrap", lambda header, _key, new, params: real(header, bytes(32), new, params)
+    )
+    with pytest.raises(VaultError, match="Nada foi gravado"):
+        vault.change_password(PASSWORD, NEW_PASSWORD)
+    assert data.path.read_bytes() == before
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_full_disk_while_changing_keeps_the_old_password(data, vault, monkeypatch, step):
+    before, entries = data.path.read_bytes(), vault.entries()
+    with monkeypatch.context() as patch:
+        _break(patch, step)
+        with pytest.raises(FileError):
+            vault.change_password(PASSWORD, NEW_PASSWORD)
+    assert data.path.read_bytes() == before and reopened(data).entries() == entries
+    with pytest.raises(WrongPassword):
+        reopened(data, NEW_PASSWORD)
+    vault.add(MAIL)  # a janela aberta continua utilizável
+
+
+@pytest.mark.parametrize("step", [*STEPS, "os.replace depois"])
+def test_crash_while_changing_leaves_exactly_one_password(data, vault, step):
+    before, entries = data.path.read_bytes(), vault.entries()
+    _crash(data.path, step, "change")
+    valid, invalid = PASSWORD, NEW_PASSWORD
+    if step.endswith("depois"):
+        valid, invalid = invalid, valid
+    else:
+        assert data.path.read_bytes() == before
+    assert reopened(data, valid).entries() == entries
+    with pytest.raises(WrongPassword):
+        reopened(data, invalid)
+
+
+def test_lack_of_memory_while_changing(data, vault, monkeypatch):
+    before = data.path.read_bytes()
+
+    class Starved:
+        def __init__(self, **_kwargs):
+            pass
+
+        def derive(self, _secret):
+            raise MemoryError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fmt, "Argon2id", Starved)
+        with pytest.raises(VaultError, match="memória"):
+            vault.change_password(PASSWORD, NEW_PASSWORD)
+    assert data.path.read_bytes() == before and vault.is_open

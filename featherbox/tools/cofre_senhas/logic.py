@@ -138,6 +138,22 @@ class Vault:
             self._entries = {}
             self.unreadable = 0
 
+    def change_password(self, current: str, new: str) -> None:
+        """Troca a senha-mestra. Só o cabeçalho é regravado; os registros continuam os mesmos.
+
+        A nova já deve ter passado por ``featherbox_kit.passwords.check_new``. Cópias antigas dos
+        dados continuam abrindo com a senha antiga.
+        """
+        stored = self._stored_header()
+        key = fmt.open_header(stored, current)  # cópia própria: lock pode zerar a outra
+        header = fmt.rewrap(stored, key, new, self._params)
+        if not fmt.same_key(fmt.open_header(header, new), key):
+            raise VaultError("A conferência da senha nova falhou. Nada foi gravado.")
+        with self._guard:
+            self._data.set(HEADER, header)
+            if self.is_open:
+                self._header = header
+
     def _check_absent(self) -> None:
         if self.exists:
             raise VaultError("Já existe um cofre aqui.")
