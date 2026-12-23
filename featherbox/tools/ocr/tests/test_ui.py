@@ -1,54 +1,15 @@
-"""OCR de verdade sobre imagens geradas no teste (offline: modelos vêm no pacote rapidocr)."""
+"""Tela do OCR com leitura de verdade (os modelos vêm no pacote rapidocr)."""
 
 import asyncio
-import json
-import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from featherbox.tools.ocr import logic
-from featherbox_kit.ocr.layout import Item
-
-PHRASE = "Atenção: a reunião de manutenção começa às 14h."
-SECOND = "Preço total: R$ 1.234,56 — não há exceções."
+from .test_logic import draw
 
 
-def draw(path: Path, lines=(PHRASE, SECOND), size=30, fg="black", bg="white"):
-    from PIL import Image, ImageDraw, ImageFont
-
-    fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / "arial.ttf"
-    font = ImageFont.truetype(str(fonts), size) if fonts.is_file() else ImageFont.load_default(size)
-    width = int(max(font.getlength(line) for line in lines)) + 80
-    image = Image.new("RGB", (width, int(len(lines) * size * 1.7) + 60), bg)
-    pen = ImageDraw.Draw(image)
-    for index, line in enumerate(lines):
-        pen.text((40, 30 + index * size * 1.7), line, font=font, fill=fg)
-    image.save(path)
-    return image
-
-
-def test_output_formats():
-    documents = [
-        logic.Document("a.png", [logic.Page([Item("oi", 0.5, 0, 0, 10, 10)], 0, 20, 20)]),
-        logic.Document("b.png", error="b.png: imagem corrompida"),
-    ]
-    text = logic.to_text(documents)
-    assert text == "=== a.png ===\noi\n\n=== b.png ===\n[b.png: imagem corrompida]\n"
-    data = json.loads(logic.to_json(documents))
-    assert data[0]["paginas"][0]["trechos"][0] == {
-        "texto": "oi",
-        "confianca": 0.5,
-        "caixa": [0, 0, 10, 10],
-    }
-    assert logic.statistics(documents) == (1, 1)
-    with pytest.raises(logic.OcrError):
-        logic.to_text(documents, "colunas")
-
-
-# -- tela ------------------------------------------------------------------------
 @pytest.fixture
 def loop():
     loop = asyncio.new_event_loop()
