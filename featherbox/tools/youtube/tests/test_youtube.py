@@ -1,5 +1,9 @@
-"""Nenhum teste usa a rede: o yt-dlp é substituído por um cliente falso."""
+"""Nenhum teste acessa a internet: o yt-dlp é trocado por um cliente falso ou, com o ffmpeg
+instalado, baixa de verdade um arquivo de um servidor local."""
 
+import functools
+import http.server
+import subprocess
 import sys
 import threading
 import types
@@ -147,6 +151,82 @@ def test_cancel(tmp_path, fake_client):
     with pytest.raises(logic.Cancelled):
         logic.run(logic.Job(URL), tmp_path, cancel=cancel)
     assert not list(tmp_path.iterdir())
+
+
+FFMPEG = logic.find_program("ffmpeg")
+
+
+@pytest.fixture(name="local_video")
+def local_video_fixture(tmp_path, monkeypatch):
+    """yt-dlp real, com o link do YouTube desviado para um vídeo servido por este computador."""
+    if not FFMPEG:
+        pytest.skip("ffmpeg não instalado")
+    yt_dlp = pytest.importorskip("yt_dlp")
+    folder = tmp_path / "servidor"
+    folder.mkdir()
+    command = [FFMPEG, "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10"]
+    command += ["-f", "lavfi", "-i", "sine=frequency=440", "-t", "2", "-pix_fmt", "yuv420p"]
+    subprocess.run([*command, str(folder / "clipe.mp4")], check=True)
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), functools.partial(Handler, directory=str(folder))
+    )
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    address = f"http://127.0.0.1:{server.server_port}/clipe.mp4"
+
+    class Client(yt_dlp.YoutubeDL):
+        def extract_info(self, url, *args, **options):
+            assert url == URL
+            return super().extract_info(address, *args, **options)
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", Client)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    yield folder / "clipe.mp4"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("mode,codecs", [("video", {"h264", "aac"}), ("audio", {"mp3"})])
+def test_real_download_from_a_local_server(tmp_path, local_video, mode, codecs):
+    folder = tmp_path / "saida"
+    folder.mkdir()
+    outcome = logic.run(logic.Job(URL, mode), folder)
+    assert outcome.name == ("clipe.mp4" if mode == "video" else "clipe.mp3")
+    probe = [logic.find_program("ffprobe"), "-v", "error", "-show_entries", "stream=codec_name"]
+    found = subprocess.run(
+        [*probe, "-of", "csv=p=0", str(outcome.path)], capture_output=True, text=True, check=True
+    )
+    assert {line.strip(",") for line in found.stdout.split()} == codecs
+
+
+@pytest.mark.parametrize("mode", ["video", "audio"])
+def test_only_the_downloaded_file_is_opened(tmp_path, local_video, mode):
+    folder = tmp_path / "saida"
+    folder.mkdir()
+    tone = ["-f", "lavfi", "-i", "sine=duration=1", "-c:a", "aac"]
+    subprocess.run([FFMPEG, "-loglevel", "error", *tone, str(folder / "outro.ts")], check=True)
+    local_video.write_text("ffconcat version 1.0\nfile outro.ts\n", "utf-8", newline="\n")
+    with pytest.raises(logic.DownloadError):
+        logic.run(logic.Job(URL, mode), folder)
+    assert not list(folder.glob("*.mp3"))
+
+
+def test_every_ffmpeg_step_has_the_input_limits(tmp_path):
+    """Uma etapa nova no yt-dlp precisa entrar na lista, se a ferramenta puder usá-la."""
+    ffmpeg = pytest.importorskip("yt_dlp.postprocessor.ffmpeg")
+    limited = logic.options(logic.Job(URL), tmp_path, "ffmpeg", {})["postprocessor_args"]
+    steps = {
+        value.pp_key().lower()
+        for name, value in vars(ffmpeg).items()
+        if name.startswith("FFmpeg") and name.endswith("PP") and "Fixup" in name
+    }
+    assert steps - {"fixup"} | {"merger", "extractaudio", "videoremuxer", "metadata"} == {
+        key.removesuffix("+ffmpeg_i") for key in limited
+    }
 
 
 @pytest.fixture

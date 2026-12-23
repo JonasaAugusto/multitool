@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from featherbox.core.media import INPUT_LIMITS
+
 INSTALL_FFMPEG = "winget install --id Gyan.FFmpeg -e"
 INSTALL_DENO = "winget install --id DenoLand.Deno -e"
 VIDEO, AUDIO = "video", "audio"
@@ -26,6 +28,19 @@ _HOSTS = frozenset(
         "youtube-nocookie.com",
         "www.youtube-nocookie.com",
     )
+)
+# Etapas do yt-dlp que abrem com o ffmpeg o arquivo baixado: ele só pode ler aquele arquivo.
+_FFMPEG_STEPS = (
+    "merger",
+    "extractaudio",
+    "videoremuxer",
+    "metadata",
+    "fixupm4a",
+    "fixupm3u8",
+    "fixupduplicatemoov",
+    "fixupstretched",
+    "fixuptimestamp",
+    "fixupduration",
 )
 _ID = re.compile(r"[A-Za-z0-9_-]{11}")
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -121,6 +136,7 @@ def options(job: Job, folder: Path, ffmpeg: str, runtimes: dict[str, Any]) -> di
         "outtmpl": {"default": "saida.%(ext)s"},
         "paths": {"home": str(folder)},
         "ffmpeg_location": ffmpeg,
+        "postprocessor_args": {f"{step}+ffmpeg_i": list(INPUT_LIMITS) for step in _FFMPEG_STEPS},
         "js_runtimes": runtimes,
         "noplaylist": True,
         "cachedir": False,  # nada fica guardado fora da pasta temporária
