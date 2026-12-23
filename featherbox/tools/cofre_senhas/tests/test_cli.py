@@ -223,6 +223,26 @@ def test_wrong_password_stops_every_command(run, saved, arguments):
     assert code == 1 and out == "" and _digest(saved) == before
 
 
+# -- trocar a senha-mestra ----------------------------------------------------------
+def test_change_password(run, saved):
+    entries, new = _entries(saved), "outra senha fictícia"
+    code, out, err = run(["trocar-senha", "--dados", saved], [MASTER, new, new])
+    assert code == 0 and out == "" and "cópias antigas" in err
+    assert _entries(saved, new) == entries
+    with pytest.raises(VaultError):
+        _entries(saved)
+
+
+@pytest.mark.parametrize(
+    "secrets",
+    [["errada-de-teste"], [MASTER, "curta", "curta"], [MASTER, "outra senha 1", "outra senha 2"]],
+)
+def test_refused_change_keeps_the_file(run, saved, secrets):
+    before = _digest(saved)
+    assert run(["trocar-senha", "--dados", saved], secrets)[0] == 1
+    assert _digest(saved) == before
+
+
 # -- senhas sem eco -----------------------------------------------------------------
 def test_password_that_would_be_echoed_is_refused(monkeypatch):
     """Sem como desligar o eco, o getpass avisa e lê mostrando; o cofre recusa."""

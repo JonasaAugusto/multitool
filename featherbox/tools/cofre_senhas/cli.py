@@ -212,6 +212,19 @@ def _delete(args: argparse.Namespace) -> int:
     return 0
 
 
+def _change_password(args: argparse.Namespace) -> int:
+    vault = _existing(args)
+    current = _secret("Senha-mestra atual: ")
+    vault.unlock(current)  # antes de pedir a nova, para um engano aparecer logo
+    print(
+        "Atenção: cópias antigas do arquivo continuam abrindo com a senha antiga.",
+        file=sys.stderr,
+    )
+    vault.change_password(current, _new_master())
+    print("Senha-mestra trocada.", file=sys.stderr)
+    return 0
+
+
 # -- opções -------------------------------------------------------------------------
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -265,6 +278,8 @@ def _parser() -> argparse.ArgumentParser:
 
     delete = command("excluir", _delete, "exclui um item de vez, depois de confirmar")
     delete.add_argument("item", help="id ou título")
+
+    command("trocar-senha", _change_password, "troca a senha-mestra")
     return parser
 
 
