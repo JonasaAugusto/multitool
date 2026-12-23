@@ -263,6 +263,23 @@ O caminho entregue é parcial, na pasta do destino; o nome final só aparece se 
 Sem `replace=True`, um arquivo existente levanta `FileExistsError`. Nos demais casos, use `create` ou
 `writing`.
 
+### Arquivos do usuário
+
+Nenhuma ferramenta altera, move, renomeia ou apaga o arquivo original: o resultado é sempre um
+arquivo novo.
+
+**A única exceção é a futura ferramenta de renomear em lote**, porque renomear uma cópia não
+resolveria o problema. Ela, e só ela, pode mexer nos arquivos no lugar, e apenas se:
+
+- a tela mostrar antes a prévia completa, com o nome atual e o novo de cada arquivo;
+- nada mudar sem um clique dado depois dessa prévia; se a pasta mudou nesse meio-tempo, a prévia é
+  refeita;
+- der para desfazer a última renomeação;
+- nenhum arquivo for sobrescrito: conflito de nome é apontado na prévia e barra a operação;
+- só o nome mudar, nunca o conteúdo nem a pasta.
+
+Outra ferramenta que precise disso exige mudar este contrato antes do código.
+
 ## O kit
 
 `featherbox_kit` acompanha a ferramenta exportada, só com os módulos que ela usa.
