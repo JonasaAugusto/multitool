@@ -190,6 +190,17 @@ Publicar apenas o código-fonte deste repositório não distribui nenhuma dessas
   convertidas para JSON por ele. O aviso de direitos está em `licencas\\comuns\\Unicode-3.0.txt`.
 - **Apache-2.0**: os arquivos `NOTICE` existentes são copiados junto com as licenças.
 
+## Modelos baixados a pedido do usuário
+
+Nenhum destes modelos acompanha o app, nem no executável nem na exportação de uma ferramenta: cada
+um só é baixado quando o usuário pede. A licença é a que o autor deu aos pesos. Nas conversões de
+terceiros, quem converteu só mudou o formato do arquivo.
+
+| Modelo | Autor | Licença dos pesos | Origem e revisão | Usado por |
+|---|---|---|---|---|
+| Whisper large-v3 | OpenAI | MIT no [repositório do autor](https://github.com/openai/whisper); a página da OpenAI no Hugging Face indica Apache-2.0 | conversão de terceiro para CTranslate2: [Systran/faster-whisper-large-v3](https://huggingface.co/Systran/faster-whisper-large-v3/tree/edaa852ec7e145841d8ffdb056a99866b5f0a478) @ `edaa852e` | transcricao |
+| multilingual-e5-small | Liang Wang e outros (intfloat) | MIT | do autor: [intfloat/multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3) @ `614241f6` | busca inteligente |
+
 ## O que não é distribuído
 
 - Bibliotecas **NVIDIA**: a `cudnn64_9.dll` presente no wheel do CTranslate2 e qualquer outra são
@@ -197,8 +208,7 @@ Publicar apenas o código-fonte deste repositório não distribui nenhuma dessas
 - **FFmpeg**: a DLL (LGPL) embutida no OpenCV é excluída. Para áudio e vídeo o app chama o ffmpeg
   que o próprio usuário instalou; ele não acompanha o app.
 - Teclado virtual do Qt (GPL) e as fontes de exemplo do ReportLab.
-- Modelos baixados sob demanda: Whisper large-v3 convertido pela Systran (MIT) e
-  multilingual-e5-small (MIT).
+- Modelos da seção anterior: são baixados pelo usuário e não acompanham o app.
 
 PySide6-Fluent-Widgets (GPLv3) e PyMuPDF (AGPL) não são usados.
 """
