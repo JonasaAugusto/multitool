@@ -8,7 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -32,6 +36,39 @@ class InputError(ValueError):
 
 class ResponseError(ValueError):
     """A resposta não está no formato do serviço."""
+
+
+# Quem registra o endereço ou o pedido. O filtro de um logger não vale para os filhos dele.
+_LOGGERS = (
+    "httpx",
+    "httpcore",
+    "httpcore.connection",
+    "httpcore.http11",
+    "httpcore.http2",
+    "httpcore.proxy",
+    "httpcore.socks",
+)
+_checking: ContextVar[bool] = ContextVar("senha_vazada_checking", default=False)
+
+
+def _not_ours(record: logging.LogRecord) -> bool:
+    return not _checking.get()
+
+
+@contextmanager
+def _quiet() -> Iterator[None]:
+    """Descarta os registros desta consulta: a URL traz o prefixo.
+
+    A marca é do contexto da tarefa, então os pedidos do resto do programa seguem registrados. O
+    filtro fica instalado, para uma consulta que termina não expor outra ainda em andamento.
+    """
+    for name in _LOGGERS:
+        logging.getLogger(name).addFilter(_not_ours)  # repetir não duplica
+    token = _checking.set(True)
+    try:
+        yield
+    finally:
+        _checking.reset(token)
 
 
 class State(StrEnum):
@@ -96,8 +133,9 @@ async def check(
     """
     prefix, suffix = split_hash(password)
     try:
-        async with asyncio.timeout(timeout):
-            body = await _download(base_url + prefix, transport, timeout)
+        with _quiet():
+            async with asyncio.timeout(timeout):
+                body = await _download(base_url + prefix, transport, timeout)
         count = count_in(body, suffix)
     except ResponseError as error:
         return Result(State.UNVERIFIED, reason=str(error))

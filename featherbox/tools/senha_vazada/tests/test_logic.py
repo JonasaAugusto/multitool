@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import hashlib
+import logging
 import socket
 import threading
 
@@ -280,3 +281,35 @@ def test_empty_password_makes_no_request(serve):
     with pytest.raises(logic.InputError):
         check(server, "")
     assert server.close() == []
+
+
+@pytest.mark.parametrize("answer", [http(FOUND), http("erro", "503 X"), b""])
+def test_nothing_about_the_password_is_logged(serve, caplog, answer):
+    server = serve(answer)
+    with caplog.at_level(logging.DEBUG):
+        check(server)
+    logged = "\n".join(f"{r.getMessage()} {r.args} {r.exc_text}" for r in caplog.records).lower()
+    assert "range" not in logged and PREFIX.lower() not in logged
+    assert not [trace for trace in traces(PASSWORD) if trace in logged]
+
+
+def test_other_requests_are_still_logged_even_during_a_check(serve, caplog):
+    ours, other = serve(http(FOUND)), serve(http("ok"))
+
+    async def scenario():
+        async with httpx.AsyncClient() as client:
+            await asyncio.gather(
+                logic.check(PASSWORD, base_url=ours.url), client.get(f"http://{other.host}/outro")
+            )
+
+    with caplog.at_level(logging.DEBUG):
+        asyncio.run(scenario())
+    assert "/outro" in caplog.text and any(r.name == "httpcore.http11" for r in caplog.records)
+    assert PREFIX not in caplog.text
+
+
+def test_every_logger_of_the_http_libraries_is_covered(serve):
+    check(serve(http(FOUND)))
+    names = [n for n in logging.root.manager.loggerDict if n.split(".")[0] in ("httpx", "httpcore")]
+    loud = [n for n in names if isinstance(logging.root.manager.loggerDict[n], logging.Logger)]
+    assert loud and not [n for n in loud if logic._not_ours not in logging.getLogger(n).filters]
