@@ -15,8 +15,7 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem,
 )
 
-from featherbox.tools.file_metadata import logic
-from featherbox.ui.api import (
+from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
     SaveButton,
@@ -26,6 +25,8 @@ from featherbox.ui.api import (
     muted,
     row,
 )
+
+from . import logic
 
 MAX_FILES = 200
 
@@ -153,3 +154,11 @@ class MetadataPage(ToolPage):
         name = f"metadados-{time.strftime('%Y%m%d-%H%M%S')}.json"
         self.save.set_artifact(self.ctx.files.create(name, logic.export_json(self.reports)))
         self.status.show_message("JSON gerado (ainda não salvo).")
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    raise SystemExit(
+        run_page(MetadataPage, StandaloneContext("file_metadata"), title="Extrator de metadados")
+    )
