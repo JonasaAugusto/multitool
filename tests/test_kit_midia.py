@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -395,6 +396,40 @@ def test_failure_in_the_progress_callback_ends_ffmpeg(tools, started):
     with pytest.raises(RuntimeError):
         media.run(tools, [*SLOW, "-f", "null", "-"], total=30, on_progress=fail)
     assert started[0].poll() is not None
+
+
+# Programa que usa o kit e avisa o número do processo do ffmpeg quando o trabalho começa.
+APP = """
+import subprocess, sys
+from featherbox_kit import media
+opened = []
+original = subprocess.Popen
+def spy(*args, **options):
+    opened.append(original(*args, **options))
+    return opened[-1]
+subprocess.Popen = spy
+tell = lambda _: print(opened[0].pid, flush=True)
+media.run(media.find_tools(), sys.argv[1:], total=30, on_progress=tell)
+"""
+
+
+@needs_ffmpeg
+@pytest.mark.skipif(os.name != "nt", reason="a proteção usa um recurso do Windows")
+def test_ffmpeg_does_not_outlive_a_crashed_app(tmp_path):
+    root = Path(media.__file__).parents[1]
+    target = tmp_path / "saída.mkv"
+    command = [sys.executable, "-c", APP, *SLOW, "-c:v", "mpeg4", str(target)]
+    with subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE) as app:
+        pid = int(app.stdout.readline())
+        running = {number: name for number, _, name in media._processes()}
+        app.kill()
+    assert running[pid].lower().startswith("ffmpeg")
+    limit = time.monotonic() + 5
+    while (alive := pid in {n for n, _, _ in media._processes()}) and time.monotonic() < limit:
+        time.sleep(0.1)
+    if alive:
+        os.kill(pid, 9)
+    assert not alive
 
 
 @needs_ffmpeg
