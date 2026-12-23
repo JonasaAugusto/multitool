@@ -193,7 +193,8 @@ def split_domain(name: str) -> Domain:
     found = _extractor()(name[:MAX_HOST])
     subdomains = tuple(part for part in found.subdomain.split(".") if part)
     registered = f"{found.domain}.{found.suffix}" if found.domain and found.suffix else ""
-    return Domain(registered, found.domain, subdomains, found.suffix, found.is_private)
+    shared = found.suffix != found.registry_suffix  # "github.io" fica abaixo de "io"
+    return Domain(registered, found.domain, subdomains, found.suffix, shared)
 
 
 def refang(text: str) -> str:
