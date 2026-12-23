@@ -22,6 +22,7 @@ Python a partir do lock.
 | [click](https://pypi.org/project/click/8.5.1/) | 8.5.1 | BSD-3-Clause | não |
 | [colorama](https://pypi.org/project/colorama/0.4.6/) | 0.4.6 | BSD-3-Clause | sim |
 | [colorlog](https://pypi.org/project/colorlog/6.12.0/) | 6.12.0 | MIT | sim |
+| [confusable-homoglyphs](https://pypi.org/project/confusable-homoglyphs/3.3.1/) | 3.3.1 | MIT | sim |
 | [cryptography](https://pypi.org/project/cryptography/50.0.2/) | 50.0.2 | Apache-2.0 OR BSD-3-Clause | sim |
 | [ctranslate2](https://pypi.org/project/ctranslate2/4.9.0/) | 4.9.0 | MIT | sim |
 | [duckdb](https://pypi.org/project/duckdb/2.0.0/) | 2.0.0 | MIT | sim |
@@ -79,6 +80,7 @@ Python a partir do lock.
 | [rapidocr](https://pypi.org/project/rapidocr/3.10.0/) | 3.10.0 | Apache-2.0 | sim |
 | [reportlab](https://pypi.org/project/reportlab/5.1.0/) | 5.1.0 | BSD-3-Clause | sim |
 | [requests](https://pypi.org/project/requests/2.34.2/) | 2.34.2 | Apache-2.0 | sim |
+| [requests-file](https://pypi.org/project/requests-file/3.0.1/) | 3.0.1 | Apache-2.0 | sim |
 | [requests-oauthlib](https://pypi.org/project/requests-oauthlib/2.0.0/) | 2.0.0 | ISC | sim |
 | [segno](https://pypi.org/project/segno/1.6.6/) | 1.6.6 | BSD-3-Clause | sim |
 | [sentencepiece](https://pypi.org/project/sentencepiece/0.2.2/) | 0.2.2 | Apache-2.0 | sim |
@@ -86,6 +88,7 @@ Python a partir do lock.
 | [shiboken6](https://pypi.org/project/shiboken6/6.12.0/) | 6.12.0 | LGPL-3.0-only (o wheel também é oferecido sob GPL ou comercial; aqui vale a LGPL) | sim |
 | [six](https://pypi.org/project/six/1.17.0/) | 1.17.0 | MIT | não |
 | [tinytag](https://pypi.org/project/tinytag/2.3.2/) | 2.3.2 | MIT | sim |
+| [tldextract](https://pypi.org/project/tldextract/5.4.0/) | 5.4.0 | BSD-3-Clause | sim |
 | [tokenizers](https://pypi.org/project/tokenizers/0.23.3/) | 0.23.3 | Apache-2.0 | sim |
 | [tqdm](https://pypi.org/project/tqdm/4.70.1/) | 4.70.1 | MPL-2.0 AND MIT | sim |
 | [truststore](https://pypi.org/project/truststore/0.10.5/) | 0.10.5 | MIT | sim |

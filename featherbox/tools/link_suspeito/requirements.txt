@@ -1,0 +1,2 @@
+tldextract==5.4.0
+confusable-homoglyphs==3.3.1
