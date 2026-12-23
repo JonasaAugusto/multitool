@@ -328,6 +328,41 @@ def run(
     return text
 
 
+def frame(
+    tools: Tools,
+    source: Path,
+    seconds: float,
+    cancel: threading.Event | None = None,
+    *,
+    filters: str = "",
+    cwd: Path | None = None,
+    max_side: int = 480,
+) -> bytes:
+    """Quadro do instante ``seconds``, contado do começo do arquivo, em PNG de até ``max_side``.
+
+    ``filters`` são filtros de vídeo do ffmpeg, aplicados antes de reduzir. Para eles, o quadro está
+    no instante zero. O texto é interpretado pelo ffmpeg: não ponha nele nada que venha do arquivo.
+    """
+    source = _existing(source)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise MediaError("O instante escolhido não é válido.")
+    side = max(16, int(max_side))
+    shrink = f"scale=w='min(iw,{side})':h='min(ih,{side})':force_original_aspect_ratio=decrease"
+    arguments = [
+        *input_arguments(source, "-ss", f"{seconds:.6f}"),
+        *("-map", "0:V:0", "-frames:v", "1", "-vf", f"{filters},{shrink}" if filters else shrink),
+        *("-c:v", "png", "-f", "image2pipe", "pipe:1"),
+    ]
+    options = ["-nostdin", "-hide_banner", "-nostats", "-loglevel", "error"]
+    command = [tools.ffmpeg, *options, *arguments]
+    result = _execute(command, cancel, timeout=_QUERY_SECONDS, cwd=cwd)
+    if result.returncode:
+        raise MediaError(_explain(result.stderr.strip(), arguments))
+    if not result.stdout:
+        raise MediaError("Não há imagem nesse instante do vídeo.")
+    return result.stdout
+
+
 def _explain(log: str, arguments: Sequence[str]) -> str:
     if "No space left" in log:
         return "Não há espaço em disco suficiente."

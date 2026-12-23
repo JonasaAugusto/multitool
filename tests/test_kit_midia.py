@@ -514,3 +514,63 @@ def test_verbose_log_has_what_filters_report(tools, clip):
     log = media.run(tools, args, verbose=True)
     assert "mean_volume" in log and "out_time" not in log
     assert "mean_volume" not in media.run(tools, args)
+
+
+# -- prévia -------------------------------------------------------------------
+def png_size(data: bytes) -> tuple[int, int]:
+    assert data.startswith(b"\x89PNG\r\n\x1a\n") and data.endswith(b"IEND\xaeB`\x82")
+    return int.from_bytes(data[16:20]), int.from_bytes(data[20:24])
+
+
+@needs_ffmpeg
+def test_frame_is_a_png_no_larger_than_asked(tools, clip, tmp_path):
+    assert png_size(media.frame(tools, clip, 0)) == (320, 180)  # nunca amplia
+    assert png_size(media.frame(tools, clip, 0.5, max_side=100)) == (100, 56)
+    ffmpeg("-display_rotation", 90, "-i", clip, "-c", "copy", tmp_path / "em pé.mp4")
+    assert png_size(media.frame(tools, tmp_path / "em pé.mp4", 0, max_side=160)) == (90, 160)
+
+
+@needs_ffmpeg
+def test_frame_is_the_one_at_the_asked_time(tools, tmp_path):
+    """Preto no primeiro segundo e branco no segundo, num arquivo que não começa em zero."""
+    path = tmp_path / "duas cores.ts"
+    colors = "color=black:s=64x64:d=1[a];color=white:s=64x64:d=1[b];[a][b]concat"
+    ffmpeg("-filter_complex", colors, "-c:v", "mpeg2video", "-g", "5", path)
+    level = []
+    for seconds in (0.9, 1.1):
+        image = tmp_path / f"{seconds}.png"
+        image.write_bytes(media.frame(tools, path, seconds))
+        gray = ["-vf", "scale=1:1,format=gray", "-f", "rawvideo", tmp_path / "ponto"]
+        ffmpeg("-i", image, *gray)
+        level.append((tmp_path / "ponto").read_bytes()[0])
+    assert level[0] < 30 and level[1] > 220
+
+
+@needs_ffmpeg
+def test_frame_applies_filters_before_shrinking(tools, clip):
+    assert png_size(media.frame(tools, clip, 0, filters="crop=100:180", max_side=90)) == (50, 90)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("seconds", [5, -1, float("nan"), float("inf")])
+def test_frame_outside_the_video_is_refused(tools, clip, seconds):
+    with pytest.raises(media.MediaError, match="instante"):
+        media.frame(tools, clip, seconds)
+
+
+@needs_ffmpeg
+def test_frame_refuses_sound_and_disguised_list(tools, tmp_path, disguised):
+    ffmpeg(*tone(), tmp_path / "som.wav")
+    with pytest.raises(media.MediaError, match="não tem a faixa"):
+        media.frame(tools, tmp_path / "som.wav", 0)
+    with pytest.raises(media.MediaError, match="aceito"):
+        media.frame(tools, disguised, 0)
+
+
+@needs_ffmpeg
+def test_frame_can_be_cancelled(tools, clip, started):
+    cancel = threading.Event()
+    threading.Timer(0.3, cancel.set).start()
+    with pytest.raises(media.MediaCancelled):  # o filtro repete o quadro por horas
+        media.frame(tools, clip, 0, cancel, filters="loop=-1:1,trim=start=99999")
+    assert started[0].poll() is not None
