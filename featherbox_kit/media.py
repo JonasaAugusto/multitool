@@ -6,11 +6,14 @@ ffmpeg abrir aquele arquivo. As funções bloqueiam: chame fora da thread da int
 
 from __future__ import annotations
 
+import json
+import math
 import re
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from .programs import (
     ProgramCancelled,
@@ -23,6 +26,25 @@ from .programs import (
 
 INSTALL_FFMPEG = "winget install --id Gyan.FFmpeg -e"
 _QUERY_SECONDS = 60
+MAX_STREAMS = 64
+MAX_SECONDS = 24 * 3600
+
+# Leitores aceitos. De fora ficam os que abrem outros arquivos a partir de uma lista (concat, hls,
+# dash, image2): um texto "ffconcat" com nome de vídeo passaria só pelo limite de protocolos.
+_FORMATS = (
+    "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,asf,flv,"
+    "wav,mp3,flac,ogg,aac,aiff,amr,w64"
+)
+_SAFE = ("-protocol_whitelist", "file", "-format_whitelist", _FORMATS)
+_DETAILS = (
+    "format=format_name,start_time,duration"
+    ":stream=index,codec_type,codec_name,start_time,width,height,pix_fmt,color_transfer,"
+    "channels,sample_rate"
+    ":stream_disposition=attached_pic,timed_thumbnails"
+    ":stream_tags=language:stream_side_data=rotation"
+)
+_HDR = ("smpte2084", "arib-std-b67")  # PQ e HLG
+_UNREADABLE = "O arquivo está corrompido ou não é um áudio ou vídeo aceito."
 
 
 class MediaError(Exception):
@@ -37,6 +59,42 @@ class MediaCancelled(MediaError):
 class Tools:
     ffmpeg: str
     ffprobe: str
+
+
+@dataclass(frozen=True)
+class Stream:
+    index: int
+    kind: str  # video, audio, subtitle, data...
+    codec: str
+    start: float
+    width: int  # já com a rotação aplicada, como aparece na tela
+    height: int
+    rotation: int  # de 0 a 359, no sentido anti-horário; o ffmpeg já a aplica ao decodificar
+    pix_fmt: str
+    hdr: bool
+    attached_pic: bool  # capa ou miniatura, e não vídeo
+    channels: int
+    sample_rate: int
+    language: str  # vazio se não informado
+
+
+@dataclass(frozen=True)
+class Info:
+    path: Path
+    container: str  # nomes do ffmpeg, como "mov,mp4,m4a,3gp,3g2,mj2"
+    start: float
+    duration: float
+    size: int
+    streams: tuple[Stream, ...]
+
+    @property
+    def video(self) -> Stream | None:
+        """A primeira faixa de vídeo que não é capa."""
+        return next((s for s in self.streams if s.kind == "video" and not s.attached_pic), None)
+
+    @property
+    def audios(self) -> tuple[Stream, ...]:
+        return tuple(s for s in self.streams if s.kind == "audio")
 
 
 # -- programas ----------------------------------------------------------------
@@ -79,3 +137,97 @@ def _execute(
         raise MediaCancelled("Operação cancelada.") from None
     except ProgramError as error:
         raise MediaError(str(error)) from error
+
+
+# -- leitura ------------------------------------------------------------------
+def input_arguments(source: Path, *before: str) -> list[str]:
+    """Argumentos para abrir ``source``, com as opções de ``before`` valendo só para esta entrada.
+
+    Use sempre, em vez de escrever "-i": é o que impede o arquivo de abrir outros ou a rede. O
+    caminho absoluto evita que um nome iniciado por "-" seja lido como opção.
+    """
+    return [*_SAFE, *before, "-i", str(Path(source).resolve())]
+
+
+def probe(tools: Tools, source: Path, cancel: threading.Event | None = None) -> Info:
+    """Lê contêiner, duração e faixas, sem decodificar."""
+    source = _existing(source)
+    args = [tools.ffprobe, "-v", "error", "-show_entries", _DETAILS, "-of", "json"]
+    result = _execute([*args, *input_arguments(source)], cancel, timeout=_QUERY_SECONDS)
+    try:
+        data = json.loads(result.stdout.decode("utf-8", "replace"))
+    except ValueError:
+        data = {}
+    tracks = data.get("streams")
+    if result.returncode or not tracks:
+        raise MediaError(_UNREADABLE)
+    if len(tracks) > MAX_STREAMS:
+        raise MediaError(f"O arquivo tem {len(tracks)} faixas; o limite é {MAX_STREAMS}.")
+    details = data.get("format", {})
+    duration = _number(details.get("duration"))
+    if duration is None or duration <= 0:
+        raise MediaError(
+            "O arquivo não informa uma duração válida. Converta-o para outro formato e tente de "
+            "novo."
+        )
+    if duration > MAX_SECONDS:
+        raise MediaError("O arquivo diz ter mais de 24 horas, e esse é o limite.")
+    return Info(
+        path=source,
+        container=str(details.get("format_name", "")),
+        start=_number(details.get("start_time")) or 0.0,
+        duration=duration,
+        size=source.stat().st_size,
+        streams=tuple(_stream(track) for track in tracks),
+    )
+
+
+def _existing(source: Path) -> Path:
+    source = Path(source).resolve()
+    if source.is_dir():
+        raise MediaError("Isto é uma pasta. Escolha um arquivo de áudio ou vídeo.")
+    if not source.is_file():
+        raise MediaError("O arquivo não foi encontrado.")
+    if not source.stat().st_size:
+        raise MediaError("O arquivo está vazio.")
+    return source
+
+
+def _stream(track: dict[str, Any]) -> Stream:
+    sides = (side.get("rotation") for side in track.get("side_data_list", ()))
+    turn = next((n for n in map(_number, sides) if n is not None), 0.0)
+    rotation = round(turn) % 360
+    width, height = _count(track.get("width")), _count(track.get("height"))
+    if rotation in (90, 270):
+        width, height = height, width
+    marks = track.get("disposition", {})
+    language = str(track.get("tags", {}).get("language", ""))
+    valid = re.fullmatch(r"[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8}){0,4}", language)
+    return Stream(
+        index=_count(track.get("index")),
+        kind=str(track.get("codec_type", "")),
+        codec=str(track.get("codec_name", "")),
+        start=_number(track.get("start_time")) or 0.0,
+        width=width,
+        height=height,
+        rotation=rotation,
+        pix_fmt=str(track.get("pix_fmt", "")),
+        hdr=track.get("color_transfer") in _HDR,
+        attached_pic=bool(marks.get("attached_pic") or marks.get("timed_thumbnails")),
+        channels=_count(track.get("channels")),
+        sample_rate=_count(track.get("sample_rate")),
+        language=language if valid and language != "und" else "",
+    )
+
+
+def _number(value: Any) -> float | None:
+    """Número finito, ou None: o texto vem do arquivo e pode ser qualquer coisa."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _count(value: Any) -> int:
+    return max(0, int(_number(value) or 0))
