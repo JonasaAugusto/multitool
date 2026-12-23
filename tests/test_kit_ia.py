@@ -22,9 +22,11 @@ from featherbox_kit.ai import (
     AIResponseError,
     AuthError,
     ChatResult,
+    MissingKeyError,
     RateLimitError,
     Usage,
     ask_json,
+    require_key,
 )
 from featherbox_kit.deepseek import DeepSeekClient
 
@@ -237,3 +239,11 @@ def test_dependency_table_matches_project():
         "qt_material",
     }
     assert set(table.values()) <= pinned
+
+
+# -- chave e opções da linha de comando ----------------------------------------
+def test_require_key():
+    with pytest.raises(MissingKeyError, match="^Configure a chave.$"):
+        require_key(DeepSeekClient(lambda: ""), "Configure a chave.")
+    require_key(DeepSeekClient(lambda: KEY), "x")
+    require_key(FakeAI("{}"), "x")  # outro fornecedor não precisa ter has_key

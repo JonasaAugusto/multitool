@@ -66,6 +66,15 @@ class AIClient(Protocol):
         ...
 
 
+def require_key(client: AIClient, message: str) -> None:
+    """Levanta ``MissingKeyError(message)`` se o cliente informa, em ``has_key``, que falta a chave.
+
+    ``has_key`` é opcional: um cliente sem esse atributo passa.
+    """
+    if not getattr(client, "has_key", True):
+        raise MissingKeyError(message)
+
+
 @dataclass(frozen=True)
 class JsonResult:
     data: Any
