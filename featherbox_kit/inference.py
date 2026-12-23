@@ -50,12 +50,12 @@ def open_session(path: Path, *, threads: int) -> InferenceSession:
         return onnxruntime.InferenceSession(
             str(path), sess_options=options, providers=["CPUExecutionProvider"]
         )
-    except ImportError:
-        raise
     except Exception as error:  # os do onnxruntime só têm Exception em comum e citam o caminho
         if is_out_of_memory(error):
             message = f"Faltou memória para abrir o modelo {path.name}."
             raise InferenceError(message) from MemoryError()
+        if isinstance(error, ImportError):
+            raise  # falta o pacote: não é problema do modelo
         message = f"O modelo {path.name} está corrompido ou não é compatível. Baixe-o de novo."
         raise InferenceError(message) from None
 
@@ -89,10 +89,79 @@ def available_memory() -> int | None:
     return free if free > 0 else None
 
 
+class _JobLimits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    _fields_ = [
+        ("times", ctypes.c_int64 * 2),
+        ("flags", ctypes.c_uint32),
+        ("working_set", ctypes.c_size_t * 2),
+        ("active", ctypes.c_uint32),
+        ("affinity", ctypes.c_size_t),
+        ("priority", ctypes.c_uint32 * 2),
+        ("counters", ctypes.c_uint64 * 6),
+        ("process_memory", ctypes.c_size_t),
+        ("job_memory", ctypes.c_size_t),
+        ("peaks", ctypes.c_size_t * 2),
+    ]
+
+
+def limit_memory(limit: int) -> bool:
+    """Põe um teto, em bytes, na memória deste processo; False se o sistema não permitir.
+
+    Chame só dentro do processo filho (o ``target`` de ``run_process``), nunca no app: o teto não
+    pode ser retirado. Chame antes de importar numpy e onnxruntime. Acima do teto, a reserva falha:
+    em geral vira uma exceção que ``is_out_of_memory`` reconhece, mas uma biblioteca nativa pode
+    encerrar o processo, e aí quem chamou ``run_process`` recebe ``ProcessError``.
+
+    O que conta é a memória reservada, maior que a usada. Só importar o numpy já reserva memória
+    para cada núcleo do processador: com 12 núcleos, 350 MB não bastaram.
+    """
+    if sys.platform == "win32":
+        return _limit_with_job(limit)
+    try:
+        import resource
+
+        hard = resource.getrlimit(resource.RLIMIT_AS)[1]
+        if hard != resource.RLIM_INFINITY:
+            limit = min(limit, hard)  # um teto que já existe só pode baixar
+        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+    except (ImportError, AttributeError, ValueError, OSError):
+        return False
+    return True
+
+
+def _limit_with_job(limit: int) -> bool:
+    kernel = ctypes.WinDLL("kernel32")
+    handle, pointer = ctypes.c_void_p, ctypes.c_void_p
+    signatures = {
+        "CreateJobObjectW": (handle, pointer, ctypes.c_wchar_p),
+        "SetInformationJobObject": (ctypes.c_int, handle, ctypes.c_int, pointer, ctypes.c_uint32),
+        "GetCurrentProcess": (handle,),
+        "AssignProcessToJobObject": (ctypes.c_int, handle, handle),
+        "CloseHandle": (ctypes.c_int, handle),
+    }
+    for name, (result, *arguments) in signatures.items():
+        function = getattr(kernel, name)
+        function.restype, function.argtypes = result, arguments
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        return False
+    limits = _JobLimits(flags=0x100, process_memory=limit)  # JOB_OBJECT_LIMIT_PROCESS_MEMORY
+    size = ctypes.sizeof(limits)
+    if kernel.SetInformationJobObject(
+        job, 9, ctypes.byref(limits), size
+    ) and kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess()):
+        return True  # o identificador fica aberto de propósito: vale enquanto o processo viver
+    kernel.CloseHandle(job)
+    return False
+
+
 def is_out_of_memory(error: BaseException) -> bool:
     """Diz se o erro, do Python, do numpy ou do onnxruntime, foi falta de memória."""
     if isinstance(error, MemoryError) or isinstance(error.__cause__, MemoryError):
         return True
+    if isinstance(error, ImportError) and sys.platform == "win32":
+        # A biblioteca não coube no teto. O Python repassa só o texto do Windows, já traduzido.
+        return ctypes.FormatError(1455).strip() in str(error)  # ERROR_COMMITMENT_LIMIT
     if not type(error).__module__.startswith("onnxruntime."):
         return False
     text = str(error).lower()
