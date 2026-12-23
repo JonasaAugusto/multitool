@@ -7,9 +7,10 @@ from typing import Any
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QComboBox, QPlainTextEdit
 
-from featherbox.services.deepseek import DeepSeekError, MissingKeyError
-from featherbox.tools.prompt_assistant import logic
-from featherbox.ui.api import Card, StatusLabel, ToolPage, button, muted, row
+from featherbox_kit.ai import AIError, require_key
+from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
+
+from . import logic
 
 NOTICE = (
     "Ao clicar em Criar prompt, a descrição sai deste computador e vai para a API da DeepSeek. "
@@ -81,16 +82,15 @@ class PromptAssistantPage(ToolPage):
                 self.target.currentData(),
                 self.language.currentData(),
             )
-            client = self.ctx.deepseek
-            if not client.has_key:
-                raise MissingKeyError(NO_KEY)
-        except (logic.PromptError, DeepSeekError) as error:
+            client = self.ctx.ai
+            require_key(client, NO_KEY)
+        except (logic.PromptError, AIError) as error:
             self.status.show_message(str(error), "error")
             return
         self._set_busy(True)
         self.status.show_message("Escrevendo o prompt com a DeepSeek…", "busy")
         self.task = self.ctx.run_async(
-            logic.improve(client, self.ctx.deepseek_model, messages), self._done, self._failed
+            logic.improve(client, self.ctx.ai_model, messages), self._done, self._failed
         )
 
     def _done(self, result: logic.Improved) -> None:
@@ -103,7 +103,7 @@ class PromptAssistantPage(ToolPage):
 
     def _failed(self, error: Exception) -> None:
         self._set_busy(False)
-        if isinstance(error, logic.PromptError | DeepSeekError):
+        if isinstance(error, logic.PromptError | AIError):
             message = str(error)
         else:
             message = f"Erro inesperado ({type(error).__name__})."
@@ -126,3 +126,12 @@ class PromptAssistantPage(ToolPage):
     def shutdown(self) -> None:
         if self.task is not None and not self.task.done():
             self.task.cancel()
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    from .cli import deepseek_client
+
+    context = StandaloneContext("prompt_assistant", ai=deepseek_client())
+    raise SystemExit(run_page(PromptAssistantPage, context, title="Assistente de prompt"))
