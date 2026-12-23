@@ -17,7 +17,7 @@ from PySide6.QtGui import (
 from PySide6.QtSvg import QSvgGenerator
 from PySide6.QtWidgets import QGraphicsScene
 
-from featherbox.tools.project_diagram import logic
+from . import logic
 
 MAX_IMAGE_SIDE = 8000
 MARGIN = 20

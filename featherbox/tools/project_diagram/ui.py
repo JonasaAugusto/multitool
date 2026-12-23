@@ -23,18 +23,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from featherbox.services.deepseek import DeepSeekError
-from featherbox.tools.project_diagram import logic, render, scan
-from featherbox.ui.api import (
-    Card,
-    SaveButton,
-    StatusLabel,
-    ToolPage,
-    button,
-    dialogs,
-    muted,
-    row,
-)
+from featherbox_kit.ai import AIError
+from featherbox_kit.qt import dialogs
+from featherbox_kit.qt.widgets import Card, SaveButton, StatusLabel, ToolPage, button, muted, row
+
+from . import logic, render, scan
 
 _FORMATS = (
     ("md", "Markdown com Mermaid (.md)"),
@@ -230,9 +223,7 @@ class DiagramPage(ToolPage):
         direction = self.text_direction.currentData()
 
         async def call() -> logic.Answer:  # sem IA configurada, o erro chega a _failed
-            return await logic.describe(
-                self.ctx.deepseek, self.ctx.deepseek_model, messages, direction
-            )
+            return await logic.describe(self.ctx.ai, self.ctx.ai_model, messages, direction)
 
         self._busy("Aguardando a DeepSeek…")
         self.task = self.ctx.run_async(call(), self._answered, self._failed)
@@ -256,7 +247,7 @@ class DiagramPage(ToolPage):
 
     def _failed(self, error: Exception) -> None:
         self._idle()
-        known = isinstance(error, logic.DiagramError | DeepSeekError)
+        known = isinstance(error, logic.DiagramError | AIError)
         self.status.show_message(str(error) if known else "Falha ao gerar o diagrama.", "error")
 
     def _show(self, graph: logic.Graph | None) -> None:
@@ -307,3 +298,12 @@ class DiagramPage(ToolPage):
         name = f"diagrama-{time.strftime('%Y%m%d-%H%M%S')}.{fmt}"
         self.save.set_artifact(self.ctx.files.create(name, data))
         self.status.show_message("Arquivo gerado (ainda não salvo).")
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    from .cli import deepseek_client
+
+    context = StandaloneContext("project_diagram", ai=deepseek_client())
+    raise SystemExit(run_page(DiagramPage, context, title="Diagrama de projeto"))
