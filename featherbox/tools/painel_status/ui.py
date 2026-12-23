@@ -8,6 +8,7 @@ from typing import Any
 
 from PySide6.QtWidgets import QFormLayout, QLineEdit, QPlainTextEdit, QVBoxLayout, QWidget
 
+from featherbox_kit.data import MemoryData
 from featherbox_kit.files import FileError
 from featherbox_kit.qt.widgets import (
     Card,
@@ -74,12 +75,11 @@ class PainelStatusPage(ToolPage):
         self.check_button = button("Verificar tudo", "primary", "refresh")
         self.check_button.clicked.connect(lambda: self.check())
         control.body.addLayout(row(self.check_button))
-        control.body.addWidget(
-            muted(
-                "As requisições só saem quando você clica em verificar. Para manter um serviço "
-                "acordado de tempos em tempos, use a ferramenta Ping / Uptime."
-            )
-        )
+        notice = "As requisições só saem quando você clica em verificar."
+        if not isinstance(ctx.data, MemoryData):  # só o Featherbox tem as outras ferramentas
+            notice += " Para manter um serviço acordado de tempos em tempos, "
+            notice += "use a ferramenta Ping / Uptime."
+        control.body.addWidget(muted(notice))
         self.body.addWidget(control)
 
         holder = QWidget()

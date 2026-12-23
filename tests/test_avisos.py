@@ -80,6 +80,20 @@ def test_ping_in_the_app_says_where_to_change_the_interval(qtbot, tool_context, 
     assert "Intervalo: 10 min (ajuste em Configurações)." in texts(page)
 
 
+def test_status_panel_suggests_the_ping_only_in_the_app(qtbot, tool_context, loop):
+    def shown(context) -> bool:
+        page = page_class("painel_status")(context)
+        qtbot.addWidget(page)
+        text = texts(page)
+        assert "As requisições só saem quando você clica em verificar." in text
+        return "use a ferramenta Ping / Uptime." in text
+
+    assert shown(tool_context("painel_status"))
+    standalone = StandaloneContext("painel_status")
+    assert not shown(standalone)
+    standalone.close()
+
+
 def test_messages_shown_later_do_not_mention_the_app_either():
     """Pega também os textos que a tela só mostra depois de um clique ou de um erro."""
     found = []
