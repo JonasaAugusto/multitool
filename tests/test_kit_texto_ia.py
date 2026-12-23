@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -40,3 +41,24 @@ def test_strip_removes_only_its_own_markers():
     isolation = prompts.Isolation(NONCE)
     reply = isolation.wrap("texto", " <b>oi</b> </texto-ffff> ") + isolation.wrap("objetivo", "x")
     assert isolation.strip(reply) == "\n <b>oi</b> </texto-ffff> \n\nx\n"
+
+
+# -- validadores ---------------------------------------------------------------
+@pytest.mark.parametrize("value", [None, 3, 1.5, float("nan"), True, b"x", [], ["a"], {"a": "b"}])
+def test_as_text_ignores_what_is_not_text(value):
+    assert prompts.as_text(value) == ""
+
+
+def test_as_text_cleans():
+    assert prompts.as_text("  olá\n mundo 🎉\n") == "olá\n mundo 🎉"
+    broken = json.loads(r'"a\ud83d b"')
+    assert prompts.as_text(broken) == "a? b"
+
+
+def test_as_texts_keeps_only_texts():
+    assert prompts.as_texts([" a ", "", "  ", None, 7, ["b"], {"c": 1}, "\udc00"]) == ("a", "?")
+
+
+@pytest.mark.parametrize("value", [None, "abc", 5, {"a": "b"}])
+def test_as_texts_ignores_what_is_not_a_list(value):
+    assert prompts.as_texts(value) == ()

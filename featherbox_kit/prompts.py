@@ -1,9 +1,10 @@
-"""Isolamento de texto não confiável nos pedidos à IA (só biblioteca padrão)."""
+"""Isolamento de texto não confiável e leitura segura da resposta da IA (só biblioteca padrão)."""
 
 from __future__ import annotations
 
 import re
 import secrets
+from typing import Any
 
 
 class Isolation:
@@ -24,3 +25,18 @@ class Isolation:
     def strip(self, text: str) -> str:
         """Tira da resposta os marcadores que a IA repetiu; o resto do texto fica como está."""
         return re.sub(rf"</?[\w-]{{1,64}}-{re.escape(self.nonce)}>", "", text)
+
+
+def as_text(value: Any) -> str:
+    """Texto sem espaços nas pontas, ou "" se o valor não for texto (número, nulo, lista...).
+
+    Substitutos Unicode soltos, que impediriam gravar ou copiar o texto, viram "?".
+    """
+    if not isinstance(value, str):
+        return ""
+    return value.encode("utf-8", "replace").decode("utf-8").strip()
+
+
+def as_texts(value: Any) -> tuple[str, ...]:
+    """Os textos não vazios de uma lista; o que não for texto é ignorado."""
+    return tuple(filter(None, map(as_text, value))) if isinstance(value, list) else ()
