@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import os
 import re
-import shutil
 import threading
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
+
+from featherbox_kit.programs import find_program
 
 INSTALL_FFMPEG = "winget install --id Gyan.FFmpeg -e"
 INSTALL_DENO = "winget install --id DenoLand.Deno -e"
@@ -92,21 +91,6 @@ def parse_url(text: str) -> str:
     if not _ID.fullmatch(video):
         raise DownloadError("Não encontrei um vídeo neste link. Copie o endereço do próprio vídeo.")
     return f"https://www.youtube.com/watch?v={video}"
-
-
-def find_program(name: str, env: Mapping[str, str] | None = None) -> str | None:
-    """Procura no PATH e no atalho do winget (o PATH do app pode ser anterior à instalação)."""
-    env = os.environ if env is None else env
-    # No Windows, which(nome) também olha a pasta atual: aqui só valem entradas absolutas do PATH.
-    for folder in env.get("PATH", "").split(os.pathsep):
-        if Path(folder).is_absolute() and (found := shutil.which(os.path.join(folder, name))):
-            return found
-    local = env.get("LOCALAPPDATA")
-    if local:
-        link = Path(local) / "Microsoft" / "WinGet" / "Links" / f"{name}.exe"
-        if link.is_file():
-            return str(link)
-    return None
 
 
 def js_runtimes() -> dict[str, dict[str, str]]:

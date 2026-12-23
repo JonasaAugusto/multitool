@@ -1,0 +1,76 @@
+"""Tela do download dentro do app; o yt-dlp é o cliente falso dos testes de lógica."""
+
+import pytest
+
+from .. import logic
+from .test_logic import URL, fake_client_fixture  # noqa: F401
+
+
+@pytest.fixture
+def page(qtbot, tool_context, tmp_path):
+    from ..ui import YoutubePage
+
+    widget = YoutubePage(tool_context("youtube"))
+    widget.folder = tmp_path  # nunca a pasta Downloads real
+    qtbot.addWidget(widget)
+    return widget
+
+
+def test_params_only_fill_the_form(page):
+    assert not page.run_button.isEnabled()
+    page.apply_params({"url": URL, "modo": "audio", "qualidade": "720", "outro": 1})
+    assert page.url.text() == URL and page.audio.isChecked()
+    assert page.quality.currentData() == "720" and page.quality.isHidden()
+    assert page.run_button.isEnabled() and page.task is None
+
+
+def test_invalid_link_does_not_start(page):
+    page.url.setText("https://example.com")
+    page.start()
+    assert page.task is None and "Só aceito" in page.status.text()
+
+
+def _download(page, monkeypatch):
+    import asyncio
+
+    def run_async(coroutine, on_done, on_error):
+        on_done(asyncio.run(coroutine))
+
+    monkeypatch.setattr(page.ctx, "run_async", run_async)
+    page.url.setText(URL)
+    page.audio.setChecked(True)
+    page.start()
+
+
+def test_page_saves_in_the_chosen_folder(page, fake_client, monkeypatch, tmp_path):
+    from featherbox.ui import dialogs
+
+    folder = tmp_path / "músicas"
+    folder.mkdir()
+    monkeypatch.setattr(dialogs, "ask_directory", lambda *args: str(folder))
+    page.choose_folder()
+    assert str(folder) in page.folder_label.text() and page.ctx.data.get("pasta") == str(folder)
+    _download(page, monkeypatch)
+    _download(page, monkeypatch)
+    names = sorted(p.name for p in folder.iterdir())
+    assert names == ["Título teste (2).mp3", "Título teste.mp3"]
+    assert not page.ctx.files.pending()  # nada sobra na Lixeira
+    assert not page.open_button.isHidden() and page.save_button.isHidden()
+    assert page.run_button.isEnabled() and page.cancel_button.isHidden()
+
+
+def test_page_keeps_the_file_when_the_folder_fails(page, fake_client, monkeypatch, tmp_path):
+    blocked = tmp_path / "arquivo"
+    blocked.write_text("não é pasta")
+    page.folder = blocked
+    _download(page, monkeypatch)
+    assert len(page.ctx.files.pending()) == 1
+    assert page.save_button.isEnabled() and not page.save_button.isHidden()
+    assert "não consegui salvar" in page.status.text()
+
+
+def test_page_shows_failure(page):
+    page._failed(logic.DownloadError("Este vídeo é privado."))
+    assert page.status.text() == "Este vídeo é privado." and not page.save_button.isEnabled()
+    page._failed(logic.Cancelled("x"))
+    assert page.status.text() == "Cancelado."

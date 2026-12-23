@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
 )
 
 from featherbox.core.staging import StagingError
-from featherbox.tools.youtube import logic
 from featherbox.ui.api import (
     Card,
     SaveButton,
@@ -31,6 +30,8 @@ from featherbox.ui.api import (
     muted,
     row,
 )
+
+from . import logic
 
 _QUALITIES = (
     ("melhor", "Melhor disponível"),
