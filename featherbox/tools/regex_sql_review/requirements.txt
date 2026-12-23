@@ -1,0 +1,1 @@
+# Só a biblioteca padrão. O cliente da DeepSeek é do kit, que declara a dependência dele.
