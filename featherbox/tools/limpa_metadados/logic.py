@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import contextlib
 import os
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from featherbox_kit.files import same_file
+from featherbox_kit.files import FileError, same_file
 
 from . import images, media, office, pdf
 from .report import Cancelled, CleanError, Report
@@ -33,6 +34,37 @@ def suggested_name(source: Path) -> str:
     """``foto.jpg`` vira ``foto-sem-metadados.jpg``."""
     source = Path(source)
     return f"{source.stem}-sem-metadados{source.suffix}"
+
+
+def destinations(
+    sources: Sequence[Path], folder: Path, *, skip_existing: bool = False
+) -> list[Path]:
+    """Um caminho em ``folder`` para cada arquivo. Nomes repetidos ganham número: ``… (2).jpg``.
+
+    ``skip_existing`` também numera quando já existe na pasta um arquivo com aquele nome.
+    """
+    taken: set[str] = set()
+    chosen = []
+    for source in sources:
+        first = path = Path(folder) / suggested_name(source)
+        number = 2
+        while path.name.casefold() in taken or (skip_existing and os.path.lexists(path)):
+            path = first.with_name(f"{first.stem} ({number}){first.suffix}")
+            number += 1
+        taken.add(path.name.casefold())
+        chosen.append(path)
+    return chosen
+
+
+def explain(error: Exception) -> str:
+    """Mensagem para o usuário. De um erro inesperado, só o tipo: o texto pode trazer dados."""
+    if isinstance(error, CleanError | FileError):
+        return str(error)
+    if isinstance(error, FileExistsError):
+        return f"{Path(error.filename or 'O destino').name} já existe na pasta de destino."
+    if isinstance(error, OSError):
+        return f"Não foi possível gravar a cópia: {error.strerror or 'erro do sistema'}."
+    return f"Erro inesperado ({type(error).__name__}). Nada foi salvo."
 
 
 def clean(source: Path, partial: Path, *, accept_loss: bool = False, cancel: Any = None) -> Report:
