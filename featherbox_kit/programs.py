@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import codecs
+import ctypes
+import functools
 import os
 import queue
 import re
@@ -14,6 +16,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _WINDOWS = os.name == "nt"
@@ -81,6 +84,11 @@ def run_program(
     chamou. Código de saída diferente de zero não é erro aqui: confira ``returncode``.
     Nomes de arquivo vindos do usuário devem ser caminhos absolutos, para que um nome iniciado
     por "-" não seja lido como opção.
+
+    No Windows, o programa e o que ele abrir são encerrados junto com o processo que chamou, mesmo
+    que este caia ou seja encerrado à força. Por isso, não use para abrir algo que deva continuar
+    depois do app (Explorer, navegador). Em outros sistemas, se o app cair, o programa segue até
+    terminar.
     """
     if isinstance(args, str | bytes):
         raise TypeError("Passe uma lista de argumentos, não um texto único.")
@@ -105,6 +113,8 @@ def run_program(
         )
     except (OSError, ValueError) as error:
         raise ProgramError(f"Não foi possível abrir {name}.") from error
+    if _WINDOWS:
+        _end_with_app(process.pid)
 
     deadline = None if timeout is None else time.monotonic() + timeout
     stdout: list[bytes] = []
@@ -206,3 +216,59 @@ def _kill_tree(process: subprocess.Popen) -> None:
         process.wait(timeout=5)
     except subprocess.TimeoutExpired:
         pass
+
+
+# -- queda do app, no Windows -------------------------------------------------
+class _JobLimits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    _fields_ = [
+        ("times", ctypes.c_int64 * 2),
+        ("flags", ctypes.c_uint32),
+        ("working_set", ctypes.c_size_t * 2),
+        ("active", ctypes.c_uint32),
+        ("affinity", ctypes.c_size_t),
+        ("priority", ctypes.c_uint32 * 2),
+        ("counters", ctypes.c_uint64 * 6),
+        ("memory", ctypes.c_size_t * 4),
+    ]
+
+
+@functools.cache
+def _kernel() -> Any:
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle, number, pointer = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p
+    signatures = {
+        "CreateJobObjectW": (handle, pointer, ctypes.c_wchar_p),
+        "SetInformationJobObject": (ctypes.c_int, handle, ctypes.c_int, pointer, number),
+        "OpenProcess": (handle, number, ctypes.c_int, number),
+        "AssignProcessToJobObject": (ctypes.c_int, handle, handle),
+        "CloseHandle": (ctypes.c_int, handle),
+    }
+    for name, (result, *arguments) in signatures.items():
+        function = getattr(kernel, name)
+        function.restype, function.argtypes = result, arguments
+    return kernel
+
+
+@functools.cache
+def _job() -> int | None:
+    """Grupo que o Windows encerra quando este processo termina, porque só ele o mantém aberto."""
+    kernel = _kernel()
+    job = kernel.CreateJobObjectW(None, None)
+    # KILL_ON_JOB_CLOSE e BREAKAWAY_OK: um programa que peça para sair do grupo continua podendo.
+    limits = _JobLimits(flags=0x2000 | 0x800)
+    if job and kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+        return job
+    return None
+
+
+def _end_with_app(pid: int) -> None:
+    """Põe no grupo um programa recém-aberto; o que ele abrir depois já nasce nele.
+
+    Se o sistema recusar, ou se ele já tiver terminado, o trabalho segue sem essa proteção.
+    """
+    kernel, job = _kernel(), _job()
+    process = kernel.OpenProcess(0x101, 0, pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+    if process:
+        if job:
+            kernel.AssignProcessToJobObject(job, process)
+        kernel.CloseHandle(process)

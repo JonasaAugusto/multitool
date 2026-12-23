@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
 from featherbox.core.staging import StagingError
+from featherbox_kit import programs
 from featherbox_kit.files import FileError
 from featherbox_kit.programs import (
     ProgramCancelled,
@@ -136,6 +139,72 @@ def test_error_in_callback_ends_program():
     with pytest.raises(RuntimeError):
         run_program(python(FAMILY), on_line=on_line)
     assert wait_gone(pids[0])
+
+
+# App que usa o kit; o programa e o que ele abriu avisam os números dos processos.
+APP = """
+import sys
+from featherbox_kit.programs import run_program
+code = sys.argv[1]
+run_program([sys.executable, "-c", code], on_line=lambda line: print(line, flush=True))
+"""
+SPEAKING_FAMILY = "import os, sys\nprint(os.getpid(), file=sys.stderr, flush=True)" + FAMILY
+
+
+def crash(code: str) -> list[int]:
+    """Encerra à força o app no meio do trabalho; devolve os processos que ele tinha aberto."""
+    root = Path(programs.__file__).parents[1]
+    command = [sys.executable, "-c", APP, code]
+    with subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE) as app:
+        pids = [int(app.stdout.readline()) for _ in range(2)]
+        assert all(map(is_running, pids))
+        app.kill()
+    return pids
+
+
+@pytest.fixture
+def leftovers():
+    pids: list[int] = []
+    yield pids
+    for pid in filter(is_running, pids):
+        os.kill(pid, signal.SIGTERM)
+
+
+windows_only = pytest.mark.skipif(os.name != "nt", reason="a proteção usa um recurso do Windows")
+
+
+@windows_only
+def test_nothing_outlives_a_crashed_app(leftovers):
+    leftovers += crash(SPEAKING_FAMILY)
+    assert all(map(wait_gone, leftovers))
+
+
+@windows_only
+def test_program_that_asks_to_leave_the_group_still_can(leftovers):
+    leave = SPEAKING_FAMILY.replace('sleep(60)"])', 'sleep(60)"], creationflags=0x1000000)')
+    assert leave != SPEAKING_FAMILY  # CREATE_BREAKAWAY_FROM_JOB
+    leftovers += crash(leave)
+    assert wait_gone(leftovers[0])
+    assert is_running(leftovers[1])
+
+
+@windows_only
+def test_work_goes_on_when_the_system_refuses_the_group(monkeypatch):
+    monkeypatch.setattr(programs, "_job", lambda: None)
+    assert run_program(python("print(1)")).stdout.strip() == b"1"
+
+
+@windows_only
+def test_program_left_behind_lives_while_the_app_does(leftovers):
+    """O fim normal do programa não encerra o que ele deixou aberto; isso não mudou."""
+    code = (
+        "import subprocess, sys\n"
+        "quiet = dict.fromkeys(('stdin', 'stdout', 'stderr'), subprocess.DEVNULL)\n"
+        "wait = [sys.executable, '-c', 'import time; time.sleep(60)']\n"
+        "print(subprocess.Popen(wait, **quiet).pid)\n"
+    )
+    leftovers.append(int(run_program(python(code), timeout=30).stdout))
+    assert is_running(leftovers[0])
 
 
 def test_missing_program(tmp_path):
