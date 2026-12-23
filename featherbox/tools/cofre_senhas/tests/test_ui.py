@@ -721,3 +721,57 @@ def test_time_that_could_not_be_saved_does_not_change(page, monkeypatch):
     choose_minutes(page, 30)
     assert page.autolock.minutes == 5 and page.minutes.currentText() == "5 minutos"
     assert "Outro programa" in page.status.text() and page.ctx.changes == []
+
+
+# -- senha-mestra -------------------------------------------------------------------
+def type_change(page, current=MASTER, new=OTHER, repeat=OTHER):
+    dialog = page._dialog
+    dialog.current.setText(current)
+    dialog.new.setText(new)
+    dialog.repeat.setText(repeat)
+    dialog.change_button.click()
+    return dialog
+
+
+def test_change_master_password(page):
+    page.change_button.click()
+    assert "senha antiga" in everything(page._dialog)
+    dialog = type_change(page, repeat=OTHER + "x")
+    assert "diferentes" in dialog.status.text()
+    type_change(page, current="")
+    assert "atual" in dialog.status.text()
+    type_change(page, current="mestra-errada-999")
+    assert "incorreta" in dialog.status.text() and dialog.change_button.isEnabled()
+    assert page.ctx.changes == []
+    type_change(page)
+    assert page._dialog is None and page.status.text() == "Senha-mestra trocada."
+    assert page.vault.is_open and page.ctx.changes == [1]
+    page.lock()
+    open_vault(page)
+    assert not page.vault.is_open
+    open_vault(page, OTHER)
+    assert titles(page) == [BANK.title, MAIL.title]
+
+
+def test_change_cannot_be_cancelled_halfway_but_can_be_locked(page):
+    page.ctx.runner.hold = True
+    page.ask_change()
+    dialog = type_change(page)
+    dialog.reject()
+    assert page._dialog is dialog and not dialog.cancel_button.isEnabled()
+    page.lock()
+    assert_locked(page)
+    page.ctx.runner.finish()
+    assert_locked(page)
+    assert "foi trocada antes do bloqueio" in page.status.text()
+    open_vault(page, OTHER)
+    page.ctx.runner.finish()
+    assert page.vault.is_open
+
+
+def test_locking_closes_the_change_dialog(page):
+    page.ask_change()
+    page._dialog.current.setText(MASTER)
+    page._dialog.new.setText(OTHER)
+    page.lock()
+    assert_locked(page)

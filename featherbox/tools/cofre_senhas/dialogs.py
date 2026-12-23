@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from featherbox_kit.passwords import MAX_LENGTH, MIN_LENGTH, PasswordError, generate
+from featherbox_kit.passwords import MAX_LENGTH, MIN_LENGTH, PasswordError, check_new, generate
 from featherbox_kit.qt.password_field import PasswordField
 from featherbox_kit.qt.widgets import StatusLabel, button, muted, row
 
@@ -138,3 +138,71 @@ class GeneratorDialog(SecretDialog):
         password = self.password.take()
         self.accept()
         self._use(password)
+
+
+class ChangePasswordDialog(SecretDialog):
+    """Pede a senha atual e a nova e as entrega a ``submit``; quem abriu fecha ao dar certo."""
+
+    def __init__(self, submit: Callable[[str, str], None], parent: QWidget) -> None:
+        super().__init__("Trocar a senha-mestra", parent)
+        self._submit = submit
+        self._busy = False
+        self.body.addWidget(
+            muted(
+                "Cópias de segurança feitas antes da troca continuam abrindo com a senha antiga. "
+                "E excluir um item daqui não o apaga dessas cópias."
+            )
+        )
+        warning = StatusLabel()
+        warning.show_message("Se esquecer a senha nova, ninguém recupera o cofre.", "warn")
+        self.body.addWidget(warning)
+        self.current, self.new, self.repeat = PasswordField(), PasswordField(), PasswordField()
+        form = QFormLayout()
+        form.addRow("Senha-mestra atual", self.current)
+        form.addRow("Senha-mestra nova", self.new)
+        form.addRow("Repita a nova", self.repeat)
+        self.body.addLayout(form)
+        self.status = StatusLabel()
+        self.body.addWidget(self.status)
+        self.change_button = button("Trocar", "primary")
+        self.change_button.setDefault(True)
+        self.change_button.clicked.connect(self.submit)
+        self.cancel_button = button("Cancelar")
+        self.cancel_button.setAutoDefault(False)
+        self.cancel_button.clicked.connect(self.reject)
+        self.body.addLayout(row(self.change_button, self.cancel_button))
+
+    def submit(self) -> None:
+        if self._busy:
+            return
+        try:
+            if not self.current.text():
+                raise PasswordError("Digite a senha-mestra atual.")
+            check_new(self.new.text(), self.repeat.text())
+        except PasswordError as error:
+            self.status.show_message(str(error), "error")
+            return
+        self.repeat.wipe()
+        self._set_busy(True)
+        self.status.show_message("Trocando a senha-mestra…", "busy")
+        self._submit(self.current.take(), self.new.take())
+
+    def fail(self, message: str) -> None:
+        self._set_busy(False)
+        self.status.show_message(message, "error")
+        self.current.setFocus()
+
+    def reject(self) -> None:
+        if not self._busy:  # a troca já começou e não tem volta; só o bloqueio fecha a janela
+            super().reject()
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        for widget in (
+            self.current,
+            self.new,
+            self.repeat,
+            self.change_button,
+            self.cancel_button,
+        ):
+            widget.setEnabled(not busy)

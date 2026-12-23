@@ -38,7 +38,13 @@ from featherbox_kit.qt.password_field import PasswordField
 from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
 
 from . import logic
-from .dialogs import ConfirmDialog, GeneratorDialog, SecretDialog, wipe
+from .dialogs import (
+    ChangePasswordDialog,
+    ConfirmDialog,
+    GeneratorDialog,
+    SecretDialog,
+    wipe,
+)
 from .session import DEFAULT_MINUTES, MINUTES, AutoLock, valid_minutes
 
 _ID_ROLE = Qt.ItemDataRole.UserRole
@@ -164,11 +170,14 @@ class VaultPage(ToolPage):
         layout.setSpacing(12)
         self.lock_button = button("Bloquear agora", icon="shield")
         self.lock_button.clicked.connect(lambda: self.lock())
+        self.change_button = button("Trocar senha-mestra…")
+        self.change_button.clicked.connect(self.ask_change)
         self.minutes = QComboBox()
         for value in MINUTES:
             self.minutes.addItem(f"{value} minuto{'s' if value > 1 else ''}", value)
         self.minutes.activated.connect(self._minutes_chosen)
-        layout.addLayout(row(self.lock_button, QLabel("Bloquear sem uso depois de"), self.minutes))
+        layout.addLayout(row(self.lock_button, self.change_button))
+        layout.addLayout(row(QLabel("Bloquear sem uso depois de"), self.minutes))
         layout.addWidget(
             muted(
                 "O cofre se bloqueia sozinho depois de um tempo sem uso, ao sair desta tela, ao "
@@ -404,8 +413,14 @@ class VaultPage(ToolPage):
         self.ctx.run_async(asyncio.to_thread(work), on_done, on_error)
 
     def _update_busy(self) -> None:
-        for panel in (self.create_panel, self.unlock_panel, self.content, self.minutes):
-            panel.setEnabled(not self._jobs)
+        for widget in (
+            self.create_panel,
+            self.unlock_panel,
+            self.content,
+            self.minutes,
+            self.change_button,
+        ):
+            widget.setEnabled(not self._jobs)
 
     # -- criar e abrir ------------------------------------------------------
     def create_vault(self) -> None:
@@ -689,3 +704,32 @@ class VaultPage(ToolPage):
     def _use_generated(self, password: str) -> None:
         self._fill("password", password)
         self.status.show_message("Senha preenchida. Falta salvar o item.", "warn")
+
+    # -- senha-mestra -------------------------------------------------------
+    def ask_change(self) -> None:
+        if not self._jobs and self.vault.is_open:
+            self._open_dialog(ChangePasswordDialog(self._change, self))
+
+    def _change(self, current: str, new: str) -> None:
+        self._run(
+            "Trocando a senha-mestra…",
+            lambda vault: vault.change_password(current, new),
+            lambda _: self._changed(),
+            self._not_changed,
+            saves=True,
+            late=(
+                "A senha-mestra foi trocada antes do bloqueio. Use a nova.",
+                "A senha-mestra não foi trocada. Use a de antes.",
+            ),
+        )
+
+    def _changed(self) -> None:
+        if self._dialog is not None:
+            self._dialog.dismiss()
+        self.status.show_message("Senha-mestra trocada.", "ok")
+
+    def _not_changed(self, error: Exception, message: str) -> None:
+        if isinstance(error, logic.VaultLocked):
+            self.lock(message)
+        elif isinstance(self._dialog, ChangePasswordDialog):
+            self._dialog.fail(message)
