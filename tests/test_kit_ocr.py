@@ -164,6 +164,60 @@ def test_multipage_tiff(tmp_path):
     assert text.index("Primeira") < text.index("Segunda")
 
 
+ACCEPTED = [
+    ("png", "PNG", False),
+    ("png", "PNG", True),
+    ("jpg", "JPEG", False),
+    ("jpg", "MPO", True),  # foto de celular com mais de uma imagem
+    ("webp", "WEBP", False),
+    ("webp", "WEBP", True),
+    ("bmp", "BMP", False),
+    ("gif", "GIF", False),
+    ("gif", "GIF", True),
+    ("tif", "TIFF", False),
+    ("tiff", "TIFF", True),
+]
+
+
+@pytest.mark.parametrize("suffix,kind,several", ACCEPTED)
+def test_accepted_images(tmp_path, suffix, kind, several):
+    from PIL import Image
+
+    from featherbox_kit.ocr import engine
+
+    path = tmp_path / f"a.{suffix}"
+    frames = [Image.new("RGB", (40, 30), color) for color in ("red", "blue")]
+    extra = {"save_all": True, "append_images": frames[1:]} if several else {}
+    frames[0].save(path, kind, **extra)
+    pages = list(engine.load_pages(path))
+    count = 2 if several and kind == "TIFF" else 1
+    assert [total for total, _ in pages] == [count] * count
+    assert pages[0][1].getpixel((5, 5))[0] > 240
+    assert count == 1 or pages[1][1].getpixel((5, 5))[2] > 240
+
+
+def test_other_readers_are_never_tried(tmp_path, monkeypatch):
+    """O Pillow escolhe o leitor pelo conteúdo; um EPS renomeado não pode chegar ao dele."""
+    from PIL import Image
+
+    from featherbox_kit.ocr import engine
+
+    path = tmp_path / "a.png"
+    path.write_bytes(b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 9 9\n%%EndComments\n%%EOF\n")
+    Image.init()
+    called = []
+    for kind in set(Image.OPEN) - {"PNG", "JPEG", "WEBP", "BMP", "GIF", "TIFF"}:
+
+        def reader(*args, kind=kind):
+            called.append(kind)
+            raise SyntaxError
+
+        monkeypatch.setitem(Image.OPEN, kind, (reader, None))
+    with pytest.raises(engine.OcrError, match="PNG, JPEG, WebP, BMP, GIF ou TIFF"):
+        list(engine.load_pages(path))
+    assert not called
+
+
 def slow_worker(queue, task):
     import time
 

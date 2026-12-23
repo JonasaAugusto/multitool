@@ -29,13 +29,13 @@ def _recognize(queue: Any, task: dict[str, Any]) -> list[dict[str, Any]]:
         queue.put(("stage", f"Lendo {source.name} ({index + 1} de {len(sources)})…"))
         entry: dict[str, Any] = {"name": source.name, "pages": [], "error": ""}
         try:
-            pages = engine.load_pages(source)
-            for number, image in enumerate(pages):
+            for number, (total, image) in enumerate(engine.load_pages(source)):
                 entry["pages"].append(engine.recognize(read, image, task["auto_rotate"]).as_dict())
-                queue.put(("progress", (index + (number + 1) / len(pages)) / len(sources)))
+                queue.put(("progress", (index + (number + 1) / total) / len(sources)))
         except engine.OcrError as error:
             if len(sources) == 1:
                 raise
+            entry["pages"] = []
             entry["error"] = str(error)  # um arquivo ruim não derruba o lote
         results.append(entry)
         queue.put(("progress", (index + 1) / len(sources)))

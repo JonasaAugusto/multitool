@@ -7,14 +7,15 @@ do pacote `rapidocr`; nada é baixado.
 from __future__ import annotations
 
 import importlib.util
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PIL import Image, ImageOps, ImageSequence, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
+from ..images import FORMATS, HINT
 from .layout import Item
 
 MODELS = ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx")
@@ -85,23 +86,24 @@ def load_engine() -> Callable[[np.ndarray], list[Item]]:
 
 
 # -- imagem ------------------------------------------------------------------
-def load_pages(source: Path) -> list[Image.Image]:
-    """RGB, orientação do EXIF aplicada, transparência sobre branco. TIFF pode ter páginas."""
+def load_pages(source: Path) -> Iterator[tuple[int, Image.Image]]:
+    """(total de páginas, página), uma de cada vez: um TIFF inteiro pode não caber na memória.
+
+    RGB, orientação do EXIF aplicada, transparência sobre branco.
+    """
     try:
-        with Image.open(source) as image:
-            frames = []
+        with Image.open(source, formats=FORMATS) as image:
             count = getattr(image, "n_frames", 1) if image.format == "TIFF" else 1
             if count > _MAX_PAGES:
                 raise OcrError(f"{source.name}: {count} páginas; o limite é {_MAX_PAGES}.")
-            for index, frame in enumerate(ImageSequence.Iterator(image)):
-                if index >= count:
-                    break
-                frames.append(_normalize(frame))
-            return frames
+            for index in range(count):
+                if index:
+                    image.seek(index)
+                yield count, _normalize(image)
     except Image.DecompressionBombError as error:
         raise OcrError(f"{source.name}: imagem grande demais para processar.") from error
     except (UnidentifiedImageError, OSError, SyntaxError, ValueError) as error:
-        raise OcrError(f"{source.name}: imagem corrompida ou não suportada.") from error
+        raise OcrError(f"{source.name}: imagem corrompida ou não suportada. {HINT}") from error
 
 
 def _normalize(frame: Image.Image) -> Image.Image:
