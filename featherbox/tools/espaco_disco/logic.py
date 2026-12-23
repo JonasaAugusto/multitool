@@ -6,6 +6,7 @@ Nada aqui apaga, move, altera ou abre arquivos: só lista pastas e lê os atribu
 from __future__ import annotations
 
 import ctypes
+import functools
 import heapq
 import os
 import stat
@@ -19,6 +20,9 @@ MAX_ERRORS = 200
 _WINDOWS = os.name == "nt"
 _REPARSE_POINT = 0x400
 _NAME_SURROGATE = 0x20000000  # a entrada só aponta para outro lugar (junção, link)
+_RECALL_ON_OPEN = 0x40000  # só existe na nuvem: até abrir já baixaria dados
+_ONLINE_ONLY = 0x1000 | _RECALL_ON_OPEN | 0x400000  # fora do disco, no todo ou em parte
+_SPARSE_OR_COMPRESSED = 0x200 | 0x800
 _CLUSTER = 4096  # quando o volume não informa o dele
 _UNITS = ("KB", "MB", "GB", "TB", "PB")
 _JOINERS = "\u200c\u200d"  # usados em emojis e em alguns idiomas; não mudam a ordem do texto
@@ -60,6 +64,7 @@ class FileItem:
     name: str
     allocated: int  # bytes ocupados no disco
     logical: int  # tamanho do conteúdo
+    online_only: bool  # o conteúdo está na nuvem, não aqui
 
 
 class Folder:
@@ -116,6 +121,7 @@ class Report:
     errors: tuple[str, ...]  # as primeiras mensagens; o total está em ``error_count``
     error_count: int
     links_skipped: int
+    online_only_logical: int  # conteúdo que está só na nuvem
 
 
 def scan(root: Path, progress: Progress) -> Report:
@@ -131,7 +137,7 @@ def _cluster_size(path: str) -> int:
     """Menor espaço que um arquivo ocupa no volume de ``path``."""
     if not _WINDOWS:
         return _CLUSTER
-    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32 = _kernel32()
     volume = ctypes.create_unicode_buffer(len(path) + 2)
     sectors, sector_bytes, free, total = (ctypes.c_ulong() for _ in range(4))
     found = kernel32.GetVolumePathNameW(
@@ -144,6 +150,28 @@ def _cluster_size(path: str) -> int:
         ctypes.byref(total),
     )
     return (sectors.value * sector_bytes.value if found else 0) or _CLUSTER
+
+
+def _attributes(info: os.stat_result) -> int:
+    return getattr(info, "st_file_attributes", 0)
+
+
+def _size_on_disk(path: str) -> int | None:
+    """Bytes ocupados segundo o Windows, ou None. Não lê nem baixa o conteúdo."""
+    high = ctypes.c_ulong()
+    ctypes.set_last_error(0)
+    low = _kernel32().GetCompressedFileSizeW(path, ctypes.byref(high))
+    if low == 0xFFFFFFFF and ctypes.get_last_error():
+        return None
+    return (high.value << 32) | low
+
+
+@functools.cache
+def _kernel32() -> ctypes.CDLL:
+    library = ctypes.WinDLL("kernel32", use_last_error=True)
+    library.GetCompressedFileSizeW.argtypes = (ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_ulong))
+    library.GetCompressedFileSizeW.restype = ctypes.c_ulong
+    return library
 
 
 def _long(path: str) -> str:
@@ -167,8 +195,7 @@ def _is_surrogate(info: os.stat_result) -> bool:
     conteúdo próprio: ignorar todos esconderia o OneDrive inteiro.
     """
     return bool(
-        getattr(info, "st_file_attributes", 0) & _REPARSE_POINT
-        and getattr(info, "st_reparse_tag", 0) & _NAME_SURROGATE
+        _attributes(info) & _REPARSE_POINT and getattr(info, "st_reparse_tag", 0) & _NAME_SURROGATE
     )
 
 
@@ -204,6 +231,7 @@ class _Scan:
         self.errors: list[str] = []
         self.error_count = 0
         self.links = 0
+        self.online_only_logical = 0
         self.files_seen = 0
         # (ocupado, desempate, pasta, arquivo): o menor fica no topo e é o primeiro a sair.
         self.largest: list[tuple[int, int, Folder, FileItem]] = []
@@ -232,6 +260,7 @@ class _Scan:
             errors=tuple(self.errors),
             error_count=self.error_count,
             links_skipped=self.links,
+            online_only_logical=self.online_only_logical,
         )
 
     def _read(self, folder: Folder, path: str, pending: list[tuple[Folder, str]]) -> None:
@@ -263,13 +292,21 @@ class _Scan:
         if entry.is_symlink() or entry.is_junction() or _is_surrogate(info):
             self.links += 1
             return
+        attributes = _attributes(info)
         if entry.is_dir(follow_symlinks=False):
             child = Folder(entry.name, folder)
             folder.folders.append(child)
-            pending.append((child, entry.path))
+            if attributes & _RECALL_ON_OPEN:
+                self._failed(child, entry.path, "só existe na nuvem; não foi aberta")
+                folder.partial = True
+            else:
+                pending.append((child, entry.path))
             return
         logical = info.st_size
-        allocated = self._allocated(info)
+        online_only = bool(attributes & _ONLINE_ONLY)
+        allocated = self._allocated(entry.path, info, attributes)
+        if online_only:
+            self.online_only_logical += logical
         folder.file_count += 1
         folder.logical += logical
         folder.allocated += allocated
@@ -281,22 +318,32 @@ class _Scan:
         if among_direct or among_all:
             self.files_seen += 1
             order = -self.files_seen
-            item = FileItem(entry.name, allocated, logical)
+            item = FileItem(entry.name, allocated, logical, online_only)
             if among_direct:
                 _keep(direct, (allocated, order, item), LARGEST_PER_FOLDER)
             if among_all:
                 _keep(self.largest, (allocated, order, folder, item), LARGEST_FILES)
 
-    def _allocated(self, info: os.stat_result) -> int:
+    def _allocated(self, path: str, info: os.stat_result, attributes: int) -> int:
         if not _WINDOWS:
             return info.st_blocks * 512
+        if attributes & _RECALL_ON_OPEN:
+            return 0
+        # Perguntar é lento: só quando o tamanho do conteúdo não diz quanto o arquivo ocupa.
+        if attributes & (_ONLINE_ONLY | _SPARSE_OR_COMPRESSED | _REPARSE_POINT):
+            size = _size_on_disk(path)
+            if size is not None:
+                return size
+            if attributes & _ONLINE_ONLY:
+                return 0
         return -(-info.st_size // self.cluster) * self.cluster
 
-    def _failed(self, folder: Folder, path: str, error: OSError) -> None:
+    def _failed(self, folder: Folder, path: str, error: OSError | str) -> None:
         folder.partial = True
         self.error_count += 1
         if len(self.errors) < MAX_ERRORS:
-            self.errors.append(f"{visible(_shown(path))}: {_reason(error)}")
+            reason = error if isinstance(error, str) else _reason(error)
+            self.errors.append(f"{visible(_shown(path))}: {reason}")
 
 
 def _keep(heap: list, value: tuple, limit: int) -> None:

@@ -209,3 +209,82 @@ def test_the_tree_is_left_as_it_was(tmp_path):
     before = state()
     scan(tmp_path)
     assert state() == before
+
+
+def pretend(monkeypatch, attributes):
+    """Dá atributos do Windows aos arquivos e às pastas, pelo tamanho ou por serem pastas."""
+    original = logic._attributes
+    monkeypatch.setattr(logic, "_WINDOWS", True)
+    monkeypatch.setattr(logic, "_long", os.path.abspath)
+
+    def fake(info):
+        return attributes(info) or original(info)
+
+    monkeypatch.setattr(logic, "_attributes", fake)
+
+
+@pytest.mark.parametrize("attribute", [0x1000, 0x400000])
+def test_online_only_file_counts_what_it_takes_on_disk(tmp_path, monkeypatch, attribute):
+    cloud = write(tmp_path / "nuvem.bin", 5000)
+    write(tmp_path / "local.bin", 10)
+    asked = []
+
+    def size_on_disk(path):
+        asked.append(logic._shown(path))
+        return 512
+
+    pretend(monkeypatch, lambda info: attribute if info.st_size == 5000 else 0)
+    monkeypatch.setattr(logic, "_size_on_disk", size_on_disk)
+    report = scan(tmp_path)
+    assert asked == [str(cloud)]  # os comuns não pagam pela pergunta
+    assert (report.root.allocated, report.root.logical) == (CLUSTER + 512, 5010)
+    assert report.online_only_logical == 5000
+    assert {item.name: item.online_only for item in report.root.largest} == {
+        "nuvem.bin": True,
+        "local.bin": False,
+    }
+
+
+@pytest.mark.parametrize(("attribute", "allocated"), [(0x1000, 0), (0x800, 2 * CLUSTER)])
+def test_when_the_system_does_not_tell_the_size(tmp_path, monkeypatch, attribute, allocated):
+    write(tmp_path / "a.bin", 5000)
+    pretend(monkeypatch, lambda info: attribute if info.st_size == 5000 else 0)
+    monkeypatch.setattr(logic, "_size_on_disk", lambda path: None)
+    assert scan(tmp_path).root.allocated == allocated
+
+
+def test_nothing_that_would_be_downloaded_is_opened(tmp_path, monkeypatch):
+    write(tmp_path / "a.bin", 5000)
+    write(tmp_path / "x" / "nuvem" / "b.bin", 10)
+    mark = 10**18  # a data identifica a pasta que fingimos estar na nuvem
+    os.utime(tmp_path / "x" / "nuvem", ns=(mark, mark))
+    listed = []
+
+    def scandir(path):
+        listed.append(os.path.basename(path))
+        return os.scandir(path)
+
+    def attributes(info):
+        return 0x40000 if info.st_size == 5000 or info.st_mtime_ns == mark else 0
+
+    pretend(monkeypatch, attributes)
+    monkeypatch.setattr(logic, "_scandir", scandir)
+    monkeypatch.setattr(logic, "_size_on_disk", lambda path: pytest.fail("abriria o arquivo"))
+    report = scan(tmp_path)
+    assert listed == [tmp_path.name, "x"]
+    assert (report.root.allocated, report.root.file_count) == (0, 1)
+    assert report.error_count == 1 and "só existe na nuvem" in report.errors[0]
+    assert report.root.partial and child(child(report.root, "x"), "nuvem").partial
+
+
+@windows
+def test_real_size_on_disk_of_a_sparse_file(tmp_path):
+    import subprocess
+
+    path = write(tmp_path / "esparso.bin", 10)
+    subprocess.run(["fsutil", "sparse", "setflag", str(path)], check=True, capture_output=True)
+    with open(path, "r+b") as file:
+        file.truncate(50 * 1024**2)
+    root = scan(tmp_path).root
+    assert root.logical == 50 * 1024**2 and root.allocated < 1024**2
+    assert logic._size_on_disk(str(tmp_path / "nada")) is None
