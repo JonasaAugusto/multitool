@@ -5,9 +5,10 @@ from __future__ import annotations
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import QCheckBox, QDialog, QPlainTextEdit, QVBoxLayout
 
-from featherbox.tools.snippets import logic
-from featherbox.tools.snippets.runner import ExecutionPlan
-from featherbox.ui.api import StatusLabel, button, heading, muted, row, subtitle
+from featherbox_kit.qt.widgets import StatusLabel, button, heading, muted, row, subtitle
+
+from . import logic
+from .runner import ExecutionPlan
 
 _RISK_LEVELS = {"baixo": "ok", "medio": "warn", "alto": "error"}
 

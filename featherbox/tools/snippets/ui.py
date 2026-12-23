@@ -22,11 +22,13 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
 )
 
-from featherbox.services.deepseek import DeepSeekError
-from featherbox.tools.snippets import logic, runner
-from featherbox.tools.snippets.approval import ApprovalDialog
-from featherbox.tools.snippets.terminal import TerminalPanel
-from featherbox.ui.api import Card, StatusLabel, ToolPage, button, dialogs, muted, row
+from featherbox_kit.ai import AIError
+from featherbox_kit.files import FileError
+from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, dialogs, muted, row
+
+from . import logic, runner
+from .approval import ApprovalDialog
+from .terminal import TerminalPanel
 
 _COLLECTION = logic.COLLECTION
 _ID_ROLE = Qt.ItemDataRole.UserRole
@@ -142,7 +144,11 @@ class SnippetsPage(ToolPage):
         return logic.stored_snippets(self.ctx.data)
 
     def refresh(self) -> None:
-        everything = self.snippets()
+        try:
+            everything = self.snippets()
+        except FileError as error:  # só com o arquivo de --dados; mantém a lista já mostrada
+            self.status.show_message(str(error), "error")
+            return
         found = logic.search(everything, self.search.text())
         self.list.blockSignals(True)
         self.list.clear()
@@ -181,7 +187,11 @@ class SnippetsPage(ToolPage):
         self.cancel_review()
         snippet = None
         if item_id is not None:
-            snippet = logic.snippet_from_dict(self.ctx.data.item(_COLLECTION, item_id))
+            try:
+                snippet = logic.snippet_from_dict(self.ctx.data.item(_COLLECTION, item_id))
+            except FileError as error:
+                self.status.show_message(str(error), "error")
+                return
         self.current_id = item_id if snippet else None
         self.title.setText(snippet.title if snippet else "")
         self.kind.setCurrentIndex(self.kind.findData(snippet.kind if snippet else "powershell"))
@@ -215,10 +225,14 @@ class SnippetsPage(ToolPage):
         except logic.SnippetError as error:
             self.status.show_message(str(error), "error")
             return
-        if self.current_id is None:
-            self.current_id = self.ctx.data.add(_COLLECTION, snippet.to_dict())
-        else:
-            self.ctx.data.put(_COLLECTION, self.current_id, snippet.to_dict())
+        try:
+            if self.current_id is None:
+                self.current_id = self.ctx.data.add(_COLLECTION, snippet.to_dict())
+            else:
+                self.ctx.data.put(_COLLECTION, self.current_id, snippet.to_dict())
+        except FileError as error:
+            self.status.show_message(str(error), "error")
+            return
         self.ctx.confirm_change()
         self._load(self.current_id)
         self.refresh()
@@ -231,7 +245,11 @@ class SnippetsPage(ToolPage):
             self, "Excluir snippet", f"Excluir “{self.title.text()}” em definitivo?", "Excluir"
         ):
             return
-        self.ctx.data.remove(_COLLECTION, self.current_id)
+        try:
+            self.ctx.data.remove(_COLLECTION, self.current_id)
+        except FileError as error:
+            self.status.show_message(str(error), "error")
+            return
         self.ctx.confirm_change()
         self._load(None)
         self.refresh()
@@ -259,11 +277,11 @@ class SnippetsPage(ToolPage):
         self._update_buttons()
         self.status.show_message("Revisando o comando com a DeepSeek (modelo pro)…", "busy")
         try:
-            client = self.ctx.deepseek
-        except DeepSeekError as error:
+            client = self.ctx.ai
+        except AIError as error:
             self._review_done(request, title, plan, logic.ReviewOutcome(failure=str(error)))
             return
-        review = logic.review_command(client, self.ctx.deepseek_model, plan.shell, plan.command)
+        review = logic.review_command(client, self.ctx.ai_model, plan.shell, plan.command)
         self._task = self.ctx.run_async(
             review,
             lambda outcome: self._review_done(request, title, plan, outcome),
@@ -322,3 +340,24 @@ class SnippetsPage(ToolPage):
         self.run_button.setEnabled(self.kind.currentData() in logic.SHELLS and not busy)
         self.cancel_button.setVisible(reviewing and self.dialog is None)
         self.delete_button.setEnabled(self.current_id is not None)
+
+
+if __name__ == "__main__":
+    import argparse
+
+    from featherbox_kit.data import JsonData
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    from .cli import deepseek_client
+
+    parser = argparse.ArgumentParser(description="Abre a tela dos snippets em uma janela própria.")
+    parser.add_argument(
+        "--dados",
+        metavar="ARQUIVO.json",
+        help="guarda os snippets neste arquivo, que NÃO é cifrado; sem ele, somem ao fechar",
+    )
+    path = parser.parse_args().dados
+    context = StandaloneContext(
+        "snippets", ai=deepseek_client(), data=JsonData(path) if path else None
+    )
+    raise SystemExit(run_page(SnippetsPage, context, title="Snippets"))

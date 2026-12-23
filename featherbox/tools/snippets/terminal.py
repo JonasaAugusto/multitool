@@ -8,9 +8,10 @@ from PySide6.QtCore import QTimer, Signal
 from PySide6.QtGui import QFontDatabase, QTextCursor
 from PySide6.QtWidgets import QPlainTextEdit
 
-from featherbox.core.staging import StagingError
-from featherbox.tools.snippets.runner import CommandRun, ExecutionPlan
-from featherbox.ui.api import Card, StatusLabel, button, muted, row
+from featherbox_kit.files import FileError
+from featherbox_kit.qt.widgets import Card, StatusLabel, button, muted, row
+
+from .runner import CommandRun, ExecutionPlan
 
 _POLL_MS = 100
 _MAX_LINES = 5_000
@@ -71,7 +72,7 @@ class TerminalPanel(Card):
         run = CommandRun(plan, self.ctx.files.temp_dir)
         try:
             run.start()
-        except (OSError, StagingError) as error:
+        except (OSError, FileError) as error:
             self.status.show_message(f"Não foi possível iniciar: {error}", "error")
             return False
         self.run = run
