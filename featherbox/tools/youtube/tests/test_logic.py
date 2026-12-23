@@ -204,3 +204,40 @@ def test_real_download_from_a_local_server(tmp_path, local_video, mode, codecs):
         [*probe, "-of", "csv=p=0", str(outcome.path)], capture_output=True, text=True, check=True
     )
     assert {line.strip(",") for line in found.stdout.split()} == codecs
+
+
+def test_every_ffmpeg_step_has_the_input_limits(tmp_path):
+    """Uma etapa nova no yt-dlp precisa entrar na lista, se a ferramenta puder usá-la."""
+    from yt_dlp.postprocessor import ffmpeg
+
+    limited = logic.options(logic.Job(URL), tmp_path, "ffmpeg", {})["postprocessor_args"]
+    steps = {
+        value.pp_key().lower()
+        for name, value in vars(ffmpeg).items()
+        if name.startswith("FFmpeg") and name.endswith("PP") and "Fixup" in name
+    }
+    assert steps - {"fixup"} | {"merger", "extractaudio", "videoremuxer", "metadata"} == {
+        key.removesuffix("+ffmpeg_i") for key in limited
+    }
+
+
+@pytest.mark.parametrize("mode", ["video", "audio"])
+def test_downloaded_file_never_opens_another(tmp_path, local_video, mode):
+    """O servidor entrega, no lugar do vídeo, um texto que aponta para outra mídia do disco."""
+    server, other = tmp_path / "servidor", tmp_path / "outro.m4a"
+    tone = ["-f", "lavfi", "-i", "sine=duration=1", "-c:a", "aac"]
+    subprocess.run([FFMPEG, "-loglevel", "error", *tone, str(other)], check=True)
+    (server / "clipe.mp4").write_text(
+        '<?xml version="1.0"?>\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" '
+        'mediaPresentationDuration="PT1S" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">'
+        '<Period><AdaptationSet mimeType="audio/mp4"><Representation id="0" bandwidth="1000">'
+        f"<BaseURL>{other.as_posix()}</BaseURL></Representation></AdaptationSet></Period></MPD>",
+        "utf-8",
+        newline="\n",
+    )
+    folder = tmp_path / "saida"
+    folder.mkdir()
+    with pytest.raises(logic.DownloadError):
+        logic.run(logic.Job(URL, mode), folder)
+    assert not [path for path in folder.iterdir() if b"ftyp" in path.read_bytes()[:16]]
+    assert not list(folder.glob("*.mp3"))
