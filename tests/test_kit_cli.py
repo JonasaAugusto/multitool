@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import argparse
+import io
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
+from featherbox_kit import cli
 from featherbox_kit.files import FileError, saving_to
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 # -- saving_to -----------------------------------------------------------------
@@ -69,3 +77,117 @@ def test_missing_folder_is_refused_before_the_work(tmp_path):
     with pytest.raises(FileNotFoundError), saving_to(tmp_path / "nao" / "a.txt"):
         pytest.fail("não devia começar")
     assert not os.listdir(tmp_path)
+
+
+# -- linha de comando ----------------------------------------------------------
+def output(*argv):
+    parser = argparse.ArgumentParser()
+    cli.add_output(parser)
+    return parser.parse_args([str(arg) for arg in argv])
+
+
+def type_bytes(monkeypatch, data):
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data), "cp1252"))
+
+
+@pytest.mark.parametrize("bom", [b"", b"\xef\xbb\xbf"])
+def test_text_is_utf8_from_file_or_standard_input(tmp_path, monkeypatch, bom):
+    data = bom + "ação\r\nfim\n".encode()
+    file = tmp_path / "a.txt"
+    file.write_bytes(data)
+    type_bytes(monkeypatch, data)
+    assert cli.read_text(str(file)) == cli.read_text("-") == "ação\nfim\n"
+
+
+def test_bytes_are_intact(tmp_path, monkeypatch):
+    data = b"\xef\xbb\xbf\x00\r\n\xff"
+    file = tmp_path / "a.bin"
+    file.write_bytes(data)
+    type_bytes(monkeypatch, data)
+    assert cli.read_bytes(file) == cli.read_bytes("-") == data
+
+
+def test_output_goes_to_stdout_untouched(capsysbinary):
+    cli.write_output(output(), "ação\n")
+    cli.write_output(output(), b"\x00\r\n")
+    assert capsysbinary.readouterr() == ("ação\n".encode() + b"\x00\r\n", b"")
+
+
+def test_output_file(tmp_path, capsys):
+    target = tmp_path / "a.txt"
+    cli.write_output(output("--saida", target), "ação\n")
+    assert target.read_bytes() == "ação\n".encode()
+    assert capsys.readouterr() == ("", f"Salvo em {target}\n")
+
+
+def test_existing_output_needs_permission(tmp_path, capsys):
+    target = tmp_path / "a.txt"
+    target.write_text("meu")
+    refused, allowed = output("--saida", target), output("--saida", target, "--substituir")
+    for action in (lambda: cli.check_output(refused), lambda: cli.write_output(refused, "x")):
+        assert cli.run(action) == 1
+        message = f"Erro: {target} já existe; use --substituir para trocar.\n"
+        assert capsys.readouterr().err == message
+    assert target.read_text() == "meu"
+    cli.check_output(allowed)
+    cli.write_output(allowed, "novo")
+    assert target.read_text() == "novo"
+
+
+def test_check_output_accepts_stdout_and_creates_nothing(tmp_path):
+    cli.check_output(output())
+    cli.check_output(output("--saida", tmp_path / "a.txt"))
+    assert not os.listdir(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (LookupError("campo inválido"), "campo inválido"),
+        (FileError("O arquivo não existe mais"), "não existe mais"),
+        (UnicodeDecodeError("utf-8", b"\xe7", 0, 1, "invalid"), "UTF-8"),
+        (FileNotFoundError(2, "No such file", "a.txt"), "não foi possível ler ou gravar"),
+        (KeyboardInterrupt(), "cancelado"),
+    ],
+)
+def test_errors_become_a_message(capsys, error, expected):
+    def action():
+        raise error
+
+    assert cli.run(action, LookupError) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and err.startswith("Erro: ") and expected in err
+
+
+def test_utf8_message_wins_over_an_expected_value_error(capsys):
+    assert cli.run(lambda: b"\xe7".decode(), ValueError) == 1
+    assert "UTF-8" in capsys.readouterr().err
+
+
+def test_result_and_defects_pass_through():
+    assert cli.run(lambda: None) == 0
+    assert cli.run(lambda: 3) == 3
+    with pytest.raises(ZeroDivisionError):
+        cli.run(lambda: 1 // 0, ValueError)
+
+
+def _python(code):
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+    done = subprocess.run(
+        [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, timeout=60
+    )
+    assert done.returncode == 0, done.stderr
+    return done
+
+
+def test_redirected_streams_are_utf8():
+    done = _python(
+        "import sys; from featherbox_kit import cli; cli.setup_streams();"
+        "print('ação →'); print('não ✓', file=sys.stderr)"
+    )
+    assert done.stdout.decode("utf-8").strip() == "ação →"
+    assert done.stderr.decode("utf-8").strip() == "não ✓"
+
+
+def test_import_does_not_bring_httpx():
+    _python("import sys, featherbox_kit.cli; assert 'httpx' not in sys.modules")
