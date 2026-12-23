@@ -27,7 +27,8 @@ resultado não ficar menor, nada é gerado e a tela explica.
   PDFium), python-docx (MIT, usa lxml, BSD), reportlab (BSD), markdown-it-py (MIT).
 - **ffmpeg** (programa externo, só para áudio e vídeo; não acompanha o app):
   `winget install --id Gyan.FFmpeg -e`. As compilações completas do ffmpeg são GPL; o app apenas
-  executa o programa instalado pelo usuário.
+  executa o programa instalado pelo usuário. É preciso o `ffmpeg.exe`: um atalho `.cmd` ou `.bat`
+  é recusado.
 - Pandoc não é necessário.
 
 ## Limitações
@@ -44,11 +45,42 @@ resultado não ficar menor, nada é gerado e a tela explica.
 Áudio e vídeo rodam no processo do ffmpeg, com andamento e cancelamento. Imagens e documentos rodam
 num processo Python separado. Os intermediários ficam numa pasta temporária apagada ao final.
 
-## Reuso fora do app
+## Usar em outro projeto
+
+A lógica não usa Qt. Este exemplo converte Markdown em DOCX, sem ffmpeg e sem internet:
 
 ```python
-from featherbox.tools.conversor import logic
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-# chame sob `if __name__ == "__main__":` (usa multiprocessing)
-outcome = logic.run(logic.Job((Path("foto.jpg"),), "pdf"), Path("trabalho"))
+from conversor import logic
+
+if __name__ == "__main__":  # obrigatório: a conversão roda em outro processo
+    with TemporaryDirectory() as folder:
+        source = Path(folder, "nota.md")
+        source.write_text("# Título\n\nTexto com **negrito**.\n", "utf-8")
+        outcome = logic.run(logic.Job((source,), "docx"), Path(folder, "trabalho"))
+        assert outcome.name == "nota.docx"
+        assert outcome.path.read_bytes().startswith(b"PK")
+        print(logic.summary(outcome))
 ```
+
+`run` bloqueia até terminar e grava só na pasta de trabalho; mova `outcome.path` para onde quiser.
+Passe `status=logic.Status()` para acompanhar e `cancel=threading.Event()` para interromper. Falhas
+levantam `ConversionError`, com mensagem em português. `Job` aceita `mode="compactar"`, `quality`,
+`max_side` e `merge` (várias imagens num só PDF).
+
+Pela linha de comando:
+
+```text
+python -m conversor.cli foto.png --para pdf --saida foto.pdf
+python -m conversor.cli video.mkv --para mp4 --qualidade alta --lado-maximo 1280 --saida video.mp4
+python -m conversor.cli a.jpg b.jpg --compactar --qualidade baixa --saida fotos.zip
+python -m conversor.cli --formatos
+```
+
+Vários arquivos geram um ZIP, menos imagens para PDF, que viram um só (use `--separar` para um por
+imagem). Um arquivo existente só é trocado com `--substituir`. O andamento sai no stderr; sem
+`--saida`, o resultado vai para a saída padrão. Códigos: 0 certo, 1 falha ou cancelado, 2 uso errado.
+
+A tela, com os requisitos dela instalados, abre com `python -m conversor.ui`.
