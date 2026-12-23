@@ -41,7 +41,7 @@ def header_of(data):
 
 def open_with_file_key(source, file_key):
     """Abre os vetores cifrados para chave pública, que a ferramenta não aceita."""
-    stream = ByteReader(source)
+    stream = age._without_armor(source)
     header = age.read_header(stream)
     return age._reader(header, stream, bytes.fromhex(file_key))
 

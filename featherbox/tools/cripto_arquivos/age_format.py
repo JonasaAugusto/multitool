@@ -324,10 +324,20 @@ class Reader:
 
 
 def decrypting(source: BinaryIO, password: str, *, allow_high_cost: bool = False) -> Reader:
-    """Abre um arquivo cifrado com senha. Nada do conteúdo é lido antes de a senha servir."""
-    stream = ByteReader(source)
+    """Abre um arquivo cifrado com senha, binário ou com armadura.
+
+    Nada do conteúdo é lido antes de a senha servir.
+    """
+    stream = _without_armor(source)
     header = read_header(stream)
     return _reader(header, stream, unwrap(header, password, allow_high_cost=allow_high_cost))
+
+
+def _without_armor(source: BinaryIO) -> ByteReader:
+    from .armor import ArmorReader, is_armored  # aqui porque armor.py importa este módulo
+
+    stream = ByteReader(source)
+    return ByteReader(ArmorReader(stream)) if is_armored(stream) else stream
 
 
 def _reader(header: Header, stream: ByteReader, file_key: bytes) -> Reader:
