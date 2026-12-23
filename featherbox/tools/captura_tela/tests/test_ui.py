@@ -8,7 +8,7 @@ from PySide6.QtCore import QEvent, QPointF, QRect, Qt
 from PySide6.QtGui import QMouseEvent, QPixmap
 from PySide6.QtWidgets import QApplication
 
-from .. import logic, overlay, render, screens
+from .. import editor, logic, overlay, render, screens
 
 
 def coded(width: int, height: int, blue: int = 7) -> Image.Image:
@@ -213,3 +213,105 @@ def test_outside_the_selection_is_darker(qtbot, monitors, select):
     ratio = seen.devicePixelRatio()
     assert seen.pixelColor(round(150 * ratio), round(150 * ratio)).lightness() == 255
     assert seen.pixelColor(round(50 * ratio), round(50 * ratio)).lightness() < 150
+
+
+# -- editor -----------------------------------------------------------------
+@pytest.fixture
+def edit(qtbot):
+    """Editor com uma imagem de 800 x 400, mostrada com metade da largura."""
+    page = editor.Editor()
+    qtbot.addWidget(page)
+    page.resize(400, 700)
+    page.show()
+    page.load(coded(800, 400))
+    page.notices = []
+    page.notice.connect(page.notices.append)
+    assert page.canvas.width() < 800
+    return page
+
+
+def draw(page: editor.Editor, x1: int, y1: int, x2: int, y2: int) -> None:
+    """Arrasto entre dois pontos dados em pixels da imagem."""
+    factor = page.canvas.factor
+    drag(page.canvas, *(value * factor for value in (x1, y1, x2, y2)))
+
+
+def test_drag_becomes_pixels_of_the_image(edit):
+    for tool in ("seta", "retangulo", "elipse", "tarja"):
+        edit.choose(tool)
+        draw(edit, 100.4, 60.4, 300.4, 200.4)
+    arrow, box, ellipse, redaction = edit.items
+    assert (arrow.x1, arrow.y1, arrow.x2, arrow.y2) == (100, 60, 300, 200)
+    assert box.rect == ellipse.rect == redaction.rect == logic.Rect(100, 60, 201, 141)
+    assert (box.kind, ellipse.kind) == ("retangulo", "elipse")
+    # desenhar aos poucos dá o mesmo que desenhar tudo de uma vez
+    assert same(edit.image, render.render(coded(800, 400), edit.items))
+
+
+def test_options_reach_the_annotation(edit):
+    edit.set_color("#00ff00")
+    edit.line_width.setValue(9)
+    draw(edit, 10, 10, 90, 90)
+    edit.choose("texto")
+    edit.text.setText("olá")
+    edit.text_size.setValue(40)
+    draw(edit, 200.4, 100.4, 200.4, 100.4)
+    assert (edit.items[0].color, edit.items[0].width) == ("#00ff00", 9)
+    assert edit.items[1] == logic.Text(200, 100, "olá", "#00ff00", 40)
+
+
+def test_redaction_to_the_edge_leaves_nothing_uncovered(edit):
+    edit.choose("tarja")
+    canvas = edit.canvas
+    drag(canvas, 0, 0, canvas.width() - 1, canvas.height() - 1)
+    assert edit.items == (logic.Redaction(logic.Rect(0, 0, 800, 400)),)
+    assert screens.is_blank(edit.image)
+
+
+def test_redaction_that_covers_nothing_is_reported(edit):
+    edit.choose("tarja")
+    draw(edit, 900, 100, 990, 200)
+    assert not edit.items and edit.missed_redaction and "não cobriu nada" in edit.notices[0]
+    draw(edit, 100, 100, 200, 200)
+    assert len(edit.items) == 1 and not edit.missed_redaction
+
+
+def test_click_and_empty_text_change_nothing(edit):
+    for tool in ("seta", "retangulo", "recorte", "texto"):
+        edit.choose(tool)
+        draw(edit, 100, 100, 100, 100)
+    assert not edit.items and len(edit.notices) == 4
+
+
+def test_undo_and_redo_include_the_crop(qtbot, edit):
+    original = edit.image
+    edit.choose("recorte")
+    draw(edit, 100.4, 50.4, 499.6, 249.6)
+    cropped = edit.image
+    assert same(cropped, coded(800, 400).crop((100, 50, 500, 250)))
+    edit.choose("tarja")
+    edit.add(logic.Redaction(logic.Rect(0, 0, 10, 10)))  # conta a partir do recorte
+    covered = edit.image
+    assert covered.getpixel((9, 9)) == (0, 0, 0) and covered.getpixel((10, 10)) == (110, 60, 7)
+    edit.canvas.setFocus()
+    qtbot.keyClick(edit.canvas, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert same(edit.image, cropped)
+    edit.undo_button.click()
+    assert same(edit.image, original) and not edit.undo_button.isEnabled()
+    qtbot.keyClick(edit.canvas, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+    edit.redo_button.click()
+    assert same(edit.image, covered) and not edit.redo_button.isEnabled()
+    edit.undo()
+    edit.add(logic.Redaction(logic.Rect(5, 5, 5, 5)))
+    assert not edit.redo_button.isEnabled()
+
+
+def test_canvas_shows_the_rendered_image(edit):
+    edit.load(Image.new("RGB", (800, 400), "white"))
+    edit.add(logic.Redaction(logic.Rect(200, 100, 200, 100)))
+    seen, ratio = edit.canvas.grab().toImage(), edit.canvas.devicePixelRatioF()
+    factor = edit.canvas.factor * ratio
+    assert seen.pixelColor(round(300 * factor), round(150 * factor)).lightness() == 0
+    assert seen.pixelColor(round(500 * factor), round(150 * factor)).lightness() == 255
+    edit.clear()
+    assert edit.image is None and edit.canvas.height() == 0
