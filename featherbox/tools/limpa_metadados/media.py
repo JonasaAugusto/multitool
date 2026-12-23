@@ -288,7 +288,8 @@ def _vorbis_comments(head: bytes, place: int) -> list[tuple[int, int]]:
         place += 4
         return int.from_bytes(head[place - 4 : place], "little")
 
-    place += number()  # o nome do codificador
+    vendor = number()  # tamanho do nome do codificador, que fica
+    place += vendor
     spans: list[tuple[int, int]] = []
     for _ in range(number()):
         size = number()
