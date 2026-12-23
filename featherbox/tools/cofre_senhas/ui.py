@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from featherbox_kit.data import MemoryData
 from featherbox_kit.files import FileError
 from featherbox_kit.passwords import PasswordError, check_new
+from featherbox_kit.qt.clipboard import SecretClipboard
 from featherbox_kit.qt.password_field import PasswordField
 from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
 
@@ -37,6 +38,7 @@ from . import logic
 from .dialogs import ConfirmDialog, SecretDialog, wipe
 
 _ID_ROLE = Qt.ItemDataRole.UserRole
+_COPY_SECONDS = 20
 _NEW = logic.Entry(id="", title="")
 _log = logging.getLogger(__name__)
 _EXPECTED = (logic.VaultError, PasswordError, FileError)  # a mensagem pode ir para a tela
@@ -51,6 +53,8 @@ class VaultPage(ToolPage):
         self._session = 0  # muda a cada bloqueio: o que começou antes não chega mais à tela
         self._jobs = 0  # trabalhos em outra thread
         self._closed = False
+        # A cópia tem prazo próprio e sobrevive ao bloqueio, para dar tempo de colar.
+        self.clipboard = SecretClipboard(seconds=_COPY_SECONDS, parent=self)
         self._dialog: SecretDialog | None = None
         self._shown: dict[str, logic.Entry] = {}  # itens na lista, por id
         self._entry = _NEW  # o item no formulário
@@ -187,6 +191,9 @@ class VaultPage(ToolPage):
         form.addRow("Título", self.title)
         form.addRow("Usuário", self.username)
         form.addRow("Senha", self.item_password)
+        self.copy_button = button("Copiar senha")
+        self.copy_button.clicked.connect(self.copy_password)
+        form.addRow("", row(self.copy_button))
         form.addRow("Endereço", self.url)
         form.addRow("Notas", self.notes)
         card.body.addLayout(form)
@@ -207,6 +214,7 @@ class VaultPage(ToolPage):
         if self._closed:
             return
         self._closed = True
+        self.clipboard.clear_now()
         self.lock()
 
     def refresh_state(self) -> None:
@@ -555,3 +563,14 @@ class VaultPage(ToolPage):
         self._load(_NEW)
         self.refresh_list()
         self.status.show_message("Item excluído.", "ok")
+
+    # -- senha do item ------------------------------------------------------
+    def copy_password(self) -> None:
+        password = self.item_password.text()
+        if not password:
+            self.status.show_message("Este item não tem senha.", "warn")
+            return
+        self.clipboard.copy(password)
+        self.status.show_message(
+            f"Senha copiada, fora do histórico do Windows. Será apagada em {_COPY_SECONDS} s.", "ok"
+        )

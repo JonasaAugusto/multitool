@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QListWidget, QPla
 
 from featherbox_kit.data import JsonData, MemoryData
 from featherbox_kit.files import exclusive
+from featherbox_kit.qt.clipboard import SecretClipboard
 from featherbox_kit.qt.host import StandaloneContext
 
 from .. import ui
@@ -71,6 +72,34 @@ class Runner:
         except Exception as error:
             return lambda error=error: on_error(error)
         return lambda: on_done(result)
+
+
+class FakeClipboard:
+    """No lugar da área de transferência do usuário, que nenhum teste pode ler nem apagar."""
+
+    def __init__(self):
+        self.data = None
+
+    def setMimeData(self, data):
+        self.data = data
+
+    def mimeData(self):
+        return self.data
+
+    def text(self):
+        return self.data.text() if self.data else ""
+
+    def clear(self):
+        self.data = None
+
+
+@pytest.fixture(autouse=True)
+def clipboard(monkeypatch):
+    fake = FakeClipboard()
+    monkeypatch.setattr(
+        ui, "SecretClipboard", lambda **options: SecretClipboard(clipboard=fake, **options)
+    )
+    return fake
 
 
 @pytest.fixture(autouse=True)
@@ -459,3 +488,26 @@ def test_locking_closes_the_question_with_the_title(page):
     page.lock()
     assert_locked(page)
     assert len(stored(page)) == 2
+
+
+# -- senha do item ------------------------------------------------------------------
+def test_copy_is_private_and_outlives_the_lock_but_not_the_screen(page, clipboard):
+    page.copy_password()
+    assert clipboard.data is None and "não tem senha" in page.status.text()
+    page.list.setCurrentRow(0)
+    page.copy_button.click()
+    assert clipboard.text() == BANK.password and "20 s" in page.status.text()
+    assert any("ExcludeClipboardContent" in name for name in clipboard.data.formats())
+    page.lock()
+    assert_locked(page)
+    assert clipboard.text() == BANK.password  # ainda dá para colar em outro programa
+    page.shutdown()
+    assert clipboard.data is None
+
+
+def test_closing_keeps_what_the_user_copied_later(page, clipboard):
+    page.list.setCurrentRow(0)
+    page.copy_password()
+    clipboard.data.setText("outra coisa")
+    page.shutdown()
+    assert clipboard.text() == "outra coisa"
