@@ -28,7 +28,7 @@ import sys
 import tempfile
 import uuid
 from collections.abc import Callable, Coroutine, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,7 +40,7 @@ from PySide6.QtWidgets import QApplication, QFrame, QScrollArea, QVBoxLayout, QW
 
 from ..ai import AIClient, MissingKeyError
 from ..data import DataStore, MemoryData
-from ..files import FileError
+from ..files import FileError, saving_to
 from . import theme
 from .widgets import StatusLabel
 
@@ -78,7 +78,7 @@ class LocalFile:
 
 
 class LocalFiles:
-    """Arquivos gerados pela ferramenta: ficam em pasta temporária até o usuário salvar."""
+    """Arquivos da ferramenta: em pasta temporária até o usuário salvar, ou direto no destino."""
 
     def __init__(self) -> None:
         self._temp: tempfile.TemporaryDirectory | None = None
@@ -156,6 +156,20 @@ class LocalFiles:
             self._items[item_id] = replace(item, path=destination, is_pending=False)
             shutil.rmtree(item.path.parent, ignore_errors=True)
         return destination
+
+    def saving_to(
+        self, destination: Path | str, *, replace: bool = False
+    ) -> AbstractContextManager[Path]:
+        """Grava direto no destino, sem cópia na pasta temporária.
+
+        Use só depois que o usuário escolher o destino. Entrega um caminho parcial, na pasta do
+        destino; o arquivo só recebe o nome final se o bloco terminar bem. Sem ``replace``, um
+        destino que já existe levanta ``FileExistsError``.
+        """
+        destination = Path(destination)
+        if destination.resolve().is_relative_to(self.folder.resolve()):
+            raise FileError("Escolha um destino fora da pasta temporária")
+        return saving_to(destination, replace=replace)
 
     def discard(self, item_id: str) -> None:
         """Apaga a cópia temporária. Nunca apaga um arquivo que o usuário já salvou."""

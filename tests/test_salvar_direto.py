@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from featherbox_kit.files import FileError
+from featherbox_kit.qt.host import StandaloneContext
 
 
 @pytest.fixture
@@ -27,7 +28,19 @@ def app(services):
     )
 
 
-@pytest.fixture(params=["app"])
+@pytest.fixture
+def standalone():
+    context = StandaloneContext("exemplo")
+    folder = context.files.folder
+    yield SimpleNamespace(
+        files=context.files,
+        internal=lambda: [folder],
+        leftovers=lambda: list(folder.iterdir()),
+    )
+    context.close()
+
+
+@pytest.fixture(params=["app", "standalone"])
 def case(request):
     return request.getfixturevalue(request.param)
 
