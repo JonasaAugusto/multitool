@@ -64,6 +64,7 @@ proofreader = ["httpx==0.28.1"]
 qr_batch = ["segno==1.6.6"]
 qr_code = ["segno==1.6.6"]
 senha_vazada = ["httpx==0.28.1"]
+tokens_custo = ["tokenizers==0.23.3", "httpx==0.28.1"]
 transcricao = ["ctranslate2==4.9.0", "tokenizers==0.23.3", "numpy==2.5.4", "httpx==0.28.1"]
 youtube = ["yt-dlp==2026.12.12", "yt-dlp-ejs==0.9.0"]
 # <<< extras
