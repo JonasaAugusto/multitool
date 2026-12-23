@@ -8,9 +8,10 @@ from typing import Any
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
 
-from featherbox.services.deepseek import DeepSeekError
-from featherbox.tools.interview_simulator import logic
-from featherbox.ui.api import Card, StatusLabel, ToolPage, button, muted, row
+from featherbox_kit.ai import AIError
+from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
+
+from . import logic
 
 PRIVACY = (
     "Ao clicar em iniciar, enviar ou encerrar, o tema, o contexto e suas respostas são enviados "
@@ -94,7 +95,7 @@ class InterviewPage(ToolPage):
         self.status.show_message("Preparando a primeira pergunta…", "busy")
 
         async def call() -> logic.Turn:
-            return await interview.start(self.ctx.deepseek, self.ctx.deepseek_model)
+            return await interview.start(self.ctx.ai, self.ctx.ai_model)
 
         def failed(error: Exception) -> None:
             self.interview = None
@@ -115,7 +116,7 @@ class InterviewPage(ToolPage):
             return None
 
         async def call() -> logic.Turn:
-            return await interview.answer(self.ctx.deepseek, self.ctx.deepseek_model, answer)
+            return await interview.answer(self.ctx.ai, self.ctx.ai_model, answer)
 
         def done(turn: logic.Turn) -> None:
             self._append("Você", answer)
@@ -136,7 +137,7 @@ class InterviewPage(ToolPage):
             return None
 
         async def call() -> logic.Summary:
-            return await interview.finish(self.ctx.deepseek, self.ctx.deepseek_model)
+            return await interview.finish(self.ctx.ai, self.ctx.ai_model)
 
         def done(summary: logic.Summary) -> None:
             self._append("Avaliação final", logic.render_summary(summary))
@@ -197,6 +198,15 @@ class InterviewPage(ToolPage):
 
 
 def _message(error: Exception) -> str:
-    if isinstance(error, DeepSeekError | logic.InputError):
+    if isinstance(error, AIError | logic.InputError):
         return str(error)
     return "Não foi possível concluir. Tente de novo."
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    from .cli import deepseek_client
+
+    context = StandaloneContext("interview_simulator", ai=deepseek_client())
+    raise SystemExit(run_page(InterviewPage, context, title="Simulador de entrevista"))
