@@ -56,6 +56,8 @@ HEAVY_MODULES = (
     "ctranslate2",
     "tokenizers",
     "yt_dlp",
+    "tldextract",
+    "confusable_homoglyphs",
 )
 
 
