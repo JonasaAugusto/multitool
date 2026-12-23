@@ -196,6 +196,7 @@ class Editor(QWidget):
         layout.setSpacing(10)
         layout.addLayout(self._build_tools())
         layout.addLayout(self._build_options())
+        layout.addLayout(row(self.text_size, self.text, stretch=False))
         layout.addWidget(
             muted(
                 "A tarja é uma cor cheia que apaga os pixels. Não há desfoque nem mosaico porque "
@@ -234,7 +235,7 @@ class Editor(QWidget):
         self.text_size.setPrefix("Letra ")
         self.text = QLineEdit()
         self.text.setMaxLength(logic.MAX_TEXT)
-        self.text.setPlaceholderText("Escreva e clique na imagem")
+        self.text.setPlaceholderText("Escreva aqui e clique na imagem")
         self.undo_button = button("Desfazer")
         self.undo_button.setToolTip("Ctrl+Z")
         self.undo_button.clicked.connect(self.undo)
@@ -245,8 +246,6 @@ class Editor(QWidget):
         return row(
             self.color_button,
             self.line_width,
-            self.text_size,
-            self.text,
             self.undo_button,
             self.redo_button,
             self.size_label,
@@ -278,8 +277,8 @@ class Editor(QWidget):
             restyle(tool)
         self.line_width.setEnabled(name in ("seta", "retangulo", "elipse"))
         self.color_button.setEnabled(name not in ("tarja", "recorte"))
-        self.text_size.setEnabled(name == "texto")
-        self.text.setEnabled(name == "texto")
+        self.text_size.setVisible(name == "texto")
+        self.text.setVisible(name == "texto")
         if name == "texto":
             self.text.setFocus()
 
