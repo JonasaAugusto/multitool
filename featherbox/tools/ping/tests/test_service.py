@@ -23,6 +23,10 @@ class Context:
         self.notes: list[str] = []
         self.changes = 0
 
+    def run_async(self, coroutine) -> asyncio.Task:
+        self.task = asyncio.create_task(coroutine)
+        return self.task
+
     def confirm_change(self) -> None:
         self.changes += 1
 
@@ -100,6 +104,25 @@ def test_shutdown_stops_the_schedule(ctx, service):
 
     asyncio.run(scenario())
     assert not service.is_active() and ctx.signal is None
+
+
+def test_turning_off_cancels_the_check_in_progress(ctx, service):
+    started = []
+
+    async def never_answers(request):
+        started.append(1)
+        await asyncio.Event().wait()
+
+    async def scenario():
+        service.transport = httpx.MockTransport(never_answers)
+        service.add_target("ok.test")
+        service.set_active(True)
+        await _until(lambda: started)
+        service.set_active(False)
+        await asyncio.wait([ctx.task], timeout=10)
+        assert ctx.task.cancelled() and not service.history
+
+    asyncio.run(scenario())
 
 
 def test_restored_backup_drops_removed_addresses(ctx, service):

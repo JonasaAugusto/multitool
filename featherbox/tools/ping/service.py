@@ -1,8 +1,8 @@
 """Serviço em segundo plano do ping: continua rodando com a janela fechada na bandeja.
 
 Sem Qt: ``ctx`` é o contexto do Featherbox, o ``StandaloneContext`` do kit ou qualquer objeto com
-``data``, ``settings``, ``data_restored``, ``confirm_change``, ``notify``, ``set_signal`` e
-``clear_signal``. Ligar exige um laço asyncio em execução.
+``data``, ``settings``, ``data_restored``, ``run_async``, ``confirm_change``, ``notify``,
+``set_signal`` e ``clear_signal``. Ligar exige um laço asyncio em execução.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ class PingService(ToolService):
         self.history: dict[str, logic.History] = {}
         self.transport = transport
         self._scheduler: AsyncIOScheduler | None = None
+        self._check: asyncio.Task | None = None
         self._running: asyncio.Lock | None = None
         self._unsubscribe = ctx.data_restored.subscribe(self._data_restored)
 
@@ -89,7 +90,7 @@ class PingService(ToolService):
             self.history.clear()
             self._scheduler = AsyncIOScheduler(event_loop=asyncio.get_event_loop())
             self._scheduler.add_job(
-                self.run_checks,
+                self._start_check,
                 "interval",
                 minutes=self.interval_minutes,
                 id=_JOB,
@@ -122,6 +123,10 @@ class PingService(ToolService):
             self.changed.emit()
 
     # -- verificação --------------------------------------------------------
+    async def _start_check(self) -> None:
+        # A tarefa é do contexto, e não do agendador, para quem encerra poder esperar por ela.
+        self._check = self.ctx.run_async(self.run_checks())
+
     async def run_checks(self) -> None:
         if self._running is None:
             self._running = asyncio.Lock()
@@ -159,6 +164,9 @@ class PingService(ToolService):
         if self._scheduler is not None:
             scheduler, self._scheduler = self._scheduler, None
             scheduler.shutdown(wait=False)
+        if self._check is not None:
+            self._check.cancel()
+            self._check = None
 
     def shutdown(self) -> None:
         self._unsubscribe()
