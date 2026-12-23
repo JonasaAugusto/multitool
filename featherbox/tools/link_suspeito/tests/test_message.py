@@ -301,3 +301,78 @@ def test_hostile_html_ends_quickly(piece):
 
 def test_giant_character_code():
     message.inspect(page("&#" + "9" * 10_000 + ";<a href='&#" + "9" * 5000 + ";'>x</a>"))
+
+
+# --- pressão no texto e anexos
+
+
+def with_file(
+    disposition: str, kind: str = "application/octet-stream", text: str = "Segue"
+) -> bytes:
+    parts = f"--b\r\n\r\n{text}\r\n--b\r\nContent-Type: {kind}\r\n"
+    parts += f"Content-Disposition: attachment; {disposition}\r\n"
+    parts += "Content-Transfer-Encoding: base64\r\n\r\nTVqQAAMAAAAE\r\n--b--"
+    return mail(parts, "multipart/mixed; boundary=b")
+
+
+@pytest.mark.parametrize(
+    ("data", "code", "level"),
+    [
+        (with_file('filename="boleto.exe"'), "attachment_program", 3),
+        (with_file('filename="boleto.pdf.scr"'), "attachment_program", 3),
+        (with_file('filename="boleto.pdf      .js"'), "attachment_program", 3),
+        (with_file('filename="BOLETO.EXE. "'), "attachment_program", 3),
+        (with_file("filename*=utf-8''boleto%2Eexe"), "attachment_program", 3),
+        (with_file('filename="=?utf-8?B?Ym9sZXRvLmV4ZQ==?="'), "attachment_program", 3),
+        (with_file("filename*0=bol; filename*1=eto.exe"), "attachment_program", 3),
+        (with_file('filename="nota.pdf"', "application/x-msdownload"), "attachment_program", 3),
+        (with_file('filename="a\u202efdp.exe"'), "attachment_name", 3),
+        (with_file('filename="nota.docm"'), "attachment_macro", 2),
+        (with_file('filename="entrar.html"', "text/html"), "attachment_page", 2),
+        (with_file('filename="x.zip"', text="A senha do arquivo é 123"), "attachment_locked", 2),
+        (mail("Último aviso: confirme sua senha e pague hoje"), "pressure", 1),
+        (mail("Your account has been suspended. Verify your password"), "pressure", 1),
+        (mail("Olá", Subject="=?utf-8?B?w5psdGltbyBhdmlzbw==?="), "pressure", 1),
+    ],
+)
+def test_attachments_and_pressure(data, code, level):
+    assert levels(data)[code] == level
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        with_file('filename="nota.pdf"', "application/pdf"),
+        with_file('filename="fotos.zip"', "application/zip"),
+        with_file('filename="relatório.final.docx"'),
+        with_file("filename*=nao-existe''a%FF.pdf"),
+        with_file("filename="),
+        mail("Nunca pedimos sua senha por e-mail. O boleto vence dia 10."),
+    ],
+)
+def test_ordinary_attachments_and_text(data):
+    assert levels(data) == {}
+
+
+def test_attachment_is_listed_and_never_decoded(monkeypatch):
+    original = message._Part.get_payload
+
+    def get_payload(part, i=None, decode=False):
+        assert not (decode and part.get_filename()), "decodificou o anexo"
+        return original(part, i, decode)
+
+    monkeypatch.setattr(message._Part, "get_payload", get_payload)
+    report = message.inspect(with_file('filename="nota\x1b[31m.pdf"', "application/pdf"))
+    assert report.attachments == ("nota[U+001B][31m.pdf (application/pdf, 0 KB)",)
+
+
+def test_ordinary_messages_stay_light():
+    legitimate = page(
+        "<p>Olá, Ana! Sua fatura chegou. Pague até dia 10.</p>"
+        '<a href="https://click.exemplo.com.br/x?u=1">www.exemplo.com.br</a>'
+        '<a href="http://exemplo.com.br/sair">Cancelar envio</a><img src="https://a.b/p.gif">',
+        Return_Path="<b@amazonses.com>",
+        Authentication_Results="mx; spf=pass; dkim=pass; dmarc=pass",
+    )
+    assert max(levels(legitimate).values()) == 1
+    assert len(levels(legitimate)) < 3

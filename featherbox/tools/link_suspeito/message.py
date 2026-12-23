@@ -28,6 +28,7 @@ MAX_DEPTH = 20
 MAX_HEADER = 4000
 MAX_LINKS = 500
 MAX_TEXT = 2_000_000  # caracteres do corpo, somando as partes
+MAX_WORDS = 200_000  # caracteres em que se procuram pedidos e ameaças
 MAX_TAG = 8000
 MAX_TAGS = 20_000
 
@@ -55,6 +56,7 @@ class Report:
     findings: tuple[Finding, ...]
     links: tuple[str, ...]
     warnings: tuple[str, ...]
+    attachments: tuple[str, ...] = ()  # nome, tipo e tamanho; o conteúdo não é aberto
 
 
 class _TooComplexError(Exception):
@@ -71,6 +73,10 @@ class _Policy(Compat32):
     def header_source_parse(self, sourcelines):
         name, value = super().header_source_parse(sourcelines)
         return name, value[:MAX_HEADER]
+
+    def header_fetch_parse(self, name, value):
+        """Bytes fora da norma viram texto; o normal seria trocá-los por "\ufffd"."""
+        return _raw_text(value)
 
 
 class _Part(Message):
@@ -125,20 +131,11 @@ def parse(data: bytes) -> tuple[list[_Part], list[Finding], list[str]]:
     return parts, findings, warnings
 
 
-def _raw_text(value: object) -> str:
-    """Cabeçalho como texto, mesmo com bytes fora da norma."""
-    text = str(value) if not isinstance(value, email.header.Header) else _join_chunks(value)
+def _raw_text(text: str) -> str:
+    """Cabeçalho em uma linha, com os bytes sem codificação declarada já decodificados."""
     if any("\udc80" <= char <= "\udcff" for char in text):
-        raw = text.encode("utf-8", "surrogateescape")
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            text = raw.decode("latin-1")
+        text = decode_bytes(text.encode("utf-8", "surrogateescape"), None)[0]
     return re.sub(r"[ \t]*[\r\n]+[ \t]*", " ", text)
-
-
-def _join_chunks(value: email.header.Header) -> str:
-    return "".join(chunk for chunk, _ in getattr(value, "_chunks", ())) or str(value)
 
 
 def decode_words(text: str) -> str:
@@ -174,8 +171,7 @@ def decode_bytes(data: bytes, charset: str | None) -> tuple[str, bool]:
 
 
 def _header(part: Message, name: str) -> str:
-    value = part.get(name)
-    return "" if value is None else _raw_text(value).strip()
+    return (part.get(name) or "").strip()
 
 
 def _mailbox(text: str) -> tuple[str, str]:
@@ -297,7 +293,7 @@ _AUTH_NOTE = (
 
 
 def _auth_findings(main: Message) -> tuple[list[Finding], list[str]]:
-    values = [_raw_text(value) for value in (main.get_all("Authentication-Results") or ())[:20]]
+    values = (main.get_all("Authentication-Results") or ())[:20]
     if not values:
         return [], ["O e-mail não traz o resultado de SPF, DKIM e DMARC; isso não prova nada."]
     failed = {
@@ -516,7 +512,9 @@ def read_plain(text: str, body: _Body) -> None:
 
 def _is_attachment(part: Message) -> bool:
     disposition = _header(part, "Content-Disposition").lower()
-    return disposition.startswith("attachment") or not part.get_content_type().startswith("text/")
+    if disposition.startswith("attachment") or _file_name(part):
+        return True
+    return part.get_content_type() not in ("text/plain", "text/html")
 
 
 def read_body(parts: list[_Part]) -> _Body:
@@ -631,6 +629,155 @@ def _body_findings(body: _Body, sender: str) -> tuple[list[Finding], list[str]]:
     return found, shown
 
 
+# --- pressão no texto
+
+# Sem acento e em minúsculas. Cada frase cita a ação pedida: "nunca pedimos sua senha" não conta.
+_PRESSURE = {
+    "pressa ou ameaça": (
+        r"\b(?:urgente|imediatamente|ultimo aviso|ultima chance|final notice|immediately|"
+        r"(?:em|nas proximas|within) \d{1,3} (?:horas?|hours?)|expira hoje|expires today|"
+        r"(?:sera|foi|sao|esta) (?:bloquead|suspens|cancelad|encerrad)[ao]s?|"
+        r"(?:has been|will be) (?:suspended|locked|blocked|closed))\b"
+    ),
+    "pedido de senha ou dados": (
+        r"\b(?:confirme|informe|atualize|digite|envie|valide|verifique|confirm|update|verify|enter|"
+        r"provide)\b.{0,40}\b(?:senha|token|codigo|cpf|cartao|dados|conta|password|card|account|"
+        r"identity)\b"
+    ),
+    "pedido de pagamento": (
+        r"\b(?:pague|quite|regularize|transfira|deposite|faca (?:um|o) pix|pay now|wire|"
+        r"send payment)\b"
+    ),
+}
+_PRESSURE_RULES = {name: re.compile(rule) for name, rule in _PRESSURE.items()}
+
+
+def _plain_words(text: str) -> str:
+    text = links.without_accents(drop_hidden(text[:MAX_WORDS])).lower()
+    return " ".join(text.split())
+
+
+def _pressure_findings(words: str) -> list[Finding]:
+    """Só um indício leve, por mais expressões que haja: cobrança legítima também fala assim."""
+    seen = [name for name, rule in _PRESSURE_RULES.items() if rule.search(words)]
+    if not seen:
+        return []
+    return [
+        Finding(
+            "pressure",
+            1,
+            "O texto apressa ou pede algo delicado",
+            "Golpes criam pressa para você não conferir. Mensagens verdadeiras também usam essas "
+            "palavras, então isso sozinho diz pouco.",
+            ", ".join(seen),
+        )
+    ]
+
+
+# --- anexos
+
+_MACRO = frozenset("docm dotm xlsm xltm xlam pptm ppam potm xll one".split())
+_WEB_PAGE = frozenset("html htm shtml xhtml mht mhtml svg".split())
+_ARCHIVE = frozenset("zip rar 7z tar gz tgz ace arj cab".split())
+_PROGRAM_TYPE = re.compile(r"x-ms-?dos|x-msdownload|x-executable|x-msi|java-archive|hta|x-sh\b")
+_ARCHIVE_PASSWORD = re.compile(
+    r"\b(?:senha|password|pass)\b.{0,30}\b(?:arquivo|anexo|zip|rar|file|attachment|archive|abrir)\b|"
+    r"\b(?:arquivo|anexo|zip|rar|file|attachment|archive)\b.{0,30}\b(?:senha|password)\b"
+)
+
+
+def _file_name(part: Message) -> str:
+    try:
+        name = part.get_filename() or ""
+    except (ValueError, LookupError, TypeError, AssertionError):
+        name = ""
+    return decode_words(_raw_text(name))[:500]
+
+
+def _size(part: Message) -> str:
+    """Tamanho aproximado, calculado sem decodificar o conteúdo."""
+    payload = part.get_payload()
+    size = len(payload) if isinstance(payload, str) else 0
+    if _header(part, "Content-Transfer-Encoding").lower() == "base64":
+        size = size * 3 // 4
+    return f"{size / 1024**2:.1f} MB".replace(".", ",") if size >= 1024**2 else f"{size // 1024} KB"
+
+
+def _attachment_findings(name: str, kind: str, words: str) -> list[Finding]:
+    found = []
+    clean = drop_hidden(name).rstrip(" .").lower()
+    *before, extension = clean.split(".") if "." in clean else ("",)
+    shown = visible(name or kind, 100)
+    if has_bidi(name):
+        found.append(
+            Finding(
+                "attachment_name",
+                3,
+                "Nome de anexo que muda a leitura",
+                "Caracteres escondidos invertem parte do nome, para um programa parecer documento.",
+                shown,
+            )
+        )
+    if extension in links.EXECUTABLE or _PROGRAM_TYPE.search(kind):
+        double = any(part.strip() in links.DOCUMENT for part in before[1:])
+        found.append(
+            Finding(
+                "attachment_program",
+                3,
+                "Programa disfarçado de documento" if double else "O anexo é um programa",
+                "Abrir esse arquivo executa o que quem enviou quiser. Boleto, nota fiscal e "
+                "intimação não vêm assim.",
+                shown,
+            )
+        )
+    elif extension in _MACRO:
+        found.append(
+            Finding(
+                "attachment_macro",
+                2,
+                "Documento que pode conter programa",
+                "Esse formato leva macros, que rodam se você permitir ao abrir.",
+                shown,
+            )
+        )
+    elif extension in _WEB_PAGE or kind in ("text/html", "image/svg+xml"):
+        found.append(
+            Finding(
+                "attachment_page",
+                2,
+                "Página da internet como anexo",
+                "Aberta do seu computador, ela pode imitar a tela de entrada de um site e enviar a "
+                "senha a quem mandou.",
+                shown,
+            )
+        )
+    elif extension in _ARCHIVE and _ARCHIVE_PASSWORD.search(words):
+        found.append(
+            Finding(
+                "attachment_locked",
+                2,
+                "Arquivo compactado com senha informada no texto",
+                "A senha impede o antivírus de olhar dentro, e por isso é usada para passar vírus.",
+                shown,
+            )
+        )
+    return found
+
+
+def _read_attachments(parts: list[_Part], words: str) -> tuple[list[Finding], list[str]]:
+    found, shown = [], []
+    for part in parts[1:] if parts[0].is_multipart() else parts:
+        if part.is_multipart() or not _is_attachment(part):
+            continue
+        name, kind = _file_name(part), part.get_content_type()
+        if not name and kind.startswith("image/"):
+            continue  # imagem do próprio corpo
+        found += _attachment_findings(name, kind, words)
+        size = _size(part)
+        shown.append(f"{visible(name, 100) or 'sem nome'} ({visible(kind, 60)}, {size})")
+    return found, shown
+
+
 def inspect(data: bytes) -> Report:
     """Indícios de uma mensagem. ``InputError`` se não for um e-mail ou passar dos limites."""
     parts, findings, warnings = parse(data)
@@ -644,11 +791,17 @@ def inspect(data: bytes) -> Report:
     more, addresses = _body_findings(body, _domain(address))
     findings += more
     warnings += body.warnings
+    subject = decode_words(_header(main, "Subject"))
+    words = _plain_words(f"{subject} {' '.join(body.text)}")
+    findings += _pressure_findings(words)
+    more, attachments = _read_attachments(parts, words)
+    findings += more
     sender = f"{shown} <{address}>" if shown else address
     return Report(
-        visible(decode_words(_header(main, "Subject"))),
+        visible(subject),
         visible(sender),
         merge(findings),
         tuple(dict.fromkeys(addresses)),
         tuple(warnings),
+        tuple(attachments),
     )
