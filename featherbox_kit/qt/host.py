@@ -40,6 +40,7 @@ from PySide6.QtWidgets import QApplication, QFrame, QScrollArea, QVBoxLayout, QW
 
 from ..ai import AIClient, MissingKeyError
 from ..data import DataStore, MemoryData
+from ..events import Event
 from ..files import FileError, saving_to
 from . import theme
 from .widgets import StatusLabel
@@ -205,6 +206,8 @@ class StandaloneContext:
     data guarda o que o usuário salva na tela; por padrão, só na memória (``featherbox_kit.data``).
     settings são as preferências que no Featherbox vêm das configurações do app. A tela deve ler
     com ``getattr(ctx.settings, "nome", padrão)``, porque aqui elas podem faltar.
+    data_restored avisa a tela que os dados foram trocados por fora dela. Se o projeto restaurar
+    uma cópia, chame ``context.data_restored.emit()`` depois da troca.
     """
 
     def __init__(
@@ -224,6 +227,7 @@ class StandaloneContext:
         self.files = LocalFiles()
         self.data: DataStore = MemoryData() if data is None else data
         self.settings = SimpleNamespace(**(settings or {}))
+        self.data_restored = Event()  # emit()
         self.ai_model = ai_model
         self.signal: tuple[str, str] | None = None
         self.on_notify: Callable[[str, str], None] | None = None

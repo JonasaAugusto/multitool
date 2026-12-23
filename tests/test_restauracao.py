@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 
 from featherbox.services.backup import BackupError, BackupManager, WrongPasswordError
+from featherbox_kit.events import Event
+from featherbox_kit.qt.host import StandaloneContext
 
 PASSWORD = "senha fictícia de teste"
 N = 2**12
@@ -59,3 +61,17 @@ def test_broken_listener_does_not_stop_the_others(services, backup):
     unsubscribe()
     manager.restore(backup, PASSWORD)
     assert seen == ["tela", "serviço", "serviço"]
+
+
+def test_project_outside_the_app_can_warn_too(services):
+    context = StandaloneContext("exemplo")
+    assert type(context.data_restored) is type(services.tool_context("ping").data_restored) is Event
+    seen = []
+    unsubscribe = context.data_restored.subscribe(lambda: seen.append(context.data.get("nome")))
+    context.data.set("nome", "novo")
+    assert seen == []
+    context.data_restored.emit()
+    unsubscribe()
+    context.data_restored.emit()
+    assert seen == ["novo"]
+    context.close()
