@@ -29,6 +29,7 @@ MAX_HEADER = 4000
 MAX_LINKS = 500
 MAX_TEXT = 2_000_000  # caracteres do corpo, somando as partes
 MAX_WORDS = 200_000  # caracteres em que se procuram pedidos e ameaças
+MAX_SHOWN_TEXT = 20_000
 MAX_TAG = 8000
 MAX_TAGS = 20_000
 
@@ -57,6 +58,7 @@ class Report:
     links: tuple[str, ...]
     warnings: tuple[str, ...]
     attachments: tuple[str, ...] = ()  # nome, tipo e tamanho; o conteúdo não é aberto
+    text: str = ""  # começo do corpo, em linhas
 
 
 class _TooComplexError(Exception):
@@ -515,6 +517,13 @@ def read_plain(text: str, body: _Body) -> None:
         body.add_link(match[0].rstrip(".,;:!?)]}'*_"))
 
 
+def readable(pieces: list[str]) -> str:
+    """Começo do corpo como a pessoa o lê: sem o que não aparece e sem espaços e linhas de sobra."""
+    text = "".join(pieces)[: MAX_SHOWN_TEXT * 5].replace("\r\n", "\n").replace("\r", "\n")
+    lines = (" ".join(drop_hidden(" ".join(line.split())).split()) for line in text.split("\n"))
+    return "\n".join(filter(None, lines))[:MAX_SHOWN_TEXT]
+
+
 def _is_attachment(part: Message) -> bool:
     disposition = _header(part, "Content-Disposition").lower()
     if disposition.startswith("attachment") or _file_name(part):
@@ -544,6 +553,7 @@ def read_body(parts: list[_Part]) -> _Body:
             read_html(text, body)
         else:
             read_plain(text, body)
+        body.text.append("\n")  # o fim de uma parte não gruda no começo da outra
     body.warnings = list(dict.fromkeys(body.warnings))
     return body
 
@@ -808,4 +818,5 @@ def inspect(data: bytes) -> Report:
         tuple(dict.fromkeys(addresses)),
         tuple(warnings),
         tuple(attachments),
+        readable(body.text),
     )

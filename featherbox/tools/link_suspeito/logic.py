@@ -50,6 +50,7 @@ class Analysis:
     domain: str = ""  # quem controla o link
     sender: str = ""
     attachments: tuple[str, ...] = ()
+    text: str = ""  # começo do corpo do e-mail; é a única que tem quebras de linha
 
 
 def verdict(findings: Sequence[Finding]) -> str:
@@ -94,4 +95,5 @@ def analyze_email(data: bytes) -> Analysis:
         report.warnings,
         sender=report.sender,
         attachments=report.attachments,
+        text=report.text,
     )

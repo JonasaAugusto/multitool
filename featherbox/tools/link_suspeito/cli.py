@@ -74,6 +74,7 @@ def render(result: logic.Analysis) -> str:
 
 def _to_json(result: logic.Analysis) -> str:
     data = dataclasses.asdict(result)
+    del data["text"]  # é a própria mensagem, e não um resultado
     data |= {"advice": logic.advice(result.verdict), "limits": logic.LIMITS}
     return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
 
