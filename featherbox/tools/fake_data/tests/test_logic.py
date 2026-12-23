@@ -109,3 +109,26 @@ def test_other_ai_errors_pass_through():
         asyncio.run(logic.generate(Offline(), None, []))
     with pytest.raises(AIError, match="JSON válido"):
         asyncio.run(logic.generate(ChatOnly("não é json"), None, []))
+
+
+def test_exported_json_can_be_loaded_again():
+    records = [{"nome": "Ana", "tags": ["a", 1], "ativo": None}]
+    assert logic.load_records(logic.export(records, "json").decode()) == records
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("nome;cidade", "JSON válido"),
+        ('[{"a": NaN}]', "JSON válido"),
+        ("[" * 100_000, "JSON válido"),
+        ("[]", "lista de registros"),
+        ('{"registros": []}', "lista de registros"),
+        ('[{"a": 1}, {}]', "lista de registros"),
+        (json.dumps([{"a": 1}] * (logic.MAX_RECORDS + 1)), "500"),
+    ],
+    ids=["csv", "nan", "profundo", "vazio", "objeto", "registro-vazio", "grande"],
+)
+def test_bad_previous_records(text, expected):
+    with pytest.raises(logic.FakeDataError, match=expected):
+        logic.load_records(text)

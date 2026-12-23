@@ -113,6 +113,23 @@ def parse_reply(data: Any) -> Reply:
     return Reply(message, records)
 
 
+def _reject_constant(name: str) -> Any:
+    raise ValueError(name)
+
+
+def load_records(text: str) -> list[dict[str, Any]]:
+    """Lê um conjunto exportado em JSON, para continuar a partir dele."""
+    try:
+        data = json.loads(text, parse_constant=_reject_constant)
+    except (ValueError, RecursionError) as error:
+        raise FakeDataError("O conjunto anterior não é um JSON válido.") from error
+    if not isinstance(data, list) or not data or not all(isinstance(i, dict) and i for i in data):
+        raise FakeDataError("O conjunto anterior precisa ser uma lista de registros em JSON.")
+    if len(data) > MAX_RECORDS:
+        raise FakeDataError(f"O conjunto anterior passa de {MAX_RECORDS} registros.")
+    return parse_reply({"registros": data}).records
+
+
 async def generate(client: AIClient, model: str | None, messages: list[dict[str, str]]) -> Reply:
     """Envia o pedido à IA. ``model`` None usa o modelo padrão do cliente."""
     try:
