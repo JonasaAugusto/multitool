@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
-from featherbox.services.deepseek import DeepSeekError
+from featherbox_kit.ai import AIClient, AIError, Usage, ask_json
+from featherbox_kit.prompts import Isolation, as_text, as_texts
 
 MAX_LINES = 200
 MAX_CHARS = 20_000
@@ -27,7 +27,7 @@ class InputError(ValueError):
     pass
 
 
-class ResponseError(DeepSeekError):
+class ResponseError(AIError):
     pass
 
 
@@ -50,6 +50,7 @@ class Explanation:
     summary: str
     notes: tuple[Note, ...]
     warnings: tuple[str, ...]
+    usage: Usage = Usage()
 
     @property
     def missing(self) -> list[int]:
@@ -67,20 +68,16 @@ def prepare(code: str, language: str = "") -> Request:
             f"Trecho grande demais (máximo de {MAX_LINES} linhas e {MAX_CHARS} caracteres). "
             "Envie em partes."
         )
-    nonce = secrets.token_hex(8)
+    isolation = Isolation()
     numbered = "\n".join(f"{i}| {line}" for i, line in enumerate(lines, 1))
     language = " ".join(language.split())[:40]
     hint = f"Linguagem informada: {language}\n" if language else ""
-    user = f"{hint}<codigo-{nonce}>\n{numbered}\n</codigo-{nonce}>"
+    user = f"{hint}{isolation.wrap('codigo', numbered)}"
     messages = [
-        {"role": "system", "content": _SYSTEM.format(nonce=nonce)},
+        {"role": "system", "content": _SYSTEM.format(nonce=isolation.nonce)},
         {"role": "user", "content": user},
     ]
     return Request(tuple(lines), messages)
-
-
-def _string(value: Any) -> str:
-    return value.strip() if isinstance(value, str) else ""
 
 
 def parse(data: Any, lines: tuple[str, ...]) -> Explanation:
@@ -93,7 +90,7 @@ def parse(data: Any, lines: tuple[str, ...]) -> Explanation:
         if not isinstance(item, dict):
             continue
         start, end = item.get("inicio"), item.get("fim", item.get("inicio"))
-        text = _string(item.get("explicacao"))
+        text = as_text(item.get("explicacao"))
         if type(start) is not int or type(end) is not int or not text:
             continue
         if not 1 <= start <= end <= len(lines):
@@ -105,19 +102,18 @@ def parse(data: Any, lines: tuple[str, ...]) -> Explanation:
         notes.append(Note(start, end, text))
     if not notes:
         raise ResponseError("A resposta não trouxe explicações utilizáveis. Tente de novo.")
-    warnings = data.get("alertas")
-    warnings = warnings if isinstance(warnings, list) else []
     return Explanation(
         lines=lines,
-        summary=_string(data.get("resumo")),
+        summary=as_text(data.get("resumo")),
         notes=tuple(sorted(notes, key=lambda n: n.start)),
-        warnings=tuple(filter(None, map(_string, warnings))),
+        warnings=as_texts(data.get("alertas")),
     )
 
 
-async def explain(client: Any, model: str, request: Request) -> Explanation:
-    data = await client.chat_json(request.messages, model=model)
-    return parse(data, request.lines)
+async def explain(client: AIClient, model: str | None, request: Request) -> Explanation:
+    """Envia o código à IA. ``model`` None usa o modelo padrão do cliente."""
+    reply = await ask_json(client, request.messages, model=model)
+    return replace(parse(reply.data, request.lines), usage=reply.usage)
 
 
 def render(result: Explanation) -> str:
