@@ -221,29 +221,27 @@ class DiagramPage(ToolPage):
         layout.addStretch(1)
         return tab
 
-    async def _ask(self, messages: list[dict[str, str]], direction: str) -> logic.Graph:
-        data = await self.ctx.deepseek.chat_json(messages, model=self.ctx.deepseek_model)
-        graph = logic.parse_graph(data)
-        if direction:
-            graph = logic.Graph(direction, graph.nodes, graph.edges)
-        return graph
-
     def generate_from_text(self) -> None:
         try:
             messages = logic.build_messages(self.description.toPlainText())
         except logic.DiagramError as error:
             self.status.show_message(str(error), "error")
             return
-        self._busy("Aguardando a DeepSeek…")
-        self.task = self.ctx.run_async(
-            self._ask(messages, self.text_direction.currentData()), self._answered, self._failed
-        )
+        direction = self.text_direction.currentData()
 
-    def _answered(self, graph: logic.Graph) -> None:
+        async def call() -> logic.Answer:  # sem IA configurada, o erro chega a _failed
+            return await logic.describe(
+                self.ctx.deepseek, self.ctx.deepseek_model, messages, direction
+            )
+
+        self._busy("Aguardando a DeepSeek…")
+        self.task = self.ctx.run_async(call(), self._answered, self._failed)
+
+    def _answered(self, answer: logic.Answer) -> None:
         self._idle()
-        self._show(graph)
+        self._show(answer.graph)
         self.status.show_message(
-            f"{len(graph.nodes)} componente(s). Revise: a IA pode errar.", "ok"
+            f"{len(answer.graph.nodes)} componente(s). Revise: a IA pode errar.", "ok"
         )
 
     # -- resultado ----------------------------------------------------------

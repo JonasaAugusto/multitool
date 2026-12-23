@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
+
+from featherbox_kit.ai import AIClient, Usage, parse_json
 
 DIRECTIONS = ("TD", "LR")
 SHAPES = ("box", "round", "db", "decision")
@@ -139,6 +141,26 @@ def parse_graph(data: Any) -> Graph:
             edges.append(Edge(source, target, label))
     direction = data.get("direction")
     return Graph(direction if direction in DIRECTIONS else "TD", nodes, edges)
+
+
+@dataclass(frozen=True)
+class Answer:
+    graph: Graph
+    usage: Usage = Usage()
+
+
+async def describe(
+    client: AIClient, model: str | None, messages: list[dict[str, str]], direction: str = ""
+) -> Answer:
+    """Pede o diagrama à IA. ``model`` None usa o modelo padrão do cliente.
+
+    ``direction`` ("TD" ou "LR") vale mais que a orientação escolhida pela IA.
+    """
+    reply = await client.chat(messages, model=model, json_mode=True)
+    graph = parse_graph(parse_json(reply))
+    if direction:
+        graph = replace(graph, direction=direction)
+    return Answer(graph, reply.usage)
 
 
 # -- disposição para a prévia -------------------------------------------------

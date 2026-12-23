@@ -1,6 +1,30 @@
+import asyncio
+import json
+
 import pytest
 
+from featherbox_kit.ai import AIConnectionError, AIResponseError, ChatResult, Usage
+
 from .. import logic
+
+REPLY = json.dumps(
+    {
+        "direction": "LR",
+        "nodes": [{"id": "a", "label": "API"}, {"id": "b", "label": "Banco", "shape": "db"}],
+        "edges": [{"from": "a", "to": "b", "label": "SQL"}],
+    }
+)
+
+
+class ChatOnly:
+    """IA de outro projeto: só tem o método chat do protocolo AIClient."""
+
+    def __init__(self, content, usage=None):
+        self.content, self.usage, self.calls = content, usage or Usage(), []
+
+    async def chat(self, messages, *, model=None, json_mode=False, **options):
+        self.calls.append((messages, model, json_mode, options))
+        return ChatResult(self.content, usage=self.usage)
 
 
 def test_mermaid_escapes_labels():
@@ -70,3 +94,36 @@ def test_long_edges_get_their_own_space(direction):
     for x, y, w, h in route:
         for x2, y2, w2, h2 in result.boxes.values():
             assert x + w <= x2 or x2 + w2 <= x or y + h <= y2 or y2 + h2 <= y
+
+
+@pytest.mark.parametrize("direction,expected", [("", "LR"), ("TD", "TD"), ("LR", "LR")])
+def test_describe_with_any_client(direction, expected):
+    client = ChatOnly(REPLY, Usage(10, 5, 15))
+    messages = logic.build_messages(" uma API que grava num banco ")
+    answer = asyncio.run(logic.describe(client, None, messages, direction))
+    assert client.calls == [(messages, None, True, {})]
+    assert messages[1]["content"] == "Descrição:\numa API que grava num banco"
+    assert answer.graph.direction == expected and answer.usage == Usage(10, 5, 15)
+    assert 'n0 -->|"SQL"| n1' in logic.to_mermaid(answer.graph)
+
+
+def test_numbers_are_accepted_as_ids_and_labels():
+    graph = logic.parse_graph(
+        {"nodes": [{"id": 1, "label": 2.5}, {"id": 2}], "edges": [{"from": 1, "to": 2, "label": 3}]}
+    )
+    assert [n.label for n in graph.nodes] == ["2.5", "2"]
+    assert graph.edges == [logic.Edge("n0", "n1", "3")]
+
+
+def test_describe_errors():
+    class Offline:
+        async def chat(self, messages, **options):
+            raise AIConnectionError("Sem conexão.")
+
+    for client, kind, expected in (
+        (ChatOnly("{}"), logic.DiagramError, "formato de um diagrama"),
+        (ChatOnly("não é json"), AIResponseError, "JSON válido"),
+        (Offline(), AIConnectionError, "Sem conexão"),
+    ):
+        with pytest.raises(kind, match=expected):
+            asyncio.run(logic.describe(client, None, []))
