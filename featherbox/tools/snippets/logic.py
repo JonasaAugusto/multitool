@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from featherbox.services.deepseek import DeepSeekError
+from featherbox_kit.ai import AIClient, AIError, AIResponseError, Usage, ask_json
 
 SHELLS = ("powershell", "cmd")
 TEXT = "texto"
@@ -198,6 +198,7 @@ class ReviewOutcome:
 
     review: Review | None = None
     failure: str = ""
+    usage: Usage = Usage()
 
 
 def review_messages(shell: str, command: str) -> list[dict[str, str]]:
@@ -210,7 +211,7 @@ def review_messages(shell: str, command: str) -> list[dict[str, str]]:
 
 def parse_review(data: Any) -> Review:
     """Valida a resposta. Qualquer desvio vale como 'não houve revisão'."""
-    error = DeepSeekError("O revisor respondeu fora do formato esperado.")
+    error = AIResponseError("O revisor respondeu fora do formato esperado.")
     if not isinstance(data, dict):
         raise error
     risk, summary, reasons = data.get("risco"), data.get("resumo"), data.get("motivos", [])
@@ -223,12 +224,14 @@ def parse_review(data: Any) -> Review:
     return Review(risk, summary.strip()[:1500], cleaned[:12])
 
 
-async def review_command(client: Any, model: str, shell: str, command: str) -> ReviewOutcome:
-    """Envia o comando à DeepSeek. Chame somente por ação do usuário."""
+async def review_command(
+    client: AIClient, model: str | None, shell: str, command: str
+) -> ReviewOutcome:
+    """Envia o comando à IA. Chame somente por ação do usuário."""
     try:
-        data = await client.chat_json(
-            review_messages(shell, command), model=model, reasoning_effort="high"
+        reply = await ask_json(
+            client, review_messages(shell, command), model=model, reasoning_effort="high"
         )
-        return ReviewOutcome(review=parse_review(data))
-    except DeepSeekError as error:
+        return ReviewOutcome(review=parse_review(reply.data), usage=reply.usage)
+    except AIError as error:
         return ReviewOutcome(failure=str(error))

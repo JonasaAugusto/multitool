@@ -32,7 +32,7 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
 
-from featherbox.tools.snippets import logic
+from . import logic
 
 _CMD_LINE_LIMIT = 8_191
 _CMD_VARIABLE = "FEATHERBOX_CMD"
