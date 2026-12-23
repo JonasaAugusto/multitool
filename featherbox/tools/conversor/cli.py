@@ -8,15 +8,12 @@ import shutil
 import sys
 import tempfile
 import threading
-from concurrent import futures
 from pathlib import Path
 
 from featherbox_kit import cli
 from featherbox_kit.files import saving_to
 
 from . import formats, logic
-
-_POLL = 0.2  # segundos entre as leituras do andamento
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -90,23 +87,12 @@ def _check_extension(output: Path, suffix: str) -> None:
 
 
 def _convert(job: logic.Job, folder: Path) -> logic.Outcome:
-    """Converte numa thread e mostra o andamento a cada etapa ou 10%. Ctrl+C cancela e espera."""
     status, cancel = logic.Status(), threading.Event()
-    shown: tuple = ()
-    with futures.ThreadPoolExecutor(1) as pool:
-        try:
-            future = pool.submit(logic.run, job, folder, cancel=cancel, status=status)
-            while True:
-                finished = futures.wait([future], _POLL).done
-                current = (status.stage, int(status.fraction * 10))
-                if status.stage and current != shown:
-                    shown = current
-                    print(f"{status.stage} {status.fraction:.0%}", file=sys.stderr, flush=True)
-                if finished:
-                    return future.result()
-        except BaseException:
-            cancel.set()
-            raise
+    return cli.follow(
+        lambda: logic.run(job, folder, cancel=cancel, status=status),
+        cancel,
+        lambda: (status.stage, status.fraction),
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
