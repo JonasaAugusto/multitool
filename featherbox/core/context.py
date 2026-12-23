@@ -21,9 +21,10 @@ from featherbox.core.net import use_system_certificates
 from featherbox.core.paths import AppPaths, default_data_dir
 from featherbox.core.registry import ToolRegistry
 from featherbox.core.settings import AppSettings, SettingsService
-from featherbox.core.staging import Artifact, TrashService
+from featherbox.core.staging import Artifact, StagingError, TrashService
 from featherbox.core.tool import ToolService
 from featherbox.core.tooldata import ToolData
+from featherbox_kit.files import saving_to
 
 if TYPE_CHECKING:
     from featherbox.core.smart_search import SmartSearch
@@ -60,7 +61,7 @@ class Hub:
 
 
 class ToolFiles:
-    """Arquivos de uma ferramenta: sempre no staging até o usuário salvar."""
+    """Arquivos de uma ferramenta: no staging até o usuário salvar, ou direto no destino."""
 
     def __init__(self, trash: TrashService, tool_id: str) -> None:
         self._trash = trash
@@ -86,6 +87,24 @@ class ToolFiles:
 
     def save_to(self, artifact_id: str, destination: Path | str) -> Path:
         return self._trash.save_to(artifact_id, destination)
+
+    def saving_to(
+        self, destination: Path | str, *, replace: bool = False
+    ) -> AbstractContextManager[Path]:
+        """Grava direto no destino, sem passar pela Lixeira nem deixar registro.
+
+        Use só depois que o usuário escolher o destino, e quando não puder sobrar cópia no app
+        (ex.: arquivo decifrado). Nos demais casos, use ``create`` ou ``writing``.
+
+        Entrega um caminho parcial, na pasta do destino; o arquivo só recebe o nome final se o
+        bloco terminar bem. Sem ``replace``, um destino que já existe levanta ``FileExistsError``.
+        """
+        destination = Path(destination)
+        target = destination.resolve()
+        for folder in (self._trash.staging_dir, self._trash.temp_root):
+            if target.is_relative_to(folder.resolve()):
+                raise StagingError("Escolha um destino fora da área temporária do app")
+        return saving_to(destination, replace=replace)
 
     def discard(self, artifact_id: str) -> None:
         self._trash.discard(artifact_id)
