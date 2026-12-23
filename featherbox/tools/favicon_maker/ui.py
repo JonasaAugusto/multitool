@@ -23,8 +23,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from featherbox.tools.favicon_maker import logic
-from featherbox.ui.api import (
+from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
     SaveButton,
@@ -34,6 +33,8 @@ from featherbox.ui.api import (
     muted,
     row,
 )
+
+from . import logic
 
 SVG_SIDE = 1024
 MAX_SVG_BYTES = 2 * 1024 * 1024
@@ -234,3 +235,11 @@ class FaviconPage(ToolPage):
         if self.result:
             QApplication.clipboard().setText(self.result.html)
             self.status.show_message("Trecho HTML copiado.", "ok")
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    raise SystemExit(
+        run_page(FaviconPage, StandaloneContext("favicon_maker"), title="Favicons e ícones")
+    )
