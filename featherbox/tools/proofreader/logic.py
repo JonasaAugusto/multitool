@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
-from featherbox.services.deepseek import DeepSeekError
+from featherbox_kit.ai import AIClient, AIError, Usage, ask_json
 
 MAX_CHARS = 12_000
 MAX_GOAL_CHARS = 300
@@ -38,7 +38,7 @@ class InputError(ValueError):
     pass
 
 
-class ResponseError(DeepSeekError):
+class ResponseError(AIError):
     pass
 
 
@@ -62,6 +62,7 @@ class Correction:
     changes: tuple[Change, ...]
     notes: tuple[str, ...]
     modified: bool
+    usage: Usage = Usage()
 
 
 def prepare(text: str, goal: str = "") -> Request:
@@ -115,9 +116,10 @@ def parse(data: Any, request: Request) -> Correction:
     )
 
 
-async def correct(client: Any, model: str, request: Request) -> Correction:
-    data = await client.chat_json(request.messages, model=model)
-    return parse(data, request)
+async def correct(client: AIClient, model: str | None, request: Request) -> Correction:
+    """Envia o texto à IA. ``model`` None usa o modelo padrão do cliente."""
+    reply = await ask_json(client, request.messages, model=model)
+    return replace(parse(reply.data, request), usage=reply.usage)
 
 
 def render_changes(result: Correction) -> str:

@@ -8,9 +8,10 @@ from typing import Any
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QComboBox, QFormLayout, QPlainTextEdit
 
-from featherbox.services.deepseek import DeepSeekError
-from featherbox.tools.proofreader import logic
-from featherbox.ui.api import Card, StatusLabel, ToolPage, button, muted, row
+from featherbox_kit.ai import AIError
+from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
+
+from . import logic
 
 PRIVACY = (
     "Ao clicar em “Corrigir”, o texto e o objetivo são enviados à API da DeepSeek e saem deste "
@@ -83,7 +84,7 @@ class ProofreaderPage(ToolPage):
         return self.ctx.run_async(self._request(request), self._show, self._failed)
 
     async def _request(self, request: logic.Request) -> logic.Correction:
-        return await logic.correct(self.ctx.deepseek, self.ctx.deepseek_model, request)
+        return await logic.correct(self.ctx.ai, self.ctx.ai_model, request)
 
     def _show(self, result: logic.Correction) -> None:
         self.run_button.setEnabled(True)
@@ -94,5 +95,14 @@ class ProofreaderPage(ToolPage):
 
     def _failed(self, error: Exception) -> None:
         self.run_button.setEnabled(True)
-        message = str(error) if isinstance(error, DeepSeekError) else "Não foi possível concluir."
+        message = str(error) if isinstance(error, AIError) else "Não foi possível concluir."
         self.status.show_message(message, "error")
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    from .cli import deepseek_client
+
+    context = StandaloneContext("proofreader", ai=deepseek_client())
+    raise SystemExit(run_page(ProofreaderPage, context, title="Corretor PT-BR"))

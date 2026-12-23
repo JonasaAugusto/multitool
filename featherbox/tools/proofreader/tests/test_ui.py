@@ -3,18 +3,7 @@ import json
 
 import pytest
 
-from featherbox.tools.proofreader import logic
-
-REPLY = {
-    "texto_corrigido": "# Título\n\nNós vamos à reunião.",
-    "alteracoes": [
-        {"original": "Nos", "correcao": "Nós", "motivo": "acento"},
-        {"original": "igual", "correcao": "igual"},
-        None,
-    ],
-    "observacoes": ["Confirme o horário."],
-}
-TEXT = "# Título\n\nNos vamos a reunião."
+from .test_logic import REPLY, TEXT
 
 
 @pytest.fixture
@@ -32,37 +21,6 @@ def make_page(qtbot, make_services, fake, key="chave-de-teste"):
     page = ctx.app.registry.page_class("proofreader")(ctx)
     qtbot.addWidget(page)
     return page
-
-
-@pytest.mark.parametrize("text,goal", [("  \n", ""), ("x" * 12_001, ""), ("x", "y" * 301)])
-def test_prepare_rejects(text, goal):
-    with pytest.raises(logic.InputError):
-        logic.prepare(text, goal)
-
-
-def test_goal_is_optional():
-    without = logic.prepare("oi").messages[1]["content"]
-    assert "<objetivo-" not in without
-    with_goal = logic.prepare("oi", "README").messages[1]["content"]
-    assert "README" in with_goal
-
-
-def test_parse_strips_markers_and_noise():
-    request = logic.prepare(TEXT)
-    data = {**REPLY, "texto_corrigido": f"<texto-{request.nonce}>\nok\n</texto-{request.nonce}>"}
-    result = logic.parse(data, request)
-    assert result.text == "ok" and len(result.changes) == 1
-
-
-@pytest.mark.parametrize("data", [None, {}, {"texto_corrigido": 1}, {"texto_corrigido": " "}])
-def test_parse_rejects(data):
-    with pytest.raises(logic.ResponseError):
-        logic.parse(data, logic.prepare("x"))
-
-
-def test_unchanged_text_message():
-    result = logic.parse({"texto_corrigido": "certo"}, logic.prepare("certo"))
-    assert logic.render_changes(result) == "Nenhuma correção necessária."
 
 
 def test_page(qtbot, make_services, fake_deepseek, wait):
