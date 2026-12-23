@@ -7,9 +7,11 @@ import io
 import json
 import secrets
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 from typing import Any
+
+from featherbox_kit.ai import AIClient, Usage, parse_json
 
 MAX_TEXT_CHARS = 30_000
 MAX_TASKS = 200
@@ -54,6 +56,7 @@ class Task:
 class Extraction:
     tasks: list[Task] = field(default_factory=list)
     questions: list[str] = field(default_factory=list)
+    usage: Usage = Usage()
 
 
 def build_messages(text: str, today: date | None = None) -> list[dict[str, str]]:
@@ -155,5 +158,9 @@ def export(tasks: Sequence[Task], fmt: str) -> bytes:
     raise TaskError("Formato inválido.")
 
 
-async def extract(client: Any, model: str, messages: list[dict[str, str]]) -> Extraction:
-    return parse_extraction(await client.chat_json(messages, model=model))
+async def extract(
+    client: AIClient, model: str | None, messages: list[dict[str, str]]
+) -> Extraction:
+    """Envia a mensagem à IA. ``model`` None usa o modelo padrão do cliente."""
+    reply = await client.chat(messages, model=model, json_mode=True)
+    return replace(parse_extraction(parse_json(reply)), usage=reply.usage)
