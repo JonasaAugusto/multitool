@@ -153,6 +153,76 @@ def test_wrong_usage(arguments):
     assert caught.value.code == 2
 
 
+# -- adicionar, editar e excluir ----------------------------------------------------
+def test_add(run, saved):
+    code, out, err = run(
+        ["adicionar", "--titulo", "Loja", "--usuario", "ana", "--anotacoes", "--dados", saved],
+        [MASTER, "curta-1", "curta-1", "código 123"],
+    )
+    loja = _entries(saved)["Loja"]
+    assert code == 0 and out == f"{loja.id}\n" and "guardado" in err
+    assert (loja.username, loja.password, loja.notes) == ("ana", "curta-1", "código 123")
+
+
+def test_add_with_a_generated_password(run, saved):
+    code, out, err = run(["adicionar", "--titulo", "Loja", "--gerar", "--dados", saved], [MASTER])
+    password = _entries(saved)["Loja"].password
+    assert code == 0 and len(password) == 20 and password not in out + err
+
+
+def test_add_with_a_mistyped_password(run, saved):
+    before = _digest(saved)
+    arguments = ["adicionar", "--titulo", "Loja", "--dados", saved]
+    code, _, err = run(arguments, [MASTER, "digitada-1", "digitada-2"])
+    assert code == 1 and "diferentes" in err and _digest(saved) == before
+
+
+def test_edit_changes_only_what_was_asked(run, saved):
+    before = _entries(saved)["Banco"]
+    arguments = ["editar", "banco", "--endereco", "", "--dados", saved]
+    assert run(arguments, [MASTER])[0] == 0
+    after = _entries(saved)["Banco"]
+    assert after.url == "" and after.updated_at > before.updated_at
+    assert (after.id, after.username, after.password, after.notes) == (
+        before.id,
+        before.username,
+        SECRET,
+        NOTE,
+    )
+    arguments = ["editar", before.id, "--titulo", "Banco 2", "--senha", "--dados", saved]
+    assert run(arguments, [MASTER, "nova-de-teste", "nova-de-teste"])[0] == 0
+    assert _entries(saved)["Banco 2"].password == "nova-de-teste"
+
+
+def test_edit_without_changes_is_wrong_usage(saved):
+    with pytest.raises(SystemExit) as caught:
+        cli.main(["editar", "Banco", "--dados", str(saved)])
+    assert caught.value.code == 2
+
+
+def test_delete_asks_first(run, saved):
+    before = _digest(saved)
+    arguments = ["excluir", "Banco", "--dados", saved]
+    assert run(arguments, [MASTER], "não\n")[0] == 1 and _digest(saved) == before
+    assert run(arguments, [MASTER], "excluir\n")[0] == 0
+    assert "Banco" not in _entries(saved)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["adicionar", "--titulo", "Loja", "--gerar"],
+        ["editar", "Banco", "--gerar"],
+        ["excluir", "Banco"],
+        ["mostrar", "Banco", "--revelar"],
+    ],
+)
+def test_wrong_password_stops_every_command(run, saved, arguments):
+    before = _digest(saved)
+    code, out, _ = run([*arguments, "--dados", saved], ["errada-de-teste"], "excluir\n")
+    assert code == 1 and out == "" and _digest(saved) == before
+
+
 # -- senhas sem eco -----------------------------------------------------------------
 def test_password_that_would_be_echoed_is_refused(monkeypatch):
     """Sem como desligar o eco, o getpass avisa e lê mostrando; o cofre recusa."""

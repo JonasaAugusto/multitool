@@ -8,16 +8,18 @@ import getpass
 import sys
 import unicodedata
 import warnings
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from featherbox_kit import cli
 from featherbox_kit.data import JsonData
-from featherbox_kit.passwords import PasswordError, check_new
+from featherbox_kit.passwords import PasswordError, check_new, generate
 
 from . import logic
 
 ACCEPT = "entendi"
+DELETE = "excluir"
 _HIDDEN = "(oculta; use --revelar)"
 
 
@@ -52,6 +54,16 @@ def _secret(question: str) -> str:
 def _new_master() -> str:
     password = _secret("Nova senha-mestra (12 caracteres ou mais): ")
     check_new(password, _secret("Repita a nova senha-mestra: "))
+    return password
+
+
+def _item_password(args: argparse.Namespace) -> str:
+    """Sorteada ou digitada duas vezes. É a senha de um site: a regra de tamanho é a dele."""
+    if args.gerar:
+        return generate()
+    password = _secret("Senha do item: ")
+    if password != _secret("Repita a senha do item: "):
+        raise logic.VaultError("A senha e a confirmação estão diferentes.")
     return password
 
 
@@ -159,6 +171,47 @@ def _show(args: argparse.Namespace) -> int:
     return 0
 
 
+def _add(args: argparse.Namespace) -> int:
+    vault = _opened(args)
+    entry = vault.add(
+        logic.Entry(
+            id="",
+            title=args.titulo,
+            username=args.usuario or "",
+            url=args.endereco or "",
+            password=_item_password(args),
+            notes=_secret("Anotações: ") if args.anotacoes else "",
+        )
+    )
+    _print(f"{entry.id}\n")
+    print("Item guardado.", file=sys.stderr)
+    return 0
+
+
+def _edit(args: argparse.Namespace) -> int:
+    vault = _opened(args)
+    entry = _find(vault, args.item)
+    options = {"title": args.titulo, "username": args.usuario, "url": args.endereco}
+    changes = {name: value for name, value in options.items() if value is not None}
+    if args.senha or args.gerar:
+        changes["password"] = _item_password(args)
+    if args.anotacoes:
+        changes["notes"] = _secret("Anotações (substituem as atuais): ")
+    vault.update(replace(entry, **changes))
+    print("Item alterado.", file=sys.stderr)
+    return 0
+
+
+def _delete(args: argparse.Namespace) -> int:
+    vault = _opened(args)
+    entry = _find(vault, args.item)
+    if not _confirmed(f"Excluir de vez o item {_one_line(entry.title)} ({entry.id})?", DELETE):
+        return 1
+    vault.remove(entry.id)
+    print("Item excluído.", file=sys.stderr)
+    return 0
+
+
 # -- opções -------------------------------------------------------------------------
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -190,12 +243,41 @@ def _parser() -> argparse.ArgumentParser:
     show.add_argument(
         "--revelar", action="store_true", help="escreve também a senha e as anotações na tela"
     )
+
+    add = command("adicionar", _add, "guarda um item novo e escreve o id dele")
+    add.add_argument("--titulo", required=True)
+    edit = command("editar", _edit, "altera só os campos indicados de um item")
+    edit.add_argument("item", help="id ou título")
+    edit.add_argument("--titulo")
+    for item in (add, edit):
+        item.add_argument("--usuario")
+        item.add_argument("--endereco")
+        item.add_argument(
+            "--anotacoes", action="store_true", help="pede as anotações, em uma linha e sem eco"
+        )
+    add.add_argument(
+        "--gerar", action="store_true", help="sorteia a senha em vez de pedi-la; não a mostra"
+    )
+    password = edit.add_mutually_exclusive_group()
+    password.add_argument("--senha", action="store_true", help="pede a senha nova, sem eco")
+    password.add_argument("--gerar", action="store_true", help="sorteia a senha nova")
+    edit.set_defaults(edit=edit)
+
+    delete = command("excluir", _delete, "exclui um item de vez, depois de confirmar")
+    delete.add_argument("item", help="id ou título")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     cli.setup_streams()
     args = _parser().parse_args(argv)
+    if "edit" in args and not (
+        args.senha
+        or args.gerar
+        or args.anotacoes
+        or any(value is not None for value in (args.titulo, args.usuario, args.endereco))
+    ):
+        args.edit.error("indique o que alterar")
     return cli.run(lambda: args.run(args), logic.VaultError, PasswordError)
 
 
