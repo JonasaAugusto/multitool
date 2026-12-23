@@ -2,6 +2,7 @@ import base64
 import json
 import re
 import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -185,3 +186,102 @@ def test_hostile_content_is_read_in_reasonable_time(payload):
 def test_unencoded_payload():
     decoded = decode(f"{b64({'alg': 'HS256', 'b64': False, 'crit': ['b64']})}.$texto.{b64(b'x')}")
     assert decoded.payload == "$texto"
+
+
+NOW = datetime(2026, 12, 23, 12, tzinfo=UTC)
+SECONDS = int(NOW.timestamp())
+DAY = 86400
+
+
+def at(**claims):
+    return decode(make(claims), now=NOW)
+
+
+@pytest.mark.parametrize(
+    ("claims", "state"),
+    [
+        ({}, "sem prazo"),
+        ({"nbf": SECONDS}, "sem prazo"),
+        ({"exp": SECONDS + 1}, "dentro do prazo"),
+        ({"exp": SECONDS + 0.5}, "dentro do prazo"),
+        ({"exp": SECONDS}, "expirado"),
+        ({"exp": SECONDS - 1}, "expirado"),
+        ({"exp": 0}, "expirado"),
+        ({"nbf": SECONDS + 1}, "ainda não vale"),
+        ({"nbf": SECONDS + 1, "exp": SECONDS + 9}, "ainda não vale"),
+        ({"nbf": SECONDS + 9, "exp": SECONDS - 9}, "expirado"),
+    ],
+)
+def test_time_state(claims, state):
+    assert at(**claims).time_state == state
+
+
+@pytest.mark.parametrize(
+    ("claims", "relation"),
+    [
+        ({"exp": SECONDS}, "expirou agora"),
+        ({"exp": SECONDS - 1}, "expirou há 1 segundo"),
+        ({"exp": SECONDS - 3 * DAY - 7}, "expirou há 3 dias"),
+        ({"exp": SECONDS + 3600}, "expira em 1 hora"),
+        ({"exp": SECONDS + 0.5}, "expira em menos de 1 segundo"),
+        ({"nbf": SECONDS + 120}, "começa a valer em 2 minutos"),
+        ({"nbf": SECONDS - 90 * DAY}, "começou a valer há 3 meses"),
+        ({"iat": SECONDS - 800 * DAY}, "emitido há 2 anos"),
+        ({"auth_time": SECONDS - 45 * DAY}, "login feito há 45 dias"),
+    ],
+)
+def test_relative_dates(claims, relation):
+    (date,) = at(**claims).dates
+    assert date.relation == relation and [date.name] == list(claims)
+
+
+def test_utc_and_local_time():
+    (date,) = at(exp=SECONDS).dates
+    assert date.utc == "23/12/2026 12:00:00 UTC"
+    local = datetime.strptime(date.local, "%d/%m/%Y %H:%M:%S (UTC%z)")
+    assert local == NOW
+
+
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        (str(SECONDS), "não é um número"),
+        (None, "não é um número"),
+        (True, "não é um número"),
+        ([SECONDS], "não é um número"),
+        (-1, "é negativo"),
+        (SECONDS * 1000, "milissegundos"),
+        (10**30, "grande demais"),
+    ],
+)
+@pytest.mark.parametrize("name", ["exp", "nbf"])
+def test_absurd_dates_become_warnings(name, value, reason):
+    decoded = at(**{name: value})
+    assert decoded.dates == () and decoded.time_state == "prazo ilegível"
+    assert any(name in text and reason in text for text in decoded.warnings)
+    # se o outro campo já resolve a questão, ele vale
+    assert at(nbf=value, exp=SECONDS - 1).time_state == "expirado"
+
+
+@pytest.mark.parametrize("number", ["1e400", "-1e400", "9" * 5000, "1e15"])
+def test_dates_beyond_what_python_converts(number):
+    decoded = decode(make(f'{{"exp":{number}}}'), now=NOW)
+    assert decoded.dates == () and decoded.time_state == "prazo ilegível"
+
+
+def test_far_future_is_shown_and_warned():
+    decoded = at(exp=99_999_999_999)  # ano 5138: além do que o Windows converte para hora local
+    assert "/5138 " in decoded.dates[0].utc and decoded.dates[0].local
+    assert decoded.time_state == "dentro do prazo"
+    assert any("10 anos" in text for text in decoded.warnings)
+
+
+def test_contradictory_dates_are_warned():
+    assert any("no futuro" in text for text in at(iat=SECONDS + 60).warnings)
+    assert any("antes de começar" in text for text in at(nbf=SECONDS, exp=SECONDS).warnings)
+
+
+def test_current_time_is_the_default():
+    soon = int((datetime.now(UTC) + timedelta(hours=1)).timestamp())
+    assert decode(make({"exp": soon})).time_state == "dentro do prazo"
+    assert decode(make({"exp": soon - 7200})).time_state == "expirado"

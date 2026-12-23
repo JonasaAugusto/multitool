@@ -11,6 +11,7 @@ import json
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 
 MAX_TOKEN = 256 * 1024
 _MAX_DEPTH = 100
@@ -22,11 +23,44 @@ _NOT_BASE64URL = re.compile(r"[^A-Za-z0-9_-]")
 _JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*+"?|[\[\]{},:]|[^\s\[\]{},:"]+', re.DOTALL)
 _HIDDEN = ("Cc", "Cf", "Cs", "Zl", "Zp")  # controle, direção do texto e quebras de linha exóticas
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_MILLISECONDS = 10**11  # em segundos, seria depois do ano 5000; em milissegundos, é 1973
+_TOO_LARGE = 10**14
+_LONG_TERM = timedelta(days=3653)
+_UNITS = (  # segundos, singular, plural e a partir de quantas unidades vale usar
+    (365 * 86400, "ano", "anos", 2),
+    (30 * 86400, "mês", "meses", 2),
+    (86400, "dia", "dias", 1),
+    (3600, "hora", "horas", 1),
+    (60, "minuto", "minutos", 1),
+    (1, "segundo", "segundos", 1),
+)
+_DATES = {  # campo: descrição, frase do passado e frase do futuro
+    "exp": ("Expira em", "expirou", "expira"),
+    "nbf": ("Vale a partir de", "começou a valer", "começa a valer"),
+    "iat": ("Emitido em", "emitido", "emitido no futuro,"),
+    "auth_time": ("Login feito em", "login feito", "login no futuro,"),
+}
+EXPIRED = "expirado"
+NOT_YET = "ainda não vale"
+IN_TIME = "dentro do prazo"
+NO_LIMIT = "sem prazo"
+UNREADABLE = "prazo ilegível"
+
 UNVERIFIED = "Assinatura não conferida: qualquer pessoa pode ter escrito este conteúdo."
 
 
 class JwtError(ValueError):
     """Erro com mensagem pronta para o usuário, sem trecho do token nem da chave."""
+
+
+@dataclass(frozen=True)
+class DateClaim:
+    name: str
+    label: str
+    utc: str
+    local: str
+    relation: str  # "expirou há 3 dias"
 
 
 @dataclass(frozen=True, repr=False)
@@ -38,6 +72,8 @@ class Decoded:
     header_text: str
     payload_text: str
     declared_algorithm: str  # vazio, se o token não declarar um
+    dates: tuple[DateClaim, ...]
+    time_state: str  # EXPIRED, NOT_YET, IN_TIME, NO_LIMIT ou UNREADABLE
     warnings: tuple[str, ...]
     payload_is_json: bool = True
 
@@ -198,7 +234,79 @@ def _split(token: str) -> _Token:
     )
 
 
-def decode(token: str) -> Decoded:
+def _span(seconds: int) -> str:
+    for size, singular, plural, least in _UNITS:
+        if (count := seconds // size) >= least:
+            return f"{count} {singular if count == 1 else plural}"
+    return ""
+
+
+def _relation(name: str, when: datetime, now: datetime) -> str:
+    _label, past, future = _DATES[name]
+    seconds = (when - now).total_seconds()
+    span = _span(int(abs(seconds)))
+    if seconds > 0:
+        return f"{future} em {span or 'menos de 1 segundo'}"
+    return f"{past} há {span}" if span else f"{past} agora"
+
+
+def _local(when: datetime) -> str:
+    try:
+        return when.astimezone().strftime("%d/%m/%Y %H:%M:%S (UTC%:z)")
+    except (OSError, OverflowError, ValueError):  # o Windows só converte até o ano 3000
+        return "hora local indisponível"
+
+
+def _instant(value: object) -> datetime | str:
+    """A data do campo ou o motivo de não dar para ler."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return "não é um número"
+    if value < 0:
+        return "é negativo"
+    if _MILLISECONDS <= value < _TOO_LARGE:
+        return "parece estar em milissegundos, e o padrão pede segundos"
+    if value >= _TOO_LARGE:
+        return "é grande demais para ser uma data"
+    return _EPOCH + timedelta(seconds=value)
+
+
+def _read_dates(
+    payload: object, now: datetime
+) -> tuple[tuple[DateClaim, ...], str, tuple[str, ...]]:
+    """Datas, situação do prazo e avisos. ``exp`` igual a agora já conta como expirado."""
+    dates, warnings = [], []
+    found: dict[str, datetime] = {}
+    unreadable: set[str] = set()
+    for name, (label, _past, _future) in _DATES.items():
+        if not isinstance(payload, dict) or name not in payload:
+            continue
+        when = _instant(payload[name])
+        if isinstance(when, str):
+            unreadable.add(name)
+            warnings.append(f"O campo {name} {when}; a data foi ignorada.")
+            continue
+        found[name] = when
+        utc = when.strftime("%d/%m/%Y %H:%M:%S UTC")
+        dates.append(DateClaim(name, label, utc, _local(when), _relation(name, when, now)))
+    expires, starts = found.get("exp"), found.get("nbf")
+    if "iat" in found and found["iat"] > now:
+        warnings.append("A emissão está no futuro: o relógio de um dos lados pode estar errado.")
+    if expires and starts and starts >= expires:
+        warnings.append("O token expira antes de começar a valer.")
+    if expires and expires - now > _LONG_TERM:
+        warnings.append("O prazo passa de 10 anos.")
+    if expires and expires <= now:
+        state = EXPIRED
+    elif starts and starts > now:
+        state = NOT_YET
+    elif unreadable & {"exp", "nbf"}:
+        state = UNREADABLE
+    else:
+        state = IN_TIME if expires else NO_LIMIT
+    return tuple(dates), state, tuple(warnings)
+
+
+def decode(token: str, *, now: datetime | None = None) -> Decoded:
     """Mostra o que está escrito no token, sem conferir a assinatura."""
     parts = _split(token)
     header = parts.header.value
@@ -214,6 +322,10 @@ def decode(token: str) -> Decoded:
         payload, payload_text = content[0].value, indent_json(content[1])
         if not isinstance(payload, dict):
             warnings.append("O conteúdo não é um objeto JSON, como se espera de um JWT.")
+    dates, time_state, date_warnings = _read_dates(
+        payload, (now or datetime.now(UTC)).astimezone(UTC)
+    )
+    warnings += date_warnings
     algorithm = header.get("alg")
     return Decoded(
         header=header,
@@ -221,6 +333,8 @@ def decode(token: str) -> Decoded:
         header_text=parts.header_text,
         payload_text=payload_text,
         declared_algorithm=_visible(algorithm) if isinstance(algorithm, str) else "",
+        dates=dates,
+        time_state=time_state,
         warnings=tuple(warnings),
         payload_is_json=content is not None,
     )
