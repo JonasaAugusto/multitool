@@ -10,6 +10,7 @@ import json
 import math
 import re
 import threading
+from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,8 @@ _QUERY_SECONDS = 60
 MAX_STREAMS = 64
 MAX_SECONDS = 24 * 3600
 MAX_PACKETS = 5_000_000
+MAX_LOG = 1_000_000  # caracteres guardados do log: os últimos
+MAX_MESSAGES = 64_000_000  # caracteres antes de desistir do arquivo
 
 # Leitores aceitos. De fora ficam os que abrem outros arquivos a partir de uma lista (concat, hls,
 # dash, image2): um texto "ffconcat" com nome de vídeo passaria só pelo limite de protocolos.
@@ -46,6 +49,11 @@ _DETAILS = (
 )
 _HDR = ("smpte2084", "arib-std-b67")  # PQ e HLG
 _UNREADABLE = "O arquivo está corrompido ou não é um áudio ou vídeo aceito."
+# Linhas que -progress escreve no stderr, no meio das mensagens.
+_PROGRESS = re.compile(
+    r"(frame|fps|stream_\d+_\d+_\w+|bitrate|total_size|out_time|out_time_us|out_time_ms"
+    r"|dup_frames|drop_frames|speed|progress)=\s*(\S*)\s*"
+)
 
 
 class MediaError(Exception):
@@ -258,3 +266,85 @@ def _number(value: Any) -> float | None:
 
 def _count(value: Any) -> int:
     return max(0, int(_number(value) or 0))
+
+
+# -- execução -----------------------------------------------------------------
+def run(
+    tools: Tools,
+    arguments: Sequence[str],
+    *,
+    total: float = 0.0,
+    on_progress: Callable[[float], None] | None = None,
+    cancel: threading.Event | None = None,
+    cwd: Path | None = None,
+    verbose: bool = False,
+) -> str:
+    """Executa o ffmpeg com ``arguments`` (entradas, opções e saídas) e devolve o fim do log.
+
+    Monte as entradas com ``input_arguments``. Um destino que já existe é substituído, e em erro ou
+    cancelamento o que foi gravado continua lá: use ``files.saving_to`` e passe o caminho parcial.
+
+    ``total`` é a duração esperada, em segundos; com ela, ``on_progress`` recebe valores crescentes
+    até 1.0. ``verbose`` inclui no log o que os filtros informam. O log pode ter o caminho do
+    arquivo: não o mostre nem o registre.
+    """
+    log: deque[str] = deque()
+    kept = received = 0
+    done = 0.0
+
+    def follow(line: str) -> None:
+        nonlocal kept, received, done
+        if match := _PROGRESS.fullmatch(line):
+            if match[1] == "out_time_us" and total > 0 and match[2].isdecimal():
+                now = min(0.99, int(match[2]) / 1_000_000 / total)
+                if now > done:
+                    done = now
+                    if on_progress:
+                        on_progress(now)
+            return
+        line = line[:MAX_LOG]
+        log.append(line)
+        kept += len(line) + 1
+        received += len(line) + 1
+        while kept > MAX_LOG + 1:
+            kept -= len(log.popleft()) + 1
+        if received > MAX_MESSAGES:
+            raise MediaError("O arquivo tem erros demais e não pôde ser processado.")
+
+    level = "info" if verbose else "error"
+    options = ["-nostdin", "-hide_banner", "-nostats", "-y", "-loglevel", level]
+    options += ["-progress", "pipe:2", "-stats_period", "0.5"]
+    result = _execute([tools.ffmpeg, *options, *arguments], cancel, on_line=follow, cwd=cwd)
+    text = "\n".join(log)
+    if result.returncode:
+        raise MediaError(_explain(text, arguments))
+    if on_progress:
+        on_progress(1.0)
+    return text
+
+
+def _explain(log: str, arguments: Sequence[str]) -> str:
+    if "No space left" in log:
+        return "Não há espaço em disco suficiente."
+    if "matches no streams" in log or "does not contain any stream" in log:
+        return "O arquivo não tem a faixa de áudio ou vídeo necessária."
+    if "Unknown encoder" in log:
+        return "O ffmpeg instalado não tem o codificador necessário (use a versão completa)."
+    if any(
+        text in log for text in ("Invalid data found", "moov atom not found", "not on whitelist")
+    ):
+        return _UNREADABLE
+    message = "O ffmpeg não conseguiu processar o arquivo."
+    detail = _without_paths(log.rpartition("\n")[2], arguments)
+    return f"{message} Detalhe: {detail}" if detail else message
+
+
+def _without_paths(line: str, arguments: Sequence[str]) -> str:
+    """A linha sem os caminhos de ``arguments``; vazia se ainda puder haver algum."""
+    line = re.sub(r"^(\[[^\]]* @ [^\]]*\] )+", "", line)
+    paths = [text for text in map(str, arguments) if Path(text).is_absolute()]
+    for path in sorted(paths, key=len, reverse=True):
+        line = line.replace(path, "arquivo")
+    if re.search(r"[\\/]", line) or any(Path(path).name in line for path in paths):
+        return ""
+    return line[:200].strip()

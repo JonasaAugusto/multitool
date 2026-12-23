@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from featherbox_kit import media
+from featherbox_kit import media, programs
+from featherbox_kit.files import saving_to
 from featherbox_kit.programs import find_program
 
 HAS_FFMPEG = bool(find_program("ffmpeg") and find_program("ffprobe"))
@@ -302,3 +305,177 @@ def test_absurd_values_become_zero_or_empty(answer):
 def test_hdr_comes_from_the_transfer_curve(answer, transfer, hdr):
     video = answer([{"codec_type": "video", "color_transfer": transfer}], duration="1").video
     assert video.hdr is hdr
+
+
+# -- execução -----------------------------------------------------------------
+SLOW = ["-re", *picture(30)]  # no ritmo da reprodução: há tempo de sobra para cancelar
+
+
+@pytest.fixture
+def started(monkeypatch):
+    """Processos abertos pelo kit durante o teste; ao fim, nenhum pode continuar rodando."""
+    processes = []
+    original = subprocess.Popen
+
+    def spy(*args, **options):
+        processes.append(original(*args, **options))
+        return processes[-1]
+
+    monkeypatch.setattr(programs.subprocess, "Popen", spy)
+    yield processes
+    alive = [process for process in processes if process.poll() is None]
+    for process in alive:
+        process.kill()
+    assert not alive
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("name", NAMES)
+def test_run_converts_files_with_any_name(tools, clip, tmp_path, monkeypatch, name):
+    clip.rename(tmp_path / name)
+    monkeypatch.chdir(tmp_path)
+    target = tmp_path / f"-saída {name}.mkv"
+    with saving_to(target) as partial:
+        media.run(tools, [*media.input_arguments(Path(name)), "-c", "copy", str(partial)])
+    assert media.probe(tools, target).video
+    assert not list(tmp_path.glob(".parcial-*"))
+
+
+@needs_ffmpeg
+def test_input_options_come_before_the_input(tools, clip, tmp_path):
+    target = tmp_path / "fim.wav"
+    media.run(tools, [*media.input_arguments(clip, "-ss", "0.5"), "-vn", str(target)])
+    assert media.probe(tools, target).duration == pytest.approx(0.5, abs=0.06)
+
+
+@needs_ffmpeg
+def test_progress_only_grows_and_ends_in_one(tools, tmp_path):
+    seen: list[float] = []
+    args = ["-re", *picture(2), "-c:v", "mpeg4", str(tmp_path / "a.mp4")]
+    log = media.run(tools, args, total=2, on_progress=seen.append)
+    assert len(seen) > 2 and seen[-1] == 1.0
+    assert all(before < after for before, after in zip(seen, seen[1:], strict=False))
+    assert log == ""
+
+
+@needs_ffmpeg
+def test_cancel_ends_ffmpeg_and_leaves_no_file(tools, tmp_path, started):
+    cancel = threading.Event()
+    target = tmp_path / "saída.mkv"
+    seen = []
+
+    def stop(_: float) -> None:
+        seen.extend(tmp_path.iterdir())
+        cancel.set()
+
+    begin = time.monotonic()
+    with pytest.raises(media.MediaCancelled), saving_to(target) as partial:
+        args = [*SLOW, "-c:v", "mpeg4", str(partial)]
+        media.run(tools, args, total=30, on_progress=stop, cancel=cancel)
+    assert time.monotonic() - begin < 15
+    assert seen  # o parcial existia
+    assert started[0].poll() is not None
+    assert list(tmp_path.iterdir()) == []
+
+
+@needs_ffmpeg
+def test_ffmpeg_killed_midway_is_an_error_without_final_file(tools, tmp_path, started):
+    target = tmp_path / "saída.mkv"
+    with pytest.raises(media.MediaError, match="não conseguiu"), saving_to(target) as partial:
+        args = [*SLOW, "-c:v", "mpeg4", str(partial)]
+        media.run(tools, args, total=30, on_progress=lambda _: started[0].kill())
+    assert list(tmp_path.iterdir()) == []
+
+
+@needs_ffmpeg
+def test_failure_in_the_progress_callback_ends_ffmpeg(tools, started):
+    def fail(_: float) -> None:
+        raise RuntimeError("tela fechada")
+
+    with pytest.raises(RuntimeError):
+        media.run(tools, [*SLOW, "-f", "null", "-"], total=30, on_progress=fail)
+    assert started[0].poll() is not None
+
+
+@needs_ffmpeg
+def test_run_does_not_follow_a_disguised_list(tools, tmp_path, disguised):
+    target = tmp_path / "copia.wav"
+    with pytest.raises(media.MediaError, match="aceito"):
+        media.run(tools, [*media.input_arguments(disguised), str(target)])
+    assert not target.exists()
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    "options,message",
+    [
+        (["-map", "0:s:0"], "não tem a faixa"),
+        (["-c:v", "codificador_inventado"], "não tem o codificador"),
+        (["-vf", "filtro_inventado"], "não conseguiu processar"),
+        (["-f", "formato_inventado"], "não conseguiu processar"),
+    ],
+)
+def test_errors_are_short_and_have_no_path(tools, clip, tmp_path, options, message):
+    source = clip.rename(tmp_path / "nome secreto.mp4")
+    target = tmp_path / "destino secreto.mp4"
+    with pytest.raises(media.MediaError, match=message) as error:
+        media.run(tools, [*media.input_arguments(source), *options, str(target)])
+    text = str(error.value)
+    assert "secreto" not in text and tmp_path.name not in text and len(text) < 300
+
+
+@pytest.mark.parametrize(
+    "line,detail",
+    [
+        ("[mp4 @ 000001a2] Algo falhou", "Algo falhou"),
+        ("Falha em {path}: motivo", "Falha em arquivo: motivo"),
+        ("Falha em {name}", ""),
+        (r"Falha em C:\\Users\\fulano\\outro.srt", ""),
+        ("Falha em /home/fulano/outro.srt", ""),
+    ],
+)
+def test_detail_never_has_a_path(tmp_path, line, detail):
+    path = tmp_path / "secreto.mp4"
+    line = line.replace("{path}", str(path)).replace("{name}", path.name)
+    assert media._without_paths(line, ["-i", str(path)]) == detail
+
+
+def test_full_disk_has_its_own_message():
+    assert "espaço" in media._explain("av_interleaved_write_frame(): No space left on device", [])
+
+
+@pytest.fixture
+def messages(monkeypatch):
+    """Faz o ffmpeg "escrever" as linhas escolhidas pelo teste."""
+
+    def write(lines):
+        def fake(args, *, on_line, **options):
+            for line in lines:
+                on_line(line)
+            return SimpleNamespace(returncode=0, stdout=b"", stderr="")
+
+        monkeypatch.setattr(media, "run_program", fake)
+        return media.run(media.Tools("ffmpeg", "ffprobe"), [])
+
+    return write
+
+
+def test_log_keeps_only_the_last_megabyte(messages):
+    log = messages(f"linha {number:06} " + "x" * 200 for number in range(10_000))
+    assert 990_000 < len(log) <= media.MAX_LOG
+    assert "linha 009999" in log and "linha 000000" not in log
+    assert len(messages(["y" * 3_000_000])) == media.MAX_LOG
+
+
+def test_endless_messages_stop_the_work(messages, monkeypatch):
+    monkeypatch.setattr(media, "MAX_MESSAGES", 10_000)
+    with pytest.raises(media.MediaError, match="erros demais"):
+        messages("erro" * 10 for _ in range(1000))
+
+
+@needs_ffmpeg
+def test_verbose_log_has_what_filters_report(tools, clip):
+    args = [*media.input_arguments(clip), "-vn", "-af", "volumedetect", "-f", "null", "-"]
+    log = media.run(tools, args, verbose=True)
+    assert "mean_volume" in log and "out_time" not in log
+    assert "mean_volume" not in media.run(tools, args)
