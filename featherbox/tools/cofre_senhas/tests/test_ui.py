@@ -9,10 +9,13 @@ import time
 from pathlib import Path
 
 import pytest
+from loguru import logger
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QHideEvent
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QListWidget, QPlainTextEdit, QWidget
 
+from featherbox.services.backup import AutoBackup, BackupManager
+from featherbox.ui.main_window import MainWindow
 from featherbox_kit.data import JsonData, MemoryData
 from featherbox_kit.files import FileError, exclusive
 from featherbox_kit.qt.clipboard import SecretClipboard
@@ -805,3 +808,99 @@ app.processEvents()
         timeout=60,
     )
     assert result.returncode == 0 and result.stderr == ""
+
+
+# -- dentro do app ------------------------------------------------------------------
+@pytest.fixture
+def window(qtbot, services, monkeypatch):
+    monkeypatch.setattr(services, "run_async", Runner())
+    services.settings.update(login_enabled=True)
+    result = MainWindow(services, AutoBackup(BackupManager(services)))
+    result.allow_close = True
+    qtbot.addWidget(result)
+    result.login_page.accepted.emit()
+    result.show()
+    yield result
+    result.shutdown()
+
+
+@pytest.fixture
+def in_app(window, services):
+    filled(services.tool_context("cofre_senhas").data, BANK, MAIL)
+    page = window.open_tool("cofre_senhas")
+    open_vault(page)
+    page.list.setCurrentRow(0)
+    assert BANK.password in everything(page)
+    return page
+
+
+def test_other_tool_logout_and_tray_lock(in_app, window):
+    def leave_tool():
+        window.open_tool("qr_code")
+
+    for leave in (leave_tool, window.open_home, window.logout, window.hide):
+        leave()
+        assert_locked(in_app)
+        window.login_page.accepted.emit()
+        window.show()
+        assert window.open_tool("cofre_senhas") is in_app
+        open_vault(in_app)
+        in_app.list.setCurrentRow(0)
+        assert in_app.vault.is_open and in_app.item_password.text() == BANK.password
+
+
+def test_minimized_window_keeps_the_vault_open(in_app, window):
+    window.showMinimized()
+    QApplication.processEvents()
+    assert in_app.vault.is_open
+
+
+def test_backup_restored_in_the_app_leaves_nothing_open(in_app, window, services):
+    manager = BackupManager(services)
+    manager.set_password("recuperacao ficticia", n=2**12)
+    vault = in_app.vault
+    manager.restore(manager.export(), "recuperacao ficticia")
+    assert not vault.is_open
+    assert_locked(in_app)
+
+
+def test_closing_the_app_clears_the_copy(in_app, window, clipboard):
+    in_app.copy_password()
+    window.shutdown()
+    assert clipboard.data is None
+    assert_locked(in_app)
+
+
+def test_whole_use_leaves_nothing_in_the_log_or_the_trash(window, services, caplog):
+    lines = []
+    sink = logger.add(lines.append, level=0, backtrace=True, diagnose=True)
+    caplog.set_level(0)
+    try:
+        page = window.open_tool("cofre_senhas")
+        page.understood.setChecked(True)
+        page.new_password.setText(MASTER)
+        page.new_repeat.setText(MASTER)
+        page.create_vault()
+        fill(page, BANK)
+        page.save_entry()
+        page.copy_password()
+        page.title.setText("")
+        page.save_entry()  # recusado
+        page.title.setText(BANK.title)
+        page.ask_delete()
+        page._dialog.reject()
+        page.ask_change()
+        type_change(page, current=OTHER)  # recusada
+        type_change(page)
+        page.lock()
+        open_vault(page)  # senha antiga
+        open_vault(page, OTHER)
+        page.list.setCurrentRow(0)
+        page.ask_delete()
+        page._dialog.confirm_button.click()
+        assert page.list.count() == 0
+    finally:
+        logger.remove(sink)
+    text = "".join(map(str, lines)) + caplog.text
+    assert [secret for secret in SECRETS if secret in text] == []
+    assert page.ctx.files.pending() == []

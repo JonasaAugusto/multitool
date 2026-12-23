@@ -334,9 +334,9 @@ class VaultPage(ToolPage):
             threading.Thread(target=old.lock, daemon=True).start()
         else:
             old.lock()
+        self._show(self.unlock_panel)
         if self._closed:
             return
-        self._show(self.unlock_panel)
         self.refresh_state()
         if interrupted and not self.damaged_panel.isVisibleTo(self):
             self.status.show_message(reason)
