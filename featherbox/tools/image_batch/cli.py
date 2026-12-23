@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 
 from featherbox_kit import cli
-from featherbox_kit.files import saving_to
+from featherbox_kit.files import same_file, saving_to
 
 from . import logic
 
@@ -112,13 +112,6 @@ def _images(entries: list[Path]) -> list[Path]:
     return list(found.values())
 
 
-def _same_file(first: Path, second: Path) -> bool:
-    try:
-        return os.path.samefile(first, second)
-    except OSError:  # um dos dois não existe
-        return os.path.normcase(first.resolve()) == os.path.normcase(second.resolve())
-
-
 def _extension(path: Path) -> str:
     extension = path.suffix.lower().lstrip(".")
     return {"jpeg": "jpg", "tiff": "tif"}.get(extension, extension)
@@ -168,7 +161,7 @@ def _check_destination(args: argparse.Namespace, images: list[Path]) -> None:
     if args.saida is None:
         return
     originals = [*images, *([args.logo] if args.logo else [])]
-    if any(_same_file(args.saida, original) for original in originals):
+    if any(same_file(args.saida, original) for original in originals):
         raise logic.ImageError(
             f"{args.saida} é um dos arquivos originais, que nunca são sobrescritos. "
             "Escolha outro nome em --saida."

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -24,7 +23,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
 )
 
-from featherbox_kit.files import FileError
+from featherbox_kit.files import FileError, same_file
 from featherbox_kit.qt import dialogs
 from featherbox_kit.qt.widgets import (
     Card,
@@ -78,13 +77,6 @@ def _combo(items: Iterable[tuple[Any, str]]) -> QComboBox:
     return combo
 
 
-def _same_file(first: Path, second: Path) -> bool:
-    try:
-        return os.path.samefile(first, second)
-    except OSError:
-        return os.path.normcase(os.path.abspath(first)) == os.path.normcase(os.path.abspath(second))
-
-
 class _SafeSaveButton(SaveButton):
     """Como o Salvar padrão, mas recusa gravar por cima de um arquivo de entrada."""
 
@@ -100,7 +92,7 @@ class _SafeSaveButton(SaveButton):
             chosen = dialogs.ask_save_path(self, current.name)
             if not chosen:
                 return None
-            if any(_same_file(Path(chosen), original) for original in self.originals()):
+            if any(same_file(Path(chosen), original) for original in self.originals()):
                 dialogs.error(
                     self,
                     "Escolha outro nome",
