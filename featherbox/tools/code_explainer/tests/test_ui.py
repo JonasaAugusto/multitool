@@ -2,6 +2,7 @@ import asyncio
 import json
 
 import pytest
+from PySide6.QtWidgets import QLabel
 
 from .test_logic import CODE, REPLY
 
@@ -57,3 +58,36 @@ def test_page_empty_input_sends_nothing(qtbot, make_services, fake_deepseek):
     page = make_page(qtbot, make_services, fake_deepseek)
     assert page.explain() is None
     assert "Cole" in page.status.text() and not fake_deepseek.requests
+
+
+def test_page_shows_privacy_and_tokens(qtbot, make_services, fake_deepseek, wait):
+    page = make_page(qtbot, make_services, fake_deepseek)
+    assert any("DeepSeek" in label.text() for label in page.ai.findChildren(QLabel))
+    fake_deepseek.reply = json.dumps(REPLY)
+    page.code.setPlainText(CODE)
+    wait(page.explain())
+    assert page.ai.usage.text() == "Tokens usados: total 1" and not page.ai.usage.isHidden()
+    assert page.ai.cancel_button.isHidden()
+
+
+@pytest.mark.parametrize("stop", ["cancel_button", "shutdown"])
+def test_page_cancels_the_request(qtbot, make_services, fake_deepseek, wait, monkeypatch, stop):
+    page = make_page(qtbot, make_services, fake_deepseek)
+    started = []
+
+    async def slow(*_args, **_options):
+        started.append(1)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(page.ctx.ai, "chat", slow)
+    page.code.setPlainText(CODE)
+    task = page.explain()
+    wait(asyncio.get_event_loop().create_task(asyncio.sleep(0.01)))
+    assert started and page.explain() is None
+    if stop == "shutdown":
+        page.shutdown()
+    else:
+        page.ai.cancel_button.click()
+        assert page.run_button.isEnabled() and "Cancelado" in page.status.text()
+    wait(task)
+    assert task.cancelled() and page.result_card.isHidden() and len(started) == 1

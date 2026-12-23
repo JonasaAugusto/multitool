@@ -8,8 +8,8 @@ from typing import Any
 from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
 
-from featherbox_kit.ai import AIError
-from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
+from featherbox_kit.qt.ai_panel import AIPanel
+from featherbox_kit.qt.widgets import Card, ToolPage, button, muted, row
 
 from . import logic
 
@@ -37,14 +37,12 @@ class CodeExplainerPage(ToolPage):
         self.language.setPlaceholderText("Linguagem (opcional): Python, COBOL, SQL…")
         self.code = _code_box("Cole aqui o trecho confuso ou sem comentários", 220)
         self.code.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        self.run_button = button("Explicar", "primary", "sparkles")
+        self.ai = AIPanel(ctx, PRIVACY, "Explicar")
+        self.run_button, self.status = self.ai.run_button, self.ai.status
         self.run_button.clicked.connect(self.explain)
         source.body.addWidget(self.language)
         source.body.addWidget(self.code)
-        source.body.addWidget(muted(PRIVACY))
-        source.body.addLayout(row(self.run_button))
-        self.status = StatusLabel()
-        source.body.addWidget(self.status)
+        source.body.addWidget(self.ai)
         self.body.addWidget(source)
 
         self.result_card = Card("Explicação")
@@ -73,16 +71,18 @@ class CodeExplainerPage(ToolPage):
         except logic.InputError as error:
             self.status.show_message(str(error), "error")
             return None
-        self.run_button.setEnabled(False)
         self.result_card.hide()
-        self.status.show_message("Enviando à DeepSeek… pode levar um tempo.", "busy")
-        return self.ctx.run_async(self._request(request), self._show, self._failed)
+        return self.ai.start(
+            lambda: logic.explain(self.ctx.ai, self.ctx.ai_model, request),
+            self._show,
+            waiting="Enviando à DeepSeek… pode levar um tempo.",
+        )
 
-    async def _request(self, request: logic.Request) -> logic.Explanation:
-        return await logic.explain(self.ctx.ai, self.ctx.ai_model, request)
+    def shutdown(self) -> None:
+        self.ai.shutdown()
 
     def _show(self, result: logic.Explanation) -> None:
-        self.run_button.setEnabled(True)
+        self.ai.show_usage(result.usage)
         self.output.setPlainText(logic.render(result))
         self.result_card.show()
         missing = len(result.missing)
@@ -90,11 +90,6 @@ class CodeExplainerPage(ToolPage):
             self.status.show_message(f"Concluído, mas {missing} linha(s) sem explicação.", "warn")
         else:
             self.status.show_message("Concluído.", "ok")
-
-    def _failed(self, error: Exception) -> None:
-        self.run_button.setEnabled(True)
-        message = str(error) if isinstance(error, AIError) else "Não foi possível concluir."
-        self.status.show_message(message, "error")
 
 
 if __name__ == "__main__":
