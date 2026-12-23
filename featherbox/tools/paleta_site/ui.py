@@ -7,10 +7,10 @@ O texto vindo da página vai só para células de tabela e rótulos em texto pur
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Any
 
-from loguru import logger
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPixmap
 from PySide6.QtWidgets import (
@@ -23,11 +23,21 @@ from PySide6.QtWidgets import (
     QTabWidget,
 )
 
-from featherbox.tools.paleta_site import fetch, logic
-from featherbox.ui.api import Card, SaveButton, StatusLabel, ToolPage, button, muted, row
 from featherbox_kit.net import NetError, parse_url
+from featherbox_kit.qt.widgets import (
+    Card,
+    SaveButton,
+    StatusLabel,
+    ToolPage,
+    button,
+    muted,
+    row,
+)
+
+from . import fetch, logic
 
 _SWATCH = 18
+_log = logging.getLogger(__name__)
 
 
 def swatch(color: str) -> QIcon:
@@ -164,7 +174,7 @@ class PaletaSitePage(ToolPage):
             message = "Tempo esgotado."
         else:
             # Sem a mensagem original: pode conter o endereço informado.
-            logger.error("Falha na análise de uma página: {}", type(error).__name__)
+            _log.error("Falha na análise de uma página: %s", type(error).__name__)
             message = "Falha inesperada ao analisar a página."
         self.status.show_message(message, "error")
 
@@ -238,3 +248,10 @@ class PaletaSitePage(ToolPage):
         artifact = self.ctx.files.create(name, data)
         self.save_button.set_artifact(artifact)
         self.export_status.show_message("Arquivo gerado (ainda não salvo).")
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    context = StandaloneContext("paleta_site")
+    raise SystemExit(run_page(PaletaSitePage, context, title="Paleta de um site"))
