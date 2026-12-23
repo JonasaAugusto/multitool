@@ -6,16 +6,25 @@ As coordenadas são pixels da imagem, inteiros, com origem no canto superior esq
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from PIL.Image import Image
 
 DEFAULT_COLOR = "#e5484d"
 SHAPES = ("retangulo", "elipse")
 MAX_ITEMS = 500
 MAX_TEXT = 500
 MAX_COORDINATE = 1_000_000
+MIN_SELECTION = 3  # pixels; menos que isso é clique, não seleção
+MAX_COMPOSED_PIXELS = 200_000_000
+MAX_SCALE = 10
 WIDTHS = (1, 64)
 TEXT_SIZES = (8, 400)
+_ROUNDING = 1e-6  # 100 * 1.1 dá 110,00000000000001: não pode virar 111
 _COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 
 
@@ -178,3 +187,88 @@ class History:
     def clear(self) -> None:
         if self.items:
             self._push(())
+
+
+@dataclass(frozen=True)
+class Screen:
+    """Monitor: ``x`` e ``y`` em pixels físicos; ``width`` e ``height`` no tamanho lógico."""
+
+    name: str
+    x: int
+    y: int
+    width: int
+    height: int
+    scale: float
+
+    def __post_init__(self) -> None:
+        _check_position(self.x, self.y, self.width, self.height)
+        if self.width < 1 or self.height < 1:
+            raise CaptureError(f"O monitor {self.name} veio sem tamanho.")
+        _check_scale(self.scale)
+
+
+def _check_scale(scale: float) -> None:
+    if not 0 < scale <= MAX_SCALE:  # recusa também NaN
+        raise CaptureError("A escala da tela é inválida.")
+
+
+def physical_rect(
+    scale: float, x1: float, y1: float, x2: float, y2: float, width: int, height: int
+) -> Rect:
+    """Converte uma seleção lógica, feita em qualquer direção, nos pixels da imagem do monitor.
+
+    ``width`` e ``height`` são o tamanho da imagem. Um pixel tocado em parte entra inteiro.
+    """
+    _check_scale(scale)
+    if not all(math.isfinite(value) for value in (x1, y1, x2, y2)):
+        raise CaptureError("A seleção é inválida.")
+
+    def span(first: float, second: float, limit: int) -> tuple[int, int]:
+        start = math.floor(min(first, second) * scale + _ROUNDING)
+        end = math.ceil(max(first, second) * scale - _ROUNDING)
+        return min(max(start, 0), limit), min(max(end, 0), limit)
+
+    left, right = span(x1, x2, width)
+    top, bottom = span(y1, y2, height)
+    if right - left < MIN_SELECTION or bottom - top < MIN_SELECTION:
+        raise CaptureError(f"Selecione uma área de pelo menos {MIN_SELECTION} pixels de lado.")
+    return Rect(left, top, right - left, bottom - top)
+
+
+def compose(parts: list[tuple[Screen, Image]]) -> Image:
+    """Junta as telas numa imagem RGB, pela posição física; onde não há monitor, fica preto.
+
+    Recusa medidas que não combinam entre si: uma imagem desalinhada mostraria a área errada.
+    """
+    from PIL import Image
+
+    if not parts:
+        raise CaptureError("Nenhum monitor foi capturado.")
+    areas: list[Rect] = []
+    for screen, image in parts:
+        tolerance = math.ceil(screen.scale) + 1  # o tamanho lógico vem arredondado
+        for logical, physical in zip((screen.width, screen.height), image.size, strict=True):
+            if abs(logical * screen.scale - physical) > tolerance:
+                raise CaptureError(
+                    f"A imagem do monitor {screen.name} não combina com a escala dele. "
+                    "Capture um monitor por vez."
+                )
+        area = Rect(screen.x, screen.y, *image.size)
+        for other in areas:
+            if (
+                area.x < other.right
+                and other.x < area.right
+                and area.y < other.bottom
+                and other.y < area.bottom
+            ):
+                raise CaptureError("As posições dos monitores não batem. Capture um por vez.")
+        areas.append(area)
+    left, top = min(area.x for area in areas), min(area.y for area in areas)
+    width = max(area.right for area in areas) - left
+    height = max(area.bottom for area in areas) - top
+    if width * height > MAX_COMPOSED_PIXELS:
+        raise CaptureError("As telas juntas passam do limite de 200 milhões de pixels.")
+    result = Image.new("RGB", (width, height))
+    for area, (_, image) in zip(areas, parts, strict=True):
+        result.paste(image.convert("RGB"), (area.x - left, area.y - top))
+    return result
