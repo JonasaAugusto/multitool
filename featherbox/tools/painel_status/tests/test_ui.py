@@ -5,7 +5,10 @@ import asyncio
 import httpx
 
 from featherbox.ui.api import dialogs
+from featherbox_kit.data import JsonData
+from featherbox_kit.qt.host import StandaloneContext
 
+from ..ui import PainelStatusPage
 from .test_logic import respond
 
 
@@ -63,3 +66,32 @@ def test_page(qtbot, tool_context, monkeypatch):
     monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: True)
     page.cards[loja].delete_button.click()
     assert [p.name for _, p in page.projects()] == ["Blog"] and len(confirmed) == 4
+
+
+def test_projects_in_a_json_file(qtbot, tmp_path):
+    path = tmp_path / "painel.json"
+
+    def open_page():
+        page = PainelStatusPage(StandaloneContext("painel_status", data=JsonData(path)))
+        qtbot.addWidget(page)
+        return page
+
+    page = open_page()
+    page.name.setText("Loja")
+    page.endpoints.setPlainText("API | ok.test")
+    page.save_project()
+    page = open_page()
+    assert [project.name for _, project in page.projects()] == ["Loja"]
+
+    path.write_text("estragado", "utf-8")
+    page.name.setText("Blog")
+    page.endpoints.setPlainText("ok.test/blog")
+    page.save_project()
+    assert "ilegível" in page.status.text() and page.name.text() == "Blog"
+    (card,) = page.cards.values()
+    for action in (card.edit_button, card.delete_button, card.check_button):
+        action.click()
+    page.on_show()
+    assert "ilegível" in page.overview.text() and not page._busy
+    assert "ilegível" in open_page().overview.text()
+    assert path.read_text("utf-8") == "estragado"

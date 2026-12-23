@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any
 
-from loguru import logger
 from PySide6.QtWidgets import QFormLayout, QLineEdit, QPlainTextEdit, QVBoxLayout, QWidget
 
-from featherbox.tools.painel_status import logic
-from featherbox.ui.api import (
+from featherbox_kit.files import FileError
+from featherbox_kit.qt.widgets import (
     Card,
     EmptyState,
     StatusLabel,
@@ -20,7 +20,10 @@ from featherbox.ui.api import (
     row,
 )
 
+from . import logic
+
 _COLLECTION = "projetos"
+_log = logging.getLogger(__name__)
 
 
 class ProjectCard(Card):
@@ -138,17 +141,28 @@ class PainelStatusPage(ToolPage):
         except logic.ProjectError as error:
             self.status.show_message(str(error), "error")
             return
-        if self.editing is None:
-            self.ctx.data.add(_COLLECTION, project.to_dict())
-        else:
-            self.ctx.data.put(_COLLECTION, self.editing, project.to_dict())
+        try:
+            if self.editing is None:
+                self.ctx.data.add(_COLLECTION, project.to_dict())
+            else:
+                self.ctx.data.put(_COLLECTION, self.editing, project.to_dict())
+        except FileError as error:  # só com o arquivo de --dados; mantém o que foi digitado
+            self.status.show_message(str(error), "error")
+            return
         self.ctx.confirm_change()
         self.reset_form()
         self.status.show_message("Projeto salvo.", "ok")
         self.refresh()
 
+    def _project(self, item_id: str) -> logic.Project | None:
+        try:
+            return logic.project_from_dict(self.ctx.data.item(_COLLECTION, item_id))
+        except FileError as error:
+            self.status.show_message(str(error), "error")
+            return None
+
     def edit(self, item_id: str) -> None:
-        project = logic.project_from_dict(self.ctx.data.item(_COLLECTION, item_id))
+        project = self._project(item_id)
         if project is None:
             return
         self.editing = item_id
@@ -168,12 +182,16 @@ class PainelStatusPage(ToolPage):
         self.status.clear()
 
     def delete(self, item_id: str) -> None:
-        project = logic.project_from_dict(self.ctx.data.item(_COLLECTION, item_id))
+        project = self._project(item_id)
         if project is None or not dialogs.confirm(
             self, "Excluir projeto", f"Excluir “{project.name}” do painel?", "Excluir"
         ):
             return
-        self.ctx.data.remove(_COLLECTION, item_id)
+        try:
+            self.ctx.data.remove(_COLLECTION, item_id)
+        except FileError as error:
+            self.status.show_message(str(error), "error")
+            return
         self.ctx.confirm_change()
         if self.editing == item_id:
             self.reset_form()
@@ -183,9 +201,14 @@ class PainelStatusPage(ToolPage):
     def check(self, item_id: str | None = None) -> None:
         if self._busy:
             return
+        try:
+            projects = self.projects()
+        except FileError as error:
+            self.overview.show_message(str(error), "error")
+            return
         urls = [
             endpoint.url
-            for current, project in self.projects()
+            for current, project in projects
             if item_id in (None, current)
             for endpoint in project.endpoints
         ]
@@ -207,17 +230,22 @@ class PainelStatusPage(ToolPage):
     def _failed(self, error: Exception) -> None:
         self._busy = False
         self._task = None
-        logger.error("Falha ao verificar projetos: {}", type(error).__name__)
+        _log.error("Falha ao verificar projetos: %s", type(error).__name__)
         self.refresh()
         self.overview.show_message("Falha inesperada ao verificar.", "error")
 
     def refresh(self) -> None:
+        try:
+            projects = self.projects()
+        except FileError as error:  # mantém os cartões já mostrados
+            self.check_button.setEnabled(bool(self.cards) and not self._busy)
+            self.overview.show_message(str(error), "error")
+            return
         for card in self.cards.values():
             self.projects_layout.removeWidget(card)
             card.hide()
             card.deleteLater()
         self.cards = {}
-        projects = self.projects()
         for item_id, project in projects:
             card = ProjectCard(project, self.results, self._busy)
             card.check_button.clicked.connect(lambda _=False, i=item_id: self.check(i))
@@ -246,3 +274,20 @@ class PainelStatusPage(ToolPage):
         if pending:
             text += f", {pending} sem verificação completa"
         self.overview.show_message(text, "error" if trouble else "ok" if up == len(levels) else "")
+
+
+if __name__ == "__main__":
+    import argparse
+
+    from featherbox_kit.data import JsonData
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    parser = argparse.ArgumentParser(description="Abre o painel de status em uma janela própria.")
+    parser.add_argument(
+        "--dados",
+        metavar="ARQUIVO.json",
+        help="guarda os projetos neste arquivo, que NÃO é cifrado; sem ele, somem ao fechar",
+    )
+    path = parser.parse_args().dados
+    context = StandaloneContext("painel_status", data=JsonData(path) if path else None)
+    raise SystemExit(run_page(PainelStatusPage, context, title="Painel de status"))
