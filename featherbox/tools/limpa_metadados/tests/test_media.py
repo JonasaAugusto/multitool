@@ -116,6 +116,101 @@ def test_rotation_stays_and_cover_chapters_attachment_and_data_go(tmp_path):
 
 
 @needs_ffmpeg
+@pytest.mark.parametrize(
+    ("suffix", "codec"),
+    [("mp3", ()), ("m4a", ()), ("flac", ()), ("ogg", ("-c:a", "libvorbis"))]
+    + [("ogg", ("-c:a", "libopus")), ("opus", ()), ("wav", ())],
+)
+def test_sound_loses_the_data_and_is_the_same(tmp_path, suffix, codec):
+    source, copy = tmp_path / f"a.{suffix}", tmp_path / f"b.{suffix}"
+    ffmpeg(*SOUND, *codec, *secrets(), source)
+    report = assert_clean(source, copy)
+    assert report.kind == suffix
+    assert named(report.removed)["Título"] == "TITULO-SECRETO"
+    assert "Título" not in named(report.remaining)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("suffix", ["mp3", "m4a", "flac"])
+def test_cover_goes(tmp_path, suffix):
+    cover, source = tmp_path / "capa.jpg", tmp_path / f"a.{suffix}"
+    ffmpeg("-f", "lavfi", "-i", "color=red:s=16x16", "-frames:v", "1", cover)
+    maps = ("-map", "0", "-map", "1", "-c:v", "copy", "-disposition:v", "attached_pic")
+    ffmpeg(*SOUND, "-i", cover, *maps, *secrets(), source)
+    report = assert_clean(source, tmp_path / f"b.{suffix}")
+    assert "Capa ou miniatura" in named(report.removed)
+    assert len(probe(tmp_path / f"b.{suffix}")["streams"]) == 1
+
+
+def ape_tag() -> bytes:
+    item = (6).to_bytes(4, "little") + bytes(4) + b"Artist\0SECRET"
+    sizes = b"".join(n.to_bytes(4, "little") for n in (2000, len(item) + 32, 1))
+    header, footer = ((flag << 24).to_bytes(4, "little") + bytes(8) for flag in (0xA0, 0x80))
+    return b"APETAGEX" + sizes + header + item + b"APETAGEX" + sizes + footer
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("suffix", ["mp3", "flac"])
+def test_tags_glued_after_the_sound_go(tmp_path, suffix):
+    """O ffmpeg copia para o arquivo novo, como se fosse som, o que vem depois do último quadro."""
+    plain, source, copy = (tmp_path / f"{name}.{suffix}" for name in ("plain", "a", "b"))
+    ffmpeg(*SOUND, "-write_id3v1" if suffix == "mp3" else "-vn", *("0",) * (suffix == "mp3"), plain)
+    id3 = b"TAG" + b"SECRET".ljust(125, b"\0")
+    lyrics = b"LYRICSBEGININF00006SECRET"
+    lyrics += f"{len(lyrics):06d}LYRICS200".encode()
+    old_lyrics = b"LYRICSBEGINSECRETLYRICSEND"
+    for tail in (id3, b"TAG+" + b"SECRET".ljust(223) + id3, ape_tag(), lyrics, old_lyrics):
+        for glued in (tail, ape_tag() + tail, tail + id3):
+            source.write_bytes(plain.read_bytes() + glued)
+            assert media._sound_end(source) == plain.stat().st_size
+        assert "Etiqueta no fim do arquivo" in named(logic.clean(source, copy).removed)
+        assert b"SECRET" not in copy.read_bytes() and decoded(copy) == decoded(plain)
+        copy.unlink()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"APETAGEX" + b"\xff" * 24,
+        b"som" + b"999999LYRICS200",
+        b"LYRICSEND",
+        b"TAG" + bytes(125),
+        b"a",
+    ],
+)
+def test_lying_tags_at_the_end_are_ignored(tmp_path, content):
+    source = tmp_path / "a.mp3"
+    source.write_bytes(content)
+    assert media._sound_end(source) == len(content)
+
+
+@needs_ffmpeg
+def test_sound_file_with_film_is_refused(tmp_path):
+    source = tmp_path / "a.m4a"
+    ffmpeg(*IMAGE, *SOUND, "-f", "mp4", source)
+    with pytest.raises(CleanError, match="não só som"):
+        logic.clean(source, tmp_path / "b.m4a")
+
+
+@pytest.mark.parametrize(
+    ("head", "suffix", "kind"),
+    [
+        (b"ID3\x04", ".mp3", "mp3"),
+        (b"ID3\x04", ".flac", "flac"),
+        (b"\xff\xfb\x90\x00", ".mp3", "mp3"),
+        (b"\xff\xf1\x50\x80", ".mp3", None),  # AAC solto
+        (b"OggS" + bytes(24) + b"OpusHead", ".ogg", "ogg"),
+        (b"OggS" + bytes(24) + b"\x01vorbis", ".opus", "ogg"),
+        (b"RF64\xff\xff\xff\xffWAVE", ".wav", "wav"),
+        (b"RIFF\0\0\0\0AVI ", ".wav", None),
+        (b"\0\0\0\x18ftypheic", ".mp4", None),
+    ],
+)
+def test_kind_by_content(head, suffix, kind):
+    assert media.detect(head, suffix) == kind
+
+
+@needs_ffmpeg
 def test_subtitles_are_kept_and_listed(tmp_path):
     text, source = tmp_path / "l.srt", tmp_path / "a.mkv"
     text.write_text("1\n00:00:00,000 --> 00:00:00,900\nfala visivel\n")

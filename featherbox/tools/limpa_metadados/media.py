@@ -1,4 +1,4 @@
-"""Vídeo pelo ffmpeg instalado pelo usuário: só as faixas são copiadas, sem recodificar.
+"""Áudio e vídeo pelo ffmpeg instalado pelo usuário: só as faixas são copiadas, sem recodificar.
 
 O arquivo recebido pode ser hostil. O leitor do ffmpeg é imposto pelo tipo já conferido e só pode
 abrir arquivos locais: uma lista de arquivos (``ffconcat``, HLS) com nome de vídeo não é seguida.
@@ -33,13 +33,23 @@ MAX_ERRORS = 2000  # linhas de erro antes de desistir do arquivo
 PROBE_SECONDS = 60
 
 # Tipo: leitor e gravador do ffmpeg.
-FORMATS = {
+AUDIO = {
+    "mp3": ("mp3", "mp3"),
+    "m4a": ("mov", "ipod"),
+    "flac": ("flac", "flac"),
+    "ogg": ("ogg", "ogg"),
+    "opus": ("ogg", "opus"),
+    "wav": ("wav", "wav"),
+}
+VIDEO = {
     "mp4": ("mov", "mp4"),
     "m4v": ("mov", "mp4"),
     "mov": ("mov", "mov"),
     "mkv": ("matroska", "matroska"),
     "webm": ("matroska", "webm"),
 }
+FORMATS = AUDIO | VIDEO
+
 CONTENT = (
     "O som e a imagem não foram alterados: o que se ouve e se vê, e o que o gravador tenha posto "
     "dentro deles, como o nome do codificador, continua na cópia."
@@ -61,9 +71,17 @@ def detect(head: bytes, suffix: str) -> str | None:
     if head[4:8] in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"):
         if head[4:8] == b"ftyp" and head[8:12] in (*_STILL_IMAGES, b"avis"):
             return None
-        return named if named in ("mp4", "m4v", "mov") else "mp4"
+        return named if named in ("mp4", "m4v", "mov", "m4a") else "mp4"
     if head.startswith(b"\x1a\x45\xdf\xa3"):
         return "webm" if b"webm" in head[:64] else "mkv"
+    if head.startswith(b"OggS"):
+        return "opus" if b"OpusHead" in head[:64] and named != "ogg" else "ogg"
+    if head[:4] in (b"RIFF", b"RF64", b"BW64") and head[8:12] == b"WAVE":
+        return "wav"
+    if head.startswith(b"fLaC") or (head.startswith(b"ID3") and named == "flac"):
+        return "flac"
+    if head.startswith(b"ID3") or (head[:1] == b"\xff" and head[1:2] and head[1] & 0xE6 == 0xE2):
+        return "mp3"
     return None
 
 
@@ -88,16 +106,18 @@ def clean_media(source: Path, partial: Path, kind: str, cancel: Any = None) -> R
         raise CleanError("Não há espaço livre na pasta de destino para a cópia. Nada foi salvo.")
     seconds = 300 + size / 5_000_000
 
-    original = _probe(ffprobe, source, reader, cancel)
-    tracks, warnings = _kept(original)
+    end = _sound_end(source) if kind in ("mp3", "flac") else size
+    original = _probe(ffprobe, source, reader, cancel, end)
+    tracks, warnings = _kept(original, kind)
     maps = [arg for track in tracks for arg in ("-map", f"0:{track['index']}")]
+    extra = {"mp3": ["-id3v2_version", "0", "-write_id3v1", "0"], "wav": ["-rf64", "auto"]}
     result = _run(
         [
-            *_ffmpeg(ffmpeg, source, reader),
+            *_ffmpeg(ffmpeg, source, reader, end),
             *maps,
             *("-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1"),
             *("-c", "copy", "-fflags", "+bitexact", "-flags:v", "+bitexact"),
-            *("-flags:a", "+bitexact", "-n", "-f", writer, str(partial)),
+            *("-flags:a", "+bitexact", *extra.get(kind, []), "-n", "-f", writer, str(partial)),
         ],
         cancel,
         seconds,
@@ -109,6 +129,8 @@ def clean_media(source: Path, partial: Path, kind: str, cancel: Any = None) -> R
 
     copy = _probe(ffprobe, partial, reader, cancel)
     removed = _removed(original, copy, tracks)
+    if end < size:
+        removed.append(Finding("Etiqueta no fim do arquivo", "ID3, APE ou letra"))
     return Report(
         kind,
         _tidy(removed),
@@ -118,14 +140,18 @@ def clean_media(source: Path, partial: Path, kind: str, cancel: Any = None) -> R
 
 
 # -- programas ----------------------------------------------------------------
-def _input(source: Path, reader: str) -> list[str]:
-    limits = ["-protocol_whitelist", "file", "-format_whitelist", reader, "-f", reader]
-    return [*limits, "-i", str(source)]
+def _input(source: Path, reader: str, end: int | None = None) -> list[str]:
+    """``end`` faz o ffmpeg ler só até ali; sem isso, ele leva junto o que vem depois do som."""
+    name, protocols = str(source), "file"
+    if end is not None and end < source.stat().st_size:
+        name, protocols = f"subfile,,start,0,end,{end},,:{source}", "file,subfile"
+    limits = ["-protocol_whitelist", protocols, "-format_whitelist", reader, "-f", reader]
+    return [*limits, "-i", name]
 
 
-def _ffmpeg(ffmpeg: str, source: Path, reader: str) -> list[str]:
+def _ffmpeg(ffmpeg: str, source: Path, reader: str, end: int | None = None) -> list[str]:
     quiet = ["-nostdin", "-hide_banner", "-loglevel", "error", "-nostats"]
-    return [ffmpeg, *quiet, *_input(source, reader)]
+    return [ffmpeg, *quiet, *_input(source, reader, end)]
 
 
 def _run(args: Sequence[str], cancel: threading.Event | None, seconds: float) -> ProgramResult:
@@ -151,9 +177,11 @@ def _errors(result: ProgramResult) -> bool:
     )
 
 
-def _probe(ffprobe: str, source: Path, reader: str, cancel: Any) -> dict[str, Any]:
+def _probe(
+    ffprobe: str, source: Path, reader: str, cancel: Any, end: int | None = None
+) -> dict[str, Any]:
     show = ["-show_format", "-show_streams", "-show_chapters", "-of", "json"]
-    args = [ffprobe, "-v", "error", *show, *_input(source, reader)]
+    args = [ffprobe, "-v", "error", *show, *_input(source, reader, end)]
     result = _run(args, cancel, PROBE_SECONDS)
     try:
         data = json.loads(result.stdout.decode("utf-8", "replace"))
@@ -164,6 +192,35 @@ def _probe(ffprobe: str, source: Path, reader: str, cancel: Any) -> dict[str, An
     return data
 
 
+def _sound_end(source: Path) -> int:
+    """Onde acaba o som de um MP3 ou FLAC, antes das etiquetas ID3v1, APE e Lyrics3 do fim."""
+    end = source.stat().st_size
+    with source.open("rb") as stream:
+
+        def before(back: int, amount: int) -> bytes:
+            if back > end:
+                return b""
+            stream.seek(end - back)
+            return stream.read(amount)
+
+        while True:
+            size = 0
+            if before(128, 3) == b"TAG":
+                size = 355 if before(355, 4) == b"TAG+" else 128
+            elif (footer := before(32, 32)).startswith(b"APETAGEX"):
+                size = max(32, int.from_bytes(footer[12:16], "little"))
+                if before(size + 32, 8) == b"APETAGEX":
+                    size += 32
+            elif before(9, 9) == b"LYRICS200" and before(15, 6).isdigit():
+                size = int(before(15, 6)) + 15
+            elif before(9, 9) == b"LYRICSEND":
+                start = before(min(end, 5120), 5120).rfind(b"LYRICSBEGIN")
+                size = min(end, 5120) - start if start >= 0 else 0
+            if not 0 < size < end:
+                return end
+            end -= size
+
+
 # -- faixas -------------------------------------------------------------------
 def _is_picture(track: dict[str, Any]) -> bool:
     """Capa ou miniatura, que o ffmpeg apresenta como se fosse vídeo."""
@@ -171,7 +228,7 @@ def _is_picture(track: dict[str, Any]) -> bool:
     return bool(marks.get("attached_pic") or marks.get("timed_thumbnails"))
 
 
-def _kept(data: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+def _kept(data: dict[str, Any], kind: str) -> tuple[list[dict[str, Any]], list[str]]:
     """Faixas que vão para a cópia, com imagem antes de som e de legenda, e os avisos."""
     kept: list[dict[str, Any]] = []
     warnings = []
@@ -186,6 +243,10 @@ def _kept(data: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
     types = {track["codec_type"] for track in kept}
     if not types & {"video", "audio"}:
         raise CleanError("O arquivo não tem faixa de som ou imagem conhecida. Nada foi salvo.")
+    if kind in AUDIO and types != {"audio"}:
+        raise CleanError(
+            f"Este arquivo {kind.upper()} tem imagem ou legenda, e não só som. Nada foi salvo."
+        )
     return kept, warnings
 
 
