@@ -124,6 +124,7 @@ Python a partir do lock.
 | Fontes Roboto e ícones do tema Material | qt-material | Apache-2.0 e BSD-2-Clause |
 | Public Suffix List (cópia de 2025-04-07) | tldextract | MPL-2.0 |
 | Tabelas de escritas e de caracteres parecidos do Unicode | confusable-homoglyphs | Unicode-3.0 |
+| Fonte Noto Sans Regular, © 2022 The Noto Project Authors ([origem](https://github.com/notofonts/latin-greek-cyrillic)) | ferramenta queimar_legenda | SIL OFL 1.1 |
 | Bootloader do PyInstaller | pyinstaller | GPL-2.0 com exceção para o programa empacotado |
 
 ## Obrigações LGPL
@@ -157,6 +158,9 @@ Publicar apenas o código-fonte deste repositório não distribui nenhuma dessas
   código-fonte; a origem é <https://publicsuffix.org/list/public_suffix_list.dat>.
 - **Unicode-3.0**: as tabelas `Scripts.txt` e `confusables.txt` vão no confusable-homoglyphs,
   convertidas para JSON por ele. O aviso de direitos está em `licencas\comuns\Unicode-3.0.txt`.
+- **SIL OFL 1.1** (Noto Sans): a fonte não pode ser vendida sozinha, só junto com um programa, e
+  sempre acompanha o texto da licença. Ele vai ao lado dela, em `fontes\OFL.txt`, no executável e
+  na exportação da ferramenta.
 - **Apache-2.0**: os arquivos `NOTICE` existentes são copiados junto com as licenças.
 
 ## Modelos baixados a pedido do usuário
