@@ -31,6 +31,7 @@ KEY_SIZE = 32
 SALT_SIZE = 16
 NONCE_SIZE = 12
 TAG_SIZE = 16
+BLOCK_SIZE = 256
 
 # Aceitos ao abrir. O piso impede um cabeçalho enfraquecido; o teto, um que esgote a memória.
 MEMORY_KIB = (65_536, 1_048_576)
@@ -243,3 +244,36 @@ def rewrap(header: Any, key: bytes | bytearray, password: str, params: KdfParams
 
 def same_key(first: bytes | bytearray, second: bytes | bytearray) -> bool:
     return hmac.compare_digest(first, second)
+
+
+# -- registros ----------------------------------------------------------------------
+def seal(key: bytes | bytearray, vault_id: str, item_id: str, content: dict[str, Any]) -> dict:
+    """Cifra um registro. O enchimento com espaços esconde o tamanho exato do conteúdo."""
+    plain = _utf8(json.dumps(content, ensure_ascii=False, separators=(",", ":")))
+    plain += b" " * (-len(plain) % BLOCK_SIZE)
+    nonce = os.urandom(NONCE_SIZE)  # novo a cada gravação: repeti-lo quebraria a cifra
+    sealed = ChaCha20Poly1305(bytes(key)).encrypt(
+        nonce, plain, _associated(FORMAT, VERSION, vault_id, item_id)
+    )
+    return {"v": VERSION, "n": _encode(nonce), "c": _encode(sealed)}
+
+
+def open_record(key: bytes | bytearray, vault_id: str, item_id: str, record: Any) -> dict[str, Any]:
+    """Decifra um registro. O id é autenticado: trocado de lugar, ele não abre."""
+    if type(record) is dict:
+        _check_version(record.get("v"))
+    _, nonce, sealed = _fields(record, "v", "n", "c")
+    nonce, sealed = _decode(nonce), _decode(sealed)
+    content = None
+    if len(nonce) == NONCE_SIZE and len(sealed) >= TAG_SIZE:
+        try:
+            content = json.loads(
+                ChaCha20Poly1305(bytes(key)).decrypt(
+                    nonce, sealed, _associated(FORMAT, VERSION, vault_id, item_id)
+                )
+            )
+        except (InvalidTag, ValueError, RecursionError):
+            pass  # o erro do JSON carregaria o texto decifrado; não pode seguir adiante
+    if type(content) is not dict:
+        raise VaultDamaged("Um item do cofre está danificado.")
+    return content

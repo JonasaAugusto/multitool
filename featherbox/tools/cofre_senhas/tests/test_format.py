@@ -305,3 +305,118 @@ def test_two_vaults_share_nothing(vault):
     header, key = fmt.new_header(PASSWORD, MINIMUM)
     assert header["id"] != vault[0]["id"] and key != vault[1]
     assert header["kdf"]["sal"] != vault[0]["kdf"]["sal"]
+
+
+# -- registros ----------------------------------------------------------------------
+KEY = bytes(range(32))
+VAULT_ID, ITEM_ID = "a" * 32, "b" * 32
+CONTENT = {"title": "Banco fictício", "password": "segredo-de-teste"}
+
+
+def test_record_round_trip():
+    record = fmt.seal(KEY, VAULT_ID, ITEM_ID, CONTENT)
+    assert record.keys() == {"v", "n", "c"} and record["v"] == 1
+    assert fmt.open_record(KEY, VAULT_ID, ITEM_ID, json.loads(json.dumps(record))) == CONTENT
+
+
+def test_record_layout_is_the_documented_one():
+    record = fmt.seal(KEY, VAULT_ID, ITEM_ID, CONTENT)
+    plain = ChaCha20Poly1305(KEY).decrypt(
+        base64.b64decode(record["n"]),
+        base64.b64decode(record["c"]),
+        f'["featherbox-cofre",1,"{VAULT_ID}","{ITEM_ID}"]'.encode(),
+    )
+    assert len(plain) == 256 and plain.rstrip(b" ").endswith(b"}")
+    assert json.loads(plain) == CONTENT
+
+
+@pytest.mark.parametrize(
+    "place",
+    [
+        (bytes(32), VAULT_ID, ITEM_ID),
+        (KEY, "c" * 32, ITEM_ID),
+        (KEY, VAULT_ID, "c" * 32),
+        (KEY, ITEM_ID, VAULT_ID),
+    ],
+    ids=["outra chave", "outro cofre", "outro item", "ids trocados"],
+)
+def test_record_out_of_place_is_refused(place):
+    record = fmt.seal(KEY, VAULT_ID, ITEM_ID, CONTENT)
+    with pytest.raises(fmt.VaultDamaged):
+        fmt.open_record(*place, record)
+
+
+def test_every_changed_bit_is_refused():
+    record = fmt.seal(KEY, VAULT_ID, ITEM_ID, CONTENT)
+    for field in ("n", "c"):
+        for index in range(len(base64.b64decode(record[field]))):
+            with pytest.raises(fmt.VaultDamaged):
+                fmt.open_record(
+                    KEY, VAULT_ID, ITEM_ID, record | {field: _flip(record[field], index)}
+                )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"v": 0},
+        {"v": True},
+        {"v": None},
+        {"n": ""},
+        {"n": base64.b64encode(bytes(8)).decode()},
+        {"n": 1},
+        {"c": ""},
+        {"c": base64.b64encode(bytes(15)).decode()},
+        {"c": "não é base64"},
+        {"extra": 1},
+    ],
+)
+def test_malformed_record_is_refused(change):
+    record = fmt.seal(KEY, VAULT_ID, ITEM_ID, CONTENT) | change
+    with pytest.raises(fmt.VaultDamaged):
+        fmt.open_record(KEY, VAULT_ID, ITEM_ID, record)
+
+
+@pytest.mark.parametrize("record", [None, [], "texto", {}, {"v": 1}])
+def test_record_of_another_kind(record):
+    with pytest.raises(fmt.VaultDamaged):
+        fmt.open_record(KEY, VAULT_ID, ITEM_ID, record)
+
+
+def test_record_of_a_newer_version():
+    with pytest.raises(fmt.VaultError, match="Atualize o programa"):
+        fmt.open_record(KEY, VAULT_ID, ITEM_ID, {"v": 2, "outro": 1})
+
+
+def test_nonces_never_repeat():
+    records = [fmt.seal(KEY, VAULT_ID, ITEM_ID, CONTENT) for _ in range(5000)]
+    assert len({record["n"] for record in records}) == len(records)
+    assert len({record["c"] for record in records}) == len(records)
+
+
+def test_size_does_not_reveal_the_password_length():
+    short, long = (
+        fmt.seal(KEY, VAULT_ID, ITEM_ID, {"title": "a", "password": "x" * size}) for size in (3, 60)
+    )
+    assert len(short["c"]) == len(long["c"])
+
+
+def test_authentic_record_with_unexpected_content_does_not_leak():
+    associated = f'["featherbox-cofre",1,"{VAULT_ID}","{ITEM_ID}"]'.encode()
+    for plain in (b'{"segredo": ', b'["segredo"]', b"\xff segredo"):
+        sealed = ChaCha20Poly1305(KEY).encrypt(bytes(12), plain, associated)
+        record = {
+            "v": 1,
+            "n": base64.b64encode(bytes(12)).decode(),
+            "c": base64.b64encode(sealed).decode(),
+        }
+        with pytest.raises(fmt.VaultDamaged) as caught:
+            fmt.open_record(KEY, VAULT_ID, ITEM_ID, record)
+        assert "segredo" not in str(caught.value)
+        assert caught.value.__context__ is None  # o JSONDecodeError guarda o texto inteiro
+
+
+def test_invalid_text_in_a_record_does_not_leak():
+    with pytest.raises(fmt.VaultError) as caught:
+        fmt.seal(KEY, VAULT_ID, ITEM_ID, {"password": "segredo\ud800"})
+    assert "segredo" not in str(caught.value) and caught.value.__context__ is None
