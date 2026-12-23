@@ -15,7 +15,16 @@ from jwt.api_jws import PyJWS
 
 from .. import logic
 from ..logic import JwtError, Status, decode, verify
-from .test_keys import certificate, jwk, pem, private, private_bytes
+from .test_keys import (
+    DER,
+    certificate,
+    jwk,
+    pem,
+    private,
+    private_bytes,
+    public_bytes,
+    public_material,
+)
 from .test_logic import b64, error_chain, make
 
 SECRET = "segredo-ficticio-" * 4
@@ -249,3 +258,27 @@ def test_nothing_secret_in_logs_or_repr(caplog, capfd):
     for text in (*token.split("."), SECRET, "secreto", "secreta"):
         assert text not in shown
     assert re.search("nao_verificada|valida", shown)
+
+
+def test_public_key_as_hmac_secret_attack():
+    """Troca de RS256 por HS256: o atacante assina com o texto da chave pública, que todos têm."""
+    for name, text in public_material().items():
+        for secret in {text.encode(), text.strip().encode(), (text.strip() + "\n").encode()}:
+            forged = hs256({"alg": "HS256"}, CLAIMS | {"admin": True}, secret)
+            result = verify(forged, "RS256", pem())
+            assert result.status is Status.NOT_VERIFIED, name
+            assert "declara HS256, e você escolheu RS256" in result.message
+            assert "forjar tokens" in refused(forged, "HS256", secret.decode()), name
+
+
+def test_public_key_decoded_from_base64_as_hmac_secret_attack():
+    der = public_bytes("RSA", DER)
+    forged = hs256({"alg": "HS256"}, CLAIMS | {"admin": True}, der)
+    message = refused(forged, "HS256", b64(der), secret_is_base64=True)
+    assert "forjar tokens" in message
+    assert "forjar tokens" in refused(forged, "HS256", b64(pem().encode()), secret_is_base64=True)
+
+
+def test_forged_token_with_the_rsa_label_is_invalid():
+    forged = hs256({"alg": "RS256"}, CLAIMS | {"admin": True}, pem().encode())
+    assert verify(forged, "RS256", pem()).status is Status.INVALID
