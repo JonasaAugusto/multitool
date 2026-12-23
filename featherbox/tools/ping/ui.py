@@ -14,8 +14,8 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
 )
 
-from featherbox.tools.ping import logic
-from featherbox.ui.api import (
+from featherbox_kit.files import FileError
+from featherbox_kit.qt.widgets import (
     Card,
     StatusLabel,
     ToolPage,
@@ -27,6 +27,9 @@ from featherbox.ui.api import (
     theme,
 )
 
+from . import logic
+from .service import PingService
+
 _COLUMNS = ("Endereço", "Situação", "Latência", "Disponibilidade", "Última verificação", "")
 
 
@@ -34,6 +37,10 @@ class PingPage(ToolPage):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(ctx, parent)
         self.service = ctx.service()
+        # No Featherbox o serviço é do app e segue ligado sem a tela. Fora dele, é desta tela.
+        self._own_service = self.service is None
+        if self._own_service:
+            self.service = PingService(ctx)
 
         control = Card()
         self.state = StatusLabel()
@@ -69,9 +76,14 @@ class PingPage(ToolPage):
         targets.body.addWidget(self.table)
         self.body.addWidget(targets, 1)
 
-        unsubscribe = self.service.changed.subscribe(self.refresh)
+        self._unsubscribe = unsubscribe = self.service.changed.subscribe(self.refresh)
         self.destroyed.connect(lambda *_: unsubscribe())
         self.refresh()
+
+    def shutdown(self) -> None:
+        self._unsubscribe()
+        if self._own_service:
+            self.service.shutdown()
 
     def apply_params(self, params: dict[str, Any]) -> None:
         if isinstance(params.get("url"), str):
@@ -81,10 +93,18 @@ class PingPage(ToolPage):
         self.refresh()
 
     def _toggle(self) -> None:
-        self.service.set_active(not self.service.is_active())
+        try:
+            self.service.set_active(not self.service.is_active())
+        except FileError as error:
+            self.error.show_message(str(error), "error")
 
     def _check_now(self) -> None:
-        if not self.service.targets():
+        try:
+            targets = self.service.targets()
+        except FileError as error:
+            self.error.show_message(str(error), "error")
+            return
+        if not targets:
             self.error.show_message("Adicione um endereço primeiro.", "warn")
             return
         self.check_now.setEnabled(False)
@@ -98,11 +118,17 @@ class PingPage(ToolPage):
     def _add(self) -> None:
         try:
             self.service.add_target(self.url.text())
-        except logic.UrlError as error:
+        except (logic.UrlError, FileError) as error:
             self.error.show_message(str(error), "error")
             return
         self.url.clear()
         self.error.clear()
+
+    def _remove(self, item_id: str) -> None:
+        try:
+            self.service.remove_target(item_id)
+        except FileError as error:
+            self.error.show_message(str(error), "error")
 
     def refresh(self) -> None:
         active = self.service.is_active()
@@ -126,7 +152,11 @@ class PingPage(ToolPage):
                 f"Intervalo: {self.service.interval_minutes} min (ajuste em Configurações). "
                 "Nenhuma requisição é feita enquanto estiver desligado."
             )
-        targets = self.service.targets()
+        try:
+            targets = self.service.targets()
+        except FileError as error:  # só com o arquivo de --dados; mantém a lista já mostrada
+            self.error.show_message(str(error), "error")
+            return
         self.table.setRowCount(len(targets))
         for index, (item_id, url) in enumerate(targets):
             history = self.service.history.get(url, logic.History())
@@ -144,5 +174,22 @@ class PingPage(ToolPage):
                 item.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 self.table.setItem(index, column, item)
             remove = button("Remover", "danger")
-            remove.clicked.connect(lambda _=False, i=item_id: self.service.remove_target(i))
+            remove.clicked.connect(lambda _=False, i=item_id: self._remove(i))
             self.table.setCellWidget(index, len(values), remove)
+
+
+if __name__ == "__main__":
+    import argparse
+
+    from featherbox_kit.data import JsonData
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    parser = argparse.ArgumentParser(description="Abre a tela do ping em uma janela própria.")
+    parser.add_argument(
+        "--dados",
+        metavar="ARQUIVO.json",
+        help="guarda os endereços neste arquivo, que NÃO é cifrado; sem ele, somem ao fechar",
+    )
+    path = parser.parse_args().dados
+    context = StandaloneContext("ping", data=JsonData(path) if path else None)
+    raise SystemExit(run_page(PingPage, context, title="Ping / Uptime"))

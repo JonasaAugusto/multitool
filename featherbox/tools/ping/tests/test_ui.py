@@ -3,8 +3,12 @@ import asyncio
 import httpx
 import pytest
 
+from featherbox_kit.data import JsonData
+from featherbox_kit.qt.host import StandaloneContext
+
 from .. import logic
 from ..service import PingService
+from ..ui import PingPage
 
 
 def test_targets_from_backup_are_revalidated(tool_context):
@@ -85,3 +89,76 @@ def test_page(qtbot, tool_context):
     page.apply_params({"url": "ok.test"})
     page._add()
     assert page.table.rowCount() == 1
+
+
+def test_closing_the_page_keeps_the_app_service_running(qtbot, tool_context):
+    ctx = tool_context("ping")
+    service = ctx.service()
+    service.transport = httpx.MockTransport(_transport)
+
+    async def scenario():
+        page = PingPage(ctx)
+        qtbot.addWidget(page)
+        assert page.service is service
+        service.add_target("ok.test")
+        page._toggle()
+        page.shutdown()
+        assert service.is_active() and ctx.service() is service
+        service.set_active(False)
+        await asyncio.sleep(0.01)
+
+    asyncio.run(scenario())
+
+
+def test_restored_backup_turns_the_app_service_off(tool_context):
+    ctx = tool_context("ping")
+    service = ctx.service()
+    service.transport = httpx.MockTransport(_transport)
+
+    async def scenario():
+        service.add_target("ok.test")
+        service.set_active(True)
+        ctx.data.remove("alvos", service.targets()[0][0])
+        ctx.app.hub.data_restored.emit()
+        assert not service.is_active() and not ctx.app.hub.signals
+        await asyncio.sleep(0.01)
+
+    asyncio.run(scenario())
+
+
+def test_outside_the_app_the_page_owns_the_service(qtbot):
+    ctx = StandaloneContext("ping")
+
+    async def scenario():
+        page = PingPage(ctx)
+        qtbot.addWidget(page)
+        page.service.transport = httpx.MockTransport(_transport)
+        page.url.setText("ok.test")
+        page._add()
+        assert "10 min" in page.info.text()
+        page._toggle()
+        assert page.service.is_active() and ctx.signal is not None
+        page.shutdown()
+        assert not page.service.is_active() and ctx.signal is None
+        await asyncio.sleep(0.01)
+
+    asyncio.run(scenario())
+    ctx.close()
+
+
+def test_unreadable_data_file_is_reported_and_kept(qtbot, tmp_path):
+    path = tmp_path / "ping.json"
+    path.write_text("{quebrado", "utf-8")
+    ctx = StandaloneContext("ping", data=JsonData(path))
+    page = PingPage(ctx)
+    qtbot.addWidget(page)
+    assert "ilegível" in page.error.text()
+    page.url.setText("ok.test")
+    page._add()
+    page._toggle()
+    page._check_now()
+    page._remove("x")
+    assert "ilegível" in page.error.text() and page.url.text() == "ok.test"
+    assert not page.service.is_active() and path.read_text("utf-8") == "{quebrado"
+    page.shutdown()
+    ctx.close()
