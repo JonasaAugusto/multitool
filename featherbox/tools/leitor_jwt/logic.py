@@ -47,6 +47,9 @@ IN_TIME = "dentro do prazo"
 NO_LIMIT = "sem prazo"
 UNREADABLE = "prazo ilegível"
 
+_KEY_SOURCES = ("jku", "x5u", "jwk", "x5c")
+_REPEATED = "Há chave repetida no {}: aqui vale a última, mas outro programa pode usar a primeira."
+
 UNVERIFIED = "Assinatura não conferida: qualquer pessoa pode ter escrito este conteúdo."
 
 
@@ -306,11 +309,36 @@ def _read_dates(
     return tuple(dates), state, tuple(warnings)
 
 
+def _is_none(algorithm: str) -> bool:
+    return algorithm.strip().lower() == "none"
+
+
+def _header_warnings(parts: _Token, algorithm: str) -> list[str]:
+    header = parts.header.value
+    warnings = []
+    if _is_none(algorithm):
+        warnings.append(f'O token não tem assinatura: ele declara alg "{algorithm}".')
+    elif not algorithm:
+        warnings.append("O cabeçalho não declara um algoritmo (alg).")
+    if not parts.signature and not _is_none(algorithm):
+        warnings.append("A parte da assinatura está vazia.")
+    if parts.header.repeated:
+        warnings.append(_REPEATED.format("cabeçalho"))
+    if found := [name for name in _KEY_SOURCES if name in header]:
+        warnings.append(
+            f"O cabeçalho indica de onde tirar a chave ({', '.join(found)}). Isso nunca é usado "
+            "nem buscado: quem forja um token também escolhe essa chave."
+        )
+    return warnings
+
+
 def decode(token: str, *, now: datetime | None = None) -> Decoded:
     """Mostra o que está escrito no token, sem conferir a assinatura."""
     parts = _split(token)
     header = parts.header.value
-    warnings = [UNVERIFIED]
+    declared = header.get("alg")
+    algorithm = _visible(declared) if isinstance(declared, str) else ""
+    warnings = [UNVERIFIED, *_header_warnings(parts, algorithm)]
     if parts.padded:
         warnings.append('O token traz "=" no fim de uma parte, o que o padrão não permite.')
     content = _read_json(parts.payload)
@@ -322,17 +350,18 @@ def decode(token: str, *, now: datetime | None = None) -> Decoded:
         payload, payload_text = content[0].value, indent_json(content[1])
         if not isinstance(payload, dict):
             warnings.append("O conteúdo não é um objeto JSON, como se espera de um JWT.")
+        if content[0].repeated:
+            warnings.append(_REPEATED.format("conteúdo"))
     dates, time_state, date_warnings = _read_dates(
         payload, (now or datetime.now(UTC)).astimezone(UTC)
     )
     warnings += date_warnings
-    algorithm = header.get("alg")
     return Decoded(
         header=header,
         payload=payload,
         header_text=parts.header_text,
         payload_text=payload_text,
-        declared_algorithm=_visible(algorithm) if isinstance(algorithm, str) else "",
+        declared_algorithm=algorithm,
         dates=dates,
         time_state=time_state,
         warnings=tuple(warnings),

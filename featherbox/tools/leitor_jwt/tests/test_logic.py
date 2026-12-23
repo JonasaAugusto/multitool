@@ -285,3 +285,41 @@ def test_current_time_is_the_default():
     soon = int((datetime.now(UTC) + timedelta(hours=1)).timestamp())
     assert decode(make({"exp": soon})).time_state == "dentro do prazo"
     assert decode(make({"exp": soon - 7200})).time_state == "expirado"
+
+
+def warned(token, text):
+    return any(text in warning for warning in decode(token).warnings)
+
+
+@pytest.mark.parametrize("name", ["none", "None", "nOnE", " NONE "])
+@pytest.mark.parametrize("signature", [b"", b"falsa"])
+def test_none_means_there_is_no_signature(name, signature):
+    decoded = decode(make({}, {"alg": name}, signature))
+    assert any("não tem assinatura" in text for text in decoded.warnings)
+    assert decoded.declared_algorithm == name
+
+
+@pytest.mark.parametrize("header", ["{}", '{"alg":1}', '{"alg":null}', '{"alg":""}'])
+def test_missing_algorithm_is_warned(header):
+    assert decode(make({}, header)).declared_algorithm == ""
+    assert warned(make({}, header), "não declara um algoritmo")
+
+
+def test_empty_signature_is_warned():
+    assert warned(make({}, signature=b""), "assinatura está vazia")
+    assert not warned(make({}), "assinatura está vazia")
+
+
+def test_repeated_keys_are_warned():
+    assert warned(make({}, '{"alg":"none","alg":"HS256"}'), "repetida no cabeçalho")
+    for payload in ('{"sub":"a","sub":"b"}', '{"x":[{"sub":"a","s\\u0075b":"a"}]}'):
+        assert warned(make(payload), "repetida no conteúdo")
+    assert not warned(make('{"a":{"b":1},"b":1}'), "repetida")
+
+
+@pytest.mark.parametrize("name", ["jku", "x5u", "jwk", "x5c"])
+def test_key_from_the_header_is_never_used(name):
+    token = make({}, {"alg": "RS256", name: "https://exemplo.invalid/chave"})
+    assert warned(token, f"({name}). Isso nunca é usado nem buscado")
+    decoded = decode(token)
+    assert not re.search("v[áa]lid", " ".join(decoded.warnings), re.IGNORECASE)
