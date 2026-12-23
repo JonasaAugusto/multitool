@@ -1,0 +1,172 @@
+"""Kit sem Qt: dados salvos, eventos e serviço em segundo plano."""
+
+from __future__ import annotations
+
+import itertools
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from featherbox.core import tooldata
+from featherbox_kit.data import JsonData, MemoryData
+from featherbox_kit.files import FileError
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+# -- a mesma bateria para os três armazenamentos ------------------------------
+@pytest.fixture(params=["app", "memoria", "json"])
+def store(request, tmp_path, monkeypatch):
+    if request.param == "memoria":
+        return MemoryData()
+    if request.param == "json":
+        return JsonData(tmp_path / "dados.json")
+    # A ordem no banco vem do relógio, que pode repetir o valor em gravações seguidas.
+    clock = itertools.count(1_700_000_000)
+    monkeypatch.setattr(tooldata, "time", SimpleNamespace(time=lambda: float(next(clock))))
+    return request.getfixturevalue("tool_context")("qr_code").data
+
+
+def test_key_values(store):
+    assert store.get("estilo") is None
+    assert store.get("estilo", "padrão") == "padrão"
+    store.set("estilo", "olá, João")
+    store.set("estilo", "até amanhã")
+    assert store.get("estilo", "padrão") == "até amanhã"
+    for value in (False, 0, "", []):
+        store.set("vazio", value)
+        assert store.get("vazio", "padrão") == value
+    store.delete("estilo")
+    store.delete("estilo")
+    assert store.get("estilo") is None
+
+
+def test_items_keep_creation_order_and_ids(store):
+    first, second, third = (store.add("alvos", {"n": n}) for n in range(3))
+    assert len({first, second, third}) == 3
+    store.put("alvos", first, {"n": "mudou"})
+    assert store.items("alvos") == [(first, {"n": "mudou"}), (second, {"n": 1}), (third, {"n": 2})]
+    store.remove("alvos", second)
+    store.put("alvos", second, {"n": "voltou"})
+    assert [item_id for item_id, _ in store.items("alvos")] == [first, third, second]
+
+
+def test_missing_items(store):
+    assert store.item("alvos", "nada") is None
+    assert store.items("alvos") == []
+    store.remove("alvos", "nada")
+
+
+def test_collections_and_keys_do_not_mix(store):
+    store.set("a", 1)
+    store.put("outra", "a", 2)
+    assert (store.get("a"), store.item("outra", "a")) == (1, 2)
+    assert store.items("outra") == [("a", 2)]
+
+
+def test_values_are_copies(store):
+    value = {"tags": ["a"]}
+    item_id = store.add("snippets", value)
+    value["tags"].append("b")
+    store.item("snippets", item_id)["tags"].append("c")
+    store.items("snippets")[0][1]["tags"].append("d")
+    assert store.item("snippets", item_id) == {"tags": ["a"]}
+
+
+def test_values_follow_json_rules(store):
+    item_id = store.add("c", {"par": (1, 2), 3: "três"})
+    assert store.item("c", item_id) == {"par": [1, 2], "3": "três"}
+    for value in ({1, 2}, Path("x"), b"x"):
+        with pytest.raises(TypeError):
+            store.put("c", item_id, value)
+    with pytest.raises(UnicodeEncodeError):
+        store.put("c", item_id, "\ud800")
+    assert store.item("c", item_id) == {"par": [1, 2], "3": "três"}
+
+
+def test_none_counts_as_missing(store):
+    item_id = store.add("c", None)
+    assert store.item("c", item_id) is None and store.items("c") == []
+
+
+# -- arquivo JSON -------------------------------------------------------------
+def test_json_file_appears_only_on_first_write(tmp_path):
+    path = tmp_path / "nova" / "dados.json"
+    data = JsonData(path)
+    data.items("alvos"), data.get("x"), data.delete("x")
+    assert not path.parent.exists()
+    item_id = data.add("alvos", {"url": "https://saúde.test"})
+    assert "saúde" in path.read_text("utf-8")
+    assert [p.name for p in path.parent.iterdir()] == ["dados.json"]
+    assert JsonData(str(path)).items("alvos") == [(item_id, {"url": "https://saúde.test"})]
+
+
+@pytest.mark.parametrize("step", ["fsync", "replace"])
+def test_failed_write_keeps_previous_content(tmp_path, monkeypatch, step):
+    path = tmp_path / "dados.json"
+    data = JsonData(path)
+    data.set("a", 1)
+    before = path.read_bytes()
+
+    def fail(*args):
+        raise OSError("disco cheio")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, step, fail)
+        with pytest.raises(FileError):
+            data.set("a", 2)
+    assert path.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == ["dados.json"]
+    assert data.get("a") == 1
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"", b'{"alvos": {"a": ', b"[]", b'{"alvos": []}', b"\xff\xfe\x00", b"[" * 200_000],
+    ids=["vazio", "cortado", "lista", "colecao", "binario", "profundo"],
+)
+def test_unreadable_file_is_never_overwritten(tmp_path, content):
+    path = tmp_path / "dados.json"
+    path.write_bytes(content)
+    data = JsonData(path)
+    for action in (
+        lambda: data.get("a"),
+        lambda: data.items("alvos"),
+        lambda: data.set("a", 1),
+        lambda: data.add("alvos", {}),
+        lambda: data.remove("alvos", "a"),
+    ):
+        with pytest.raises(FileError):
+            action()
+    assert path.read_bytes() == content
+
+
+def test_folder_in_place_of_the_file_is_a_file_error(tmp_path):
+    with pytest.raises(FileError):
+        JsonData(tmp_path).set("a", 1)
+
+
+def test_file_saved_by_notepad_is_read(tmp_path):
+    path = tmp_path / "dados.json"
+    path.write_text(json.dumps({"_kv": {"a": "é"}}), encoding="utf-8-sig")
+    assert JsonData(path).get("a") == "é"
+
+
+# -- independência ------------------------------------------------------------
+@pytest.mark.parametrize("name", ["data"])
+def test_module_loads_nothing_from_the_app(name):
+    code = (
+        f"import sys; sys.path.insert(0, {str(ROOT)!r}); import featherbox_kit.{name}; "
+        "names = {m.split('.')[0] for m in sys.modules}; "
+        "print(sorted(names & {'PySide6', 'loguru', 'featherbox', 'httpx'}))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "[]"
