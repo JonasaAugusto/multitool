@@ -1,7 +1,6 @@
 """Formatos de saída e leitura de verdade. Sem rede: os modelos vêm no pacote rapidocr."""
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -16,11 +15,22 @@ PHRASE = "Atenção: a reunião de manutenção começa às 14h."
 SECOND = "Preço total: R$ 1.234,56 — não há exceções."
 
 
-def draw(path: Path, lines=(PHRASE, SECOND), size=30, fg="black", bg="white"):
-    from PIL import Image, ImageDraw, ImageFont
+def accented_font(size):
+    """Fonte do sistema: a que vem no Pillow não tem acentos."""
+    from PIL import ImageFont
 
-    fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / "arial.ttf"
-    font = ImageFont.truetype(str(fonts), size) if fonts.is_file() else ImageFont.load_default(size)
+    for name in ("arial.ttf", "Arial.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    pytest.skip("nenhuma fonte com acentos encontrada no sistema")
+
+
+def draw(path: Path, lines=(PHRASE, SECOND), size=30, fg="black", bg="white"):
+    from PIL import Image, ImageDraw
+
+    font = accented_font(size)
     width = int(max(font.getlength(line) for line in lines)) + 80
     image = Image.new("RGB", (width, int(len(lines) * size * 1.7) + 60), bg)
     pen = ImageDraw.Draw(image)
