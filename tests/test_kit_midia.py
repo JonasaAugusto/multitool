@@ -574,3 +574,48 @@ def test_frame_can_be_cancelled(tools, clip, started):
     with pytest.raises(media.MediaCancelled):  # o filtro repete o quadro por horas
         media.frame(tools, clip, 0, cancel, filters="loop=-1:1,trim=start=99999")
     assert started[0].poll() is not None
+
+
+# -- tempo em texto -----------------------------------------------------------
+@pytest.mark.parametrize(
+    "text,seconds",
+    [
+        ("83", 83),
+        ("1:23", 83),
+        ("01:02:03,5", 3723.5),
+        ("01:02:03.500", 3723.5),
+        (" 0,25 ", 0.25),
+        ("90:00", 5400),
+    ],
+)
+def test_parse_time(text, seconds):
+    assert media.parse_time(text) == pytest.approx(seconds)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "1:99", "1:60:00", "-5", "abc", "1:2:3:4", "1e3", "nan", "5,", ":30", "١٢", "9" * 5000],
+)
+def test_parse_time_refuses(text):
+    with pytest.raises(media.MediaError, match="Tempo inválido"):
+        media.parse_time(text)
+
+
+@pytest.mark.parametrize(
+    "seconds,text",
+    [
+        (0, "00:00:00,000"),
+        (62.345, "00:01:02,345"),
+        (59.9996, "00:01:00,000"),
+        (86400, "24:00:00,000"),
+    ],
+)
+def test_format_time_is_read_back(seconds, text):
+    assert media.format_time(seconds) == text
+    assert media.parse_time(text) == pytest.approx(seconds, abs=0.001)
+
+
+@pytest.mark.parametrize("seconds", [-0.5, float("nan"), float("inf")])
+def test_format_time_refuses(seconds):
+    with pytest.raises(ValueError):
+        media.format_time(seconds)

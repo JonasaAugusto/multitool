@@ -390,6 +390,30 @@ def _without_paths(line: str, arguments: Sequence[str]) -> str:
     return line[:200].strip()
 
 
+# -- tempo em texto -----------------------------------------------------------
+def parse_time(text: str) -> float:
+    """Segundos de "83", "1:23", "01:02:03,5" ou "01:02:03.500"."""
+    match = re.fullmatch(
+        r"(?:(?:(\d{1,4}):)?(\d{1,4}):)?(\d{1,7})(?:[.,](\d{1,9}))?", text.strip(), re.ASCII
+    )
+    if match:
+        hours, minutes, seconds = (int(part or 0) for part in match.groups()[:3])
+        # Só a maior unidade passa de 59: "90:00" são 90 minutos.
+        if (match[2] is None or seconds < 60) and (match[1] is None or minutes < 60):
+            return hours * 3600 + minutes * 60 + seconds + float(f"0.{match[4] or 0}")
+    raise MediaError("Tempo inválido. Use segundos, minutos:segundos ou horas:minutos:segundos.")
+
+
+def format_time(seconds: float) -> str:
+    """Tempo como 00:01:02,345, que ``parse_time`` lê de volta."""
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("O tempo não pode ser negativo nem infinito.")
+    rest, thousandths = divmod(round(seconds * 1000), 1000)
+    minutes, rest = divmod(rest, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours:02}:{minutes:02}:{rest:02},{thousandths:03}"
+
+
 # -- queda do app -------------------------------------------------------------
 def _ends_with_app() -> Callable[[], None]:
     """Chame antes de abrir o ffmpeg; a função devolvida, depois, liga a vida dele à deste programa.
