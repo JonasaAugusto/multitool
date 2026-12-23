@@ -5,6 +5,7 @@ import io
 import json
 import struct
 import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -205,6 +206,34 @@ def test_signed_needs_consent_and_then_loses_the_signature(tmp_path):
     assert not any("_xmlsignatures" in name or SECRET in part for name, part in after.items())
     assert b"_xmlsignatures" not in after["[Content_Types].xml"] + after["_rels/.rels"]
     assert "Assinatura digital" in names(report.removed) and office.UNSIGNED in report.warnings
+
+
+# -- imagens -----------------------------------------------------------------
+def png_text(text):
+    body = b"tEXt" + text
+    return struct.pack(">I", len(text)) + body + struct.pack(">I", zlib.crc32(body))
+
+
+def test_pictures_are_cleaned_and_the_refused_ones_listed(tmp_path):
+    jpeg, png = IMAGES["jpeg_simples"], IMAGES["png_transparente"]
+    comment = b"\xff\xfe\x00\x12SEGREDO Fulana!!"
+    broken = b"\xff\xd8\xff\xe0 isto nao e um JPEG"
+    extra = {
+        "word/media/image1.jpg": jpeg[:20] + comment + jpeg[20:],
+        "word/media/image2.png": png[:33] + png_text(b"Author\0SEGREDO") + png[33:],
+        "word/media/image3.jpeg": broken,
+        "word/media/image4.emf": b"desenho do Windows",
+    }
+    result, report = clean(tmp_path, "docx", packed(parts("docx", extra)))
+    after = unpacked(result)
+    assert after["word/media/image1.jpg"] == jpeg and after["word/media/image2.png"] == png
+    assert after["word/media/image3.jpeg"] == broken
+    assert after["word/media/image4.emf"] == b"desenho do Windows"
+    details = {finding.name: finding.detail for finding in report.removed}
+    assert details["Comentário, em imagem do documento"] == "1 imagem"
+    assert ("Imagem ou mídia que não foi limpa por dentro", "2 arquivos") in {
+        (finding.name, finding.detail) for finding in report.remaining
+    }
 
 
 # -- arquivo hostil ----------------------------------------------------------

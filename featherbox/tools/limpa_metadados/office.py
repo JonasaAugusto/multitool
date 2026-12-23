@@ -13,6 +13,7 @@ import posixpath
 import re
 import zipfile
 import zlib
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -22,6 +23,8 @@ from urllib.parse import unquote
 from xml.etree import ElementTree
 from xml.sax.saxutils import quoteattr
 
+from . import images
+from .embedded import clean_embedded
 from .report import CleanError, Finding, NeedsConsent, Report
 
 MAX_BYTES = 500 * 1024 * 1024
@@ -29,6 +32,7 @@ MAX_ENTRIES = 10_000
 MAX_INDEX = 20 * 1024 * 1024
 MAX_TOTAL = 2_000_000_000  # descomprimidos, contados na leitura
 MAX_XML = 20 * 1024 * 1024
+MAX_IMAGE = 100 * 1024 * 1024  # a imagem é lida inteira; maior que isso, fica como está
 MAX_PROPERTIES = 5 * 1024 * 1024
 MAX_FINDINGS = 200
 CHUNK = 1024 * 1024
@@ -135,7 +139,7 @@ class _Package:
     """Leitura de um documento, com os tetos e o que as relações dizem de cada parte."""
 
     def __init__(self, package: zipfile.ZipFile, check: Check = lambda: None) -> None:
-        self._zip, self._check, self._total = package, check, 0
+        self._zip, self.check, self._total = package, check, 0
         self.entries = package.infolist()
         self._check_names()
         self.names = {entry.filename.lower(): entry.filename for entry in self.entries}
@@ -168,11 +172,15 @@ class _Package:
         """Conteúdo em pedaços; o total é contado aqui, porque o declarado pode mentir."""
         with self._zip.open(entry) as stream:
             while data := stream.read(CHUNK):
-                self._check()
+                self.check()
                 self._total += len(data)
                 if self._total > MAX_TOTAL:
                     raise CleanError(_BOMB)
                 yield data
+
+    def head(self, entry: zipfile.ZipInfo) -> bytes:
+        with self._zip.open(entry) as stream:
+            return stream.read(12)
 
     def read(self, name: str, limit: int = MAX_XML) -> bytes:
         parts, size = [], 0
@@ -293,9 +301,11 @@ def clean_office(
         expected = _write(package, draft, partial)
         kind = package.kind
     with _opened(partial) as opened:
-        _verify(_Package(opened, check), opened, draft, expected, kind)
+        copy = _Package(opened, check)
+        _verify(copy, opened, draft, expected, kind)
+        remaining = _remaining(copy)
     warnings = tuple(dict.fromkeys([*draft.warnings, CONTENT]))
-    return Report(kind, _tidy(draft.removed), (), warnings)
+    return Report(kind, _tidy(draft.removed), _tidy(remaining), warnings)
 
 
 def _plan(package: _Package, accept_loss: bool) -> _Draft:
@@ -371,9 +381,30 @@ _HEADER = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
 _DATE = (1980, 1, 1, 0, 0, 0)
 
 
+def _is_image(package: _Package, entry: zipfile.ZipInfo) -> bool:
+    """JPEG, PNG ou WebP em ``media/``, pelo conteúdo."""
+    return (
+        "/media/" in entry.filename.lower()
+        and entry.file_size <= MAX_IMAGE
+        and images.detect(package.head(entry)) is not None
+    )
+
+
+def _pictures(names: Counter[str]) -> list[Finding]:
+    return [
+        Finding(f"{name}, em imagem do documento", _amount(count, "imagem", "imagens"))
+        for name, count in names.items()
+    ]
+
+
+def _amount(count: int, one: str, many: str) -> str:
+    return f"{count} {one if count == 1 else many}"
+
+
 def _write(package: _Package, draft: _Draft, partial: Path) -> dict[str, bytes]:
     """Grava a cópia na mesma ordem e devolve o resumo esperado de cada parte."""
     expected = {}
+    counts: Counter[str] = Counter()
     with partial.open("xb") as output:
         with zipfile.ZipFile(output, "w") as target:
             for entry in package.entries:
@@ -384,6 +415,10 @@ def _write(package: _Package, draft: _Draft, partial: Path) -> dict[str, bytes]:
                 info.compress_type, info.create_system = entry.compress_type, 0
                 digest, prolog = hashlib.sha256(), _Prolog() if _is_xml(name) else None
                 new = draft.replaced.get(name)
+                if new is None and _is_image(package, entry):
+                    result = clean_embedded(package.read(name, MAX_IMAGE), package.check)
+                    new = result.data
+                    counts.update(result.removed)
                 with target.open(info, "w") as part:
                     for data in package.chunks(entry) if new is None else [new]:
                         if prolog:
@@ -393,6 +428,7 @@ def _write(package: _Package, draft: _Draft, partial: Path) -> dict[str, bytes]:
                 expected[name] = digest.digest()
         output.flush()
         os.fsync(output.fileno())
+    draft.removed += _pictures(counts)
     return expected
 
 
@@ -415,6 +451,28 @@ def _verify(
     empty = all(not _attributes(copy.read(name)) for name in draft.properties)
     if found != expected or copy.kind != kind or opened.comment or not empty:
         raise CleanError(_NOT_VERIFIED)
+
+
+def _remaining(copy: _Package) -> list[Finding]:
+    """O que continua no arquivo gravado e pode identificar alguém."""
+    counts: Counter[str] = Counter()
+    refused = 0
+    for entry in copy.entries:
+        if not _is_image(copy, entry):
+            # EMF, SVG, GIF, TIFF, áudio e vídeo também podem ter metadados
+            refused += "/media/" in entry.filename.lower() and not entry.is_dir()
+            continue
+        data = copy.read(entry.filename, MAX_IMAGE)
+        result = clean_embedded(data, copy.check)
+        if result.data != data:
+            raise CleanError("A conferência ainda achou dados numa imagem do documento.")
+        refused += result.refused
+        counts.update(result.remaining)
+    found = _pictures(counts)
+    if refused:
+        text = _amount(refused, "arquivo", "arquivos")
+        found.append(Finding("Imagem ou mídia que não foi limpa por dentro", text))
+    return found
 
 
 def _tidy(findings: list[Finding]) -> tuple[Finding, ...]:
