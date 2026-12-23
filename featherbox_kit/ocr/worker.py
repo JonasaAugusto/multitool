@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import signal
 from pathlib import Path
 from typing import Any
 
 
 def run(queue: Any, task: dict[str, Any]) -> None:
+    # Num terminal, o Ctrl+C chega também aqui; quem encerra este processo é o principal.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
         queue.put(("done", _recognize(queue, task)))
     except MemoryError:
@@ -16,7 +19,7 @@ def run(queue: Any, task: dict[str, Any]) -> None:
 
 
 def _recognize(queue: Any, task: dict[str, Any]) -> list[dict[str, Any]]:
-    from featherbox_kit.ocr import engine
+    from . import engine
 
     sources = [Path(s) for s in task["sources"]]
     queue.put(("stage", "Carregando os modelos…"))

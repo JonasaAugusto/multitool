@@ -5,7 +5,6 @@ import json
 import os
 import subprocess
 import sys
-import threading
 from pathlib import Path
 
 import pytest
@@ -47,66 +46,6 @@ def test_output_formats():
     assert logic.statistics(documents) == (1, 1)
     with pytest.raises(logic.OcrError):
         logic.to_text(documents, "colunas")
-
-
-def test_validation(tmp_path):
-    other = tmp_path / "a.pdf"
-    other.write_bytes(b"x")
-    for sources in ([], [tmp_path / "nao.png"], [other]):
-        with pytest.raises(logic.OcrError):
-            logic.extract(sources)
-
-
-# -- reconhecimento real ----------------------------------------------------------
-def test_process_batch_with_broken_file_and_blank(tmp_path):
-    from PIL import Image
-
-    good = tmp_path / "ação.png"
-    draw(good)
-    broken = tmp_path / "ruim.jpg"
-    broken.write_bytes(b"nada")
-    transparent = tmp_path / "t.png"
-    from PIL import ImageDraw, ImageFont
-
-    layer = Image.new("RGBA", (600, 90), (0, 0, 0, 0))
-    ImageDraw.Draw(layer).text(
-        (20, 25), "Texto transparente", font=ImageFont.load_default(36), fill=(250, 250, 250, 255)
-    )
-    layer.save(transparent)
-    status = logic.Status()
-    documents = logic.extract([good, broken, transparent], status=status)
-    assert "reunião" in logic.to_text(documents[:1])
-    assert "corrompida" in documents[1].error
-    assert "transparente" in logic.to_text(documents[2:]).lower()
-    assert status.fraction == 1.0
-    with pytest.raises(logic.OcrError, match="corrompida"):
-        logic.extract([broken])
-    blank = tmp_path / "b.png"
-    Image.new("RGB", (200, 100), "white").save(blank)
-    assert logic.to_text(logic.extract([blank])) == ""
-
-
-def test_multipage_tiff(tmp_path):
-    first = draw(tmp_path / "1.png", lines=("Primeira página",))
-    second = draw(tmp_path / "2.png", lines=("Segunda página",))
-    tiff = tmp_path / "doc.tif"
-    first.copy().save(tiff, save_all=True, append_images=[second.copy()])
-    text = logic.to_text(logic.extract([tiff]))
-    assert text.index("Primeira") < text.index("Segunda")
-
-
-def slow_worker(queue, task):
-    import time
-
-    time.sleep(60)
-
-
-def test_cancel(tmp_path):
-    draw(tmp_path / "a.png")
-    cancel = threading.Event()
-    threading.Timer(0.8, cancel.set).start()
-    with pytest.raises(logic.Cancelled):
-        logic.extract([tmp_path / "a.png"], cancel=cancel, target=slow_worker)
 
 
 # -- tela ------------------------------------------------------------------------

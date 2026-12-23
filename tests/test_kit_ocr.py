@@ -3,11 +3,12 @@
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 
-from featherbox_kit.ocr import layout
+from featherbox_kit.ocr import layout, runner
 from featherbox_kit.ocr.layout import Item
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -113,9 +114,97 @@ def test_engine_works_without_network(reader, tmp_path, monkeypatch):
     assert page.items
 
 
+# -- processo separado ------------------------------------------------------------
+def read(documents):
+    return "\n\n".join(layout.to_text(page.items) for d in documents for page in d.pages)
+
+
+def test_validation(tmp_path):
+    other = tmp_path / "a.pdf"
+    other.write_bytes(b"x")
+    for sources in ([], [tmp_path / "nao.png"], [other]):
+        with pytest.raises(runner.OcrError):
+            runner.extract(sources)
+
+
+def test_process_batch_with_broken_file_and_blank(tmp_path):
+    from PIL import Image
+
+    good = tmp_path / "ação.png"
+    draw(good)
+    broken = tmp_path / "ruim.jpg"
+    broken.write_bytes(b"nada")
+    transparent = tmp_path / "t.png"
+    from PIL import ImageDraw, ImageFont
+
+    layer = Image.new("RGBA", (600, 90), (0, 0, 0, 0))
+    ImageDraw.Draw(layer).text(
+        (20, 25), "Texto transparente", font=ImageFont.load_default(36), fill=(250, 250, 250, 255)
+    )
+    layer.save(transparent)
+    status = runner.Status()
+    documents = runner.extract([good, broken, transparent], status=status)
+    assert "reunião" in read(documents[:1])
+    assert "corrompida" in documents[1].error
+    assert "transparente" in read(documents[2:]).lower()
+    assert status.fraction == 1.0
+    with pytest.raises(runner.OcrError, match="corrompida"):
+        runner.extract([broken])
+    blank = tmp_path / "b.png"
+    Image.new("RGB", (200, 100), "white").save(blank)
+    assert read(runner.extract([blank])) == ""
+
+
+def test_multipage_tiff(tmp_path):
+    first = draw(tmp_path / "1.png", lines=("Primeira página",))
+    second = draw(tmp_path / "2.png", lines=("Segunda página",))
+    tiff = tmp_path / "doc.tif"
+    first.copy().save(tiff, save_all=True, append_images=[second.copy()])
+    text = read(runner.extract([tiff]))
+    assert text.index("Primeira") < text.index("Segunda")
+
+
+def slow_worker(queue, task):
+    import time
+
+    time.sleep(60)
+
+
+def test_cancel(tmp_path):
+    draw(tmp_path / "a.png")
+    cancel = threading.Event()
+    threading.Timer(0.8, cancel.set).start()
+    with pytest.raises(runner.Cancelled):
+        runner.extract([tmp_path / "a.png"], cancel=cancel, target=slow_worker)
+
+
+def talking_worker(queue, task):
+    queue.put(("stage", "Lendo…"))
+    queue.put(("progress", 0.5))
+    queue.put(("done", []))
+
+
+def dying_worker(queue, task):
+    os._exit(3)
+
+
+def test_progress_and_crash(tmp_path):
+    draw(tmp_path / "a.png")
+    seen = []
+    runner.extract(
+        [tmp_path / "a.png"],
+        on_status=lambda status: seen.append((status.stage, status.fraction)),
+        target=talking_worker,
+    )
+    assert seen == [("Lendo…", 0.0), ("Lendo…", 0.5)]
+    with pytest.raises(runner.OcrError, match="código 3"):
+        runner.extract([tmp_path / "a.png"], target=dying_worker)
+
+
+# -- carga sob demanda -----------------------------------------------------------
 def test_heavy_libraries_wait_for_the_first_reading():
     code = (
-        "import sys; import featherbox_kit.ocr.layout; "
+        "import sys; import featherbox_kit.ocr.runner; "
         "print([m for m in ('numpy','PIL','onnxruntime','rapidocr','cv2') if m in sys.modules])"
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT)
