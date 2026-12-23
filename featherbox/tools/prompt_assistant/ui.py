@@ -16,7 +16,6 @@ NOTICE = (
     "Ao clicar em Criar prompt, a descrição sai deste computador e vai para a API da DeepSeek. "
     "Não cole senhas, chaves ou informações confidenciais."
 )
-NO_KEY = "Informe sua chave da DeepSeek em Configurações (ou DEEPSEEK_API_KEY no .env)."
 
 
 class PromptAssistantPage(ToolPage):
@@ -83,7 +82,7 @@ class PromptAssistantPage(ToolPage):
                 self.language.currentData(),
             )
             client = self.ctx.ai
-            require_key(client, NO_KEY)
+            require_key(client)
         except (logic.PromptError, AIError) as error:
             self.status.show_message(str(error), "error")
             return
