@@ -12,6 +12,7 @@ from featherbox_kit.programs import (
     ProgramError,
     ProgramResult,
     find_program,
+    is_script,
     run_program,
 )
 
@@ -43,18 +44,6 @@ class Cancelled(ConversionError):
     pass
 
 
-def find_executable(name: str) -> str | None:
-    """Como find_program, mas prefere o .exe a um atalho .cmd ou .bat, que o kit não executa."""
-    found = find_program(name)
-    if found and _is_script(found):
-        return find_program(f"{name}.exe") or found
-    return found
-
-
-def _is_script(program: str) -> bool:
-    return program.lower().endswith((".bat", ".cmd"))
-
-
 def _execute(
     args: Sequence[str],
     cancel: threading.Event | None,
@@ -63,7 +52,7 @@ def _execute(
     timeout: float | None = None,
 ) -> ProgramResult:
     """run_program com os erros da ferramenta; um script no lugar do programa é recusado."""
-    if _is_script(args[0]):
+    if is_script(args[0]):
         raise ConversionError(
             f"{Path(args[0]).name} é um script, não o programa. Áudio e vídeo precisam do ffmpeg "
             f"e do ffprobe executáveis (.exe). Instale com: {INSTALL_FFMPEG}"
@@ -176,7 +165,7 @@ def command(
 def duration(ffmpeg: str, source: Path, cancel: threading.Event | None = None) -> float:
     """Duração em segundos, pelo ffprobe ao lado do ffmpeg; 0 se desconhecida."""
     probe = Path(ffmpeg).with_name(Path(ffmpeg).name.replace("ffmpeg", "ffprobe"))
-    program = str(probe) if probe.is_file() else find_executable("ffprobe")
+    program = str(probe) if probe.is_file() else find_program("ffprobe")
     if not program:
         return 0.0
     args = [

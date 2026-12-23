@@ -230,7 +230,7 @@ def test_executable_is_preferred_to_the_shortcut(tmp_path, monkeypatch):
     real.mkdir()
     (real / "ffmpeg.exe").write_bytes(b"x")  # nunca é executado
     monkeypatch.setenv("PATH", os.pathsep.join((str(shortcuts), str(real))))
-    assert Path(media.find_executable("ffmpeg")) == real / "ffmpeg.exe"
+    assert Path(media.find_program("ffmpeg")) == real / "ffmpeg.exe"
 
 
 def test_missing_ffmpeg(tmp_path, monkeypatch):
