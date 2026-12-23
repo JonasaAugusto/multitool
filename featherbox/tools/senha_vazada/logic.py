@@ -159,8 +159,11 @@ async def _download(url: str, transport: httpx.AsyncBaseTransport | None, timeou
         # Sem tamanho declarado, uma conexão cortada passaria por resposta completa.
         if not {"content-length", "transfer-encoding"} & set(response.headers):
             raise ResponseError("Não dá para saber se a resposta do serviço chegou inteira.")
+        # Um corpo pequeno compactado poderia virar gigabytes na memória antes do teto.
+        if response.headers.get("content-encoding", "identity").lower() != "identity":
+            raise ResponseError("O serviço mandou a resposta compactada, sem que fosse pedido.")
         body = bytearray()
-        async for chunk in response.aiter_raw():
+        async for chunk in response.aiter_bytes():
             body += chunk
             if len(body) > MAX_BYTES:
                 raise ResponseError("A resposta do serviço é grande demais.")

@@ -197,7 +197,8 @@ def test_official_address_is_https_and_is_the_default():
         seen.append(str(request.url))
         return httpx.Response(200, text=ABSENT)
 
-    asyncio.run(logic.check(PASSWORD, transport=httpx.MockTransport(answer)))
+    result = asyncio.run(logic.check(PASSWORD, transport=httpx.MockTransport(answer)))
+    assert result.state is logic.State.NOT_FOUND
     assert seen == ["https://api.pwnedpasswords.com/range/5BAA6"]
 
 
@@ -227,7 +228,7 @@ HUGE = "\r\n".join([f"{OTHER}:9"] * (logic.MAX_BYTES // 39 + 1))
         http("<html>Entre na rede do hotel</html>"),
         http(""),
         http(HUGE),
-        http(ABSENT, headers="Content-Encoding: gzip\r\n").replace(b":9", b"\x1f\x8b"),
+        http(ABSENT, headers="Content-Encoding: gzip\r\n"),
         http(ABSENT)[:-10],  # conexão cortada no meio
         b"HTTP/1.1 200 OK\r\n\r\n" + ABSENT.encode(),  # sem tamanho: pode estar cortada
         b"isto nao e HTTP\r\n\r\n",
