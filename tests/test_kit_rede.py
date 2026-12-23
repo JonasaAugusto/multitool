@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import socket
+import tracemalloc
+import zlib
 
 import httpcore
 import httpx
@@ -404,6 +407,58 @@ def test_received_size_limit():
             lambda r: respond(content_length=str(2**21 + 1)),
             max_bytes=2**21,
         )
+
+
+@pytest.mark.parametrize(
+    ("encoding", "compress"),
+    [("gzip", gzip.compress), ("X-GZip", gzip.compress), ("deflate", zlib.compress)],
+)
+@pytest.mark.parametrize("chunk", [1, 65536])
+def test_compressed_content(encoding, compress, chunk):
+    for size, fits in ((1000, True), (1001, False)):
+        body = compress(b"a" * size)
+
+        def handler(request, body=body):
+            return respond(body=body, chunk=chunk, content_encoding=encoding)
+
+        if fits:
+            assert get("http://site.test", handler).data == b"a" * size
+        else:
+            with pytest.raises(net.NetError, match="grande demais"):
+                get("http://site.test", handler)
+
+
+def test_compression_bomb_stops_at_the_limit():
+    bomb = gzip.compress(b"0" * 50_000_000)
+    limit = 100_000
+    assert len(bomb) < limit
+    tracemalloc.start()
+    try:
+        with pytest.raises(net.NetError, match="grande demais"):
+            get(
+                "http://site.test",
+                lambda r: respond(body=bomb, content_encoding="gzip"),
+                max_bytes=limit,
+            )
+        assert tracemalloc.get_traced_memory()[1] < 5_000_000
+    finally:
+        tracemalloc.stop()
+
+
+def test_received_limit_also_applies_to_compressed_content():
+    """Bytes depois do fim do gzip não viram conteúdo, mas contam no recebido."""
+    body = gzip.compress(b"ok") + b"x" * 2000
+    with pytest.raises(net.NetError, match="grande demais"):
+        get("http://site.test", lambda r: respond(body=body, chunk=100, content_encoding="gzip"))
+
+
+@pytest.mark.parametrize(
+    ("encoding", "message"),
+    [("br", "compressão não suportada"), ("gzip, gzip", "não suportada"), ("gzip", "inválidos")],
+)
+def test_unknown_or_broken_compression(encoding, message):
+    with pytest.raises(net.NetError, match=message):
+        get("http://site.test", lambda r: respond(body=b"texto", content_encoding=encoding))
 
 
 # -- redirecionamento ----------------------------------------------------------

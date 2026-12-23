@@ -12,6 +12,7 @@ import asyncio
 import ipaddress
 import re
 import socket
+import zlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from urllib.parse import urljoin
@@ -172,15 +173,31 @@ async def _connect(
 
 
 async def _read(response: httpx.Response, limit: int) -> bytes:
+    """Lê com limite no tamanho recebido e também no descompactado."""
     size = f"{limit / (1024 * 1024):.3g}".replace(".", ",")
     too_big = NetError(f"Conteúdo grande demais (limite de {size} MB).")
     declared = response.headers.get("content-length", "")
     if declared.isdigit() and int(declared) > limit:
         raise too_big
-    if response.headers.get("content-encoding", "").strip().lower() not in ("", "identity"):
+    encoding = response.headers.get("content-encoding", "").strip().lower()
+    if encoding in ("", "identity"):
+        inflater = None
+    elif encoding in ("gzip", "x-gzip", "deflate"):
+        inflater = zlib.decompressobj(zlib.MAX_WBITS | 32)  # reconhece os dois formatos
+    else:
         raise NetError("O servidor usou uma compressão não suportada.")
     data = bytearray()
+    received = 0
     async for chunk in response.aiter_raw():
+        received += len(chunk)
+        if received > limit:
+            raise too_big
+        if inflater is not None:
+            try:
+                # O máximo impede que um pacote pequeno vire gigabytes na memória.
+                chunk = inflater.decompress(chunk, limit - len(data) + 1)
+            except zlib.error as error:
+                raise NetError("O servidor enviou dados compactados inválidos.") from error
         data += chunk
         if len(data) > limit:
             raise too_big
