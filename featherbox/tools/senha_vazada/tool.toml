@@ -1,0 +1,9 @@
+id = "senha_vazada"
+name = "Senha vazada"
+description = "Descobre se uma senha apareceu em vazamentos conhecidos, sem enviá-la."
+category = "Segurança"
+icon = "shield"
+entry = "ui:LeakedPasswordPage"
+order = 20
+keywords = ["senha", "vazamento", "vazada", "hash", "pwned", "hibp", "segurança"]
+output_types = ["texto"]
