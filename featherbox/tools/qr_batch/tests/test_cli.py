@@ -1,6 +1,7 @@
 import io
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -106,6 +107,8 @@ def test_open_network(capsysbinary):
     "args",
     [
         [],
+        ["lote", "outro", "dados.csv"],
+        ["modelo"],
         ["wifi", "--ssid", "Casa"],  # não vira rede aberta em silêncio
         ["wifi", "--ssid", "Casa", "--senha", "12345678"],
         ["wifi", "--ssid", "Casa", "--pedir-senha", "--senha-da-entrada"],
@@ -142,6 +145,56 @@ def test_existing_file_needs_permission(tmp_path, capsys):
     assert "--substituir" in capsys.readouterr().err and target.read_text() == "meu"
     assert run(*PIX, "--saida", target, "--substituir") == 0
     assert target.read_bytes().startswith(b"\x89PNG")
+
+
+def contents(source):
+    with zipfile.ZipFile(source) as archive:
+        return {name: archive.read(name) for name in archive.namelist()}
+
+
+@pytest.mark.parametrize("kind", logic.KINDS)
+def test_template_and_batch_match_the_screen(tmp_path, capsysbinary, kind):
+    model, target = tmp_path / "modelo.csv", tmp_path / "qrs.zip"
+    assert run("modelo", kind) == 0
+    assert capsysbinary.readouterr().out == logic.template(kind)
+    assert run("modelo", kind, "--saida", model) == 0
+    options = ["--formato", "svg", "--correcao", "h", "--tamanho", 4]
+    assert run("lote", kind, model, *options, "--saida", target) == 0
+    expected = logic.batch(kind, logic.read_csv(model, kind), "svg", error="h", scale=4)
+    assert contents(target) == contents(io.BytesIO(expected.data))
+    assert run("lote", kind, model, "--saida", target, "--substituir") == 0
+    assert all(name.endswith((".png", "relatorio.csv")) for name in contents(target))
+
+
+def test_batch_reports_bad_lines_and_goes_on(tmp_path, capsys):
+    source, target = tmp_path / "dados.csv", tmp_path / "qrs.zip"
+    source.write_text(
+        "chave;nome;cidade;arquivo\nerrada;José;Recife;a\npix@exemplo.com;José;Recife;=1+1\n",
+        "utf-8",
+    )
+    assert run("lote", "pix", source, "--saida", target) == 0
+    err = capsys.readouterr().err
+    assert "Aviso: linha 2:" in err and "1 código(s)" in err
+    files = contents(target)
+    assert list(files) == ["002-_1_1.png", "relatorio.csv"]
+    assert b"\r\n2;;" in files["relatorio.csv"] and b"pix@exemplo.com" in files["relatorio.csv"]
+
+
+def test_batch_failures_write_nothing(tmp_path, capsys):
+    source, target = tmp_path / "redes.csv", tmp_path / "qrs.zip"
+    source.write_text("ssid;senha\nCasa;curta-1\n", "utf-8")
+    before = source.read_bytes()
+    assert run("lote", "wifi", source, "--saida", target) == 1
+    err = capsys.readouterr().err
+    assert "linha 2:" in err and "nenhum código" in err and "curta-1" not in err
+    for args, expected in (
+        (["lote", "pix", source, "--saida", target], "Faltam colunas"),
+        (["lote", "pix", tmp_path / "nada.csv", "--saida", target], "ler o CSV"),
+        (["lote", "wifi", source, "--saida", source, "--substituir"], "CSV de origem"),
+    ):
+        assert run(*args) == 1
+        assert expected in capsys.readouterr().err
+    assert not target.exists() and source.read_bytes() == before
 
 
 def test_process():

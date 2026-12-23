@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import os
 import sys
+from pathlib import Path
 
 from featherbox_kit import cli
 
@@ -79,6 +81,14 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="comando", required=True, metavar="comando")
     for kind in logic.KINDS:
         _add_kind(commands, kind)
+    batch = commands.add_parser("lote", help="um ZIP com um QR Code por linha de um CSV")
+    batch.add_argument("tipo", choices=logic.KINDS)
+    batch.add_argument("csv", type=Path, help="veja as colunas com o comando modelo")
+    _add_format(batch, logic.FORMATS, "png")
+    cli.add_output(batch)
+    template = commands.add_parser("modelo", help="um CSV de exemplo, com dados fictícios")
+    template.add_argument("tipo", choices=logic.KINDS)
+    cli.add_output(template)
     return parser
 
 
@@ -128,15 +138,51 @@ def _one(args: argparse.Namespace) -> None:
         )
 
 
+def _same_file(first: Path, second: Path) -> bool:
+    try:
+        return os.path.samefile(first, second)
+    except OSError:  # um dos dois não existe
+        return os.path.normcase(first.resolve()) == os.path.normcase(second.resolve())
+
+
+def _batch(args: argparse.Namespace) -> int:
+    if args.saida is not None:
+        if _same_file(args.saida, args.csv):
+            raise logic.PayloadError(
+                f"{args.saida} é o CSV de origem, que nunca é alterado. "
+                "Escolha outro nome em --saida."
+            )
+        cli.check_output(args)
+    rows = logic.read_csv(args.csv, args.tipo)
+    fmt = args.formato or "png"
+    result = logic.batch(args.tipo, rows, fmt, error=args.correcao, scale=args.tamanho)
+    for error in result.errors:
+        print(f"Aviso: {error}", file=sys.stderr)
+    if not result.count:
+        return cli.fail("nenhum código foi gerado.")
+    cli.write_output(args, result.data)
+    print(f"{result.count} código(s) gerado(s).", file=sys.stderr)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     cli.setup_streams()
     parser = _parser()
     args = parser.parse_args(argv)
     if args.comando == "wifi":
         _check_password_source(parser, args)
-    if args.saida is None and sys.stdout.isatty() and _format(args) == "png":
+    to_terminal = args.saida is None and sys.stdout.isatty()
+
+    def action() -> int | None:
+        if args.comando == "modelo":
+            return cli.write_output(args, logic.template(args.tipo))
+        return _batch(args) if args.comando == "lote" else _one(args)
+
+    if to_terminal and args.comando == "lote":
+        parser.error("o ZIP não pode ser mostrado no terminal; use --saida qrs.zip")
+    if to_terminal and args.comando in logic.KINDS and _format(args) == "png":
         parser.error("PNG não pode ser mostrado no terminal; use --saida qr.png")
-    return cli.run(lambda: _one(args), logic.PayloadError)
+    return cli.run(action, logic.PayloadError)
 
 
 if __name__ == "__main__":
