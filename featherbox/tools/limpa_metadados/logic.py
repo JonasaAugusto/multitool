@@ -9,15 +9,16 @@ from typing import Any
 
 from featherbox_kit.files import same_file
 
-from . import images
+from . import images, pdf
 from .report import Cancelled, CleanError, Report
 
 EXTENSIONS = {
     "jpeg": (".jpg", ".jpeg", ".jpe", ".jfif"),
     "png": (".png", ".apng"),
     "webp": (".webp",),
+    "pdf": (".pdf",),
 }
-NAMES = {"jpeg": "JPEG", "png": "PNG", "webp": "WebP"}
+NAMES = {"jpeg": "JPEG", "png": "PNG", "webp": "WebP", "pdf": "PDF"}
 
 
 def suggested_name(source: Path) -> str:
@@ -31,8 +32,9 @@ def clean(source: Path, partial: Path, *, accept_loss: bool = False, cancel: Any
 
     ``partial`` não pode existir: use o caminho dado por ``saving_to``, que só vira o arquivo
     definitivo se nada falhar. Em erro (``CleanError``) ou cancelamento, ele é apagado.
-    ``cancel`` é um ``threading.Event``. ``accept_loss`` aceita a perda que ``NeedsConsent`` avisa;
-    imagens nunca a pedem.
+    ``cancel`` é um ``threading.Event``. ``accept_loss`` aceita a perda que ``NeedsConsent`` avisa,
+    como a da assinatura digital; imagens nunca a pedem. PDF é limpo em outro processo: o programa
+    que chama precisa da guarda ``if __name__ == "__main__":``.
     """
     source, partial = Path(source), Path(partial)
 
@@ -44,9 +46,11 @@ def clean(source: Path, partial: Path, *, accept_loss: bool = False, cancel: Any
         if os.path.lexists(partial):
             reason = "é o próprio original" if same_file(source, partial) else "já existe"
             raise CleanError(f"O destino {reason}. Nada foi alterado.")
-        identify(source)
+        kind = identify(source)
         check()
         try:
+            if kind == "pdf":
+                return pdf.clean_pdf(source, partial, accept_loss=accept_loss, cancel=cancel)
             return images.clean_image(source, partial, check)
         except BaseException:
             with contextlib.suppress(OSError):
@@ -72,14 +76,15 @@ def identify(source: Path) -> str:
     if source.stat().st_size > images.MAX_BYTES:
         raise CleanError(f"{source.name} passa do limite de 500 MB.")
     with source.open("rb") as stream:
-        kind = images.detect(stream.read(12))
+        head = stream.read(1024)
+    kind = "pdf" if b"%PDF-" in head else images.detect(head[:12])
     suffix = source.suffix.lower()
     expected = next((name for name, suffixes in EXTENSIONS.items() if suffix in suffixes), None)
     if kind is None and expected is None:
         raise CleanError(f"Tipo de arquivo não aceito. Aceitos: {', '.join(NAMES.values())}.")
     if kind is None:
         raise CleanError(
-            f"{source.name} não contém uma imagem {NAMES[expected]}: está corrompido ou a extensão "
+            f"{source.name} não contém um arquivo {NAMES[expected]}: está corrompido ou a extensão "
             "foi trocada."
         )
     if kind != expected:
