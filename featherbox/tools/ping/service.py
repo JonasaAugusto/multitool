@@ -112,15 +112,10 @@ class PingService(ToolService):
             targets = [url for _, url in self.targets()]
             if not targets:
                 return
-            async with httpx.AsyncClient(
-                timeout=logic.TIMEOUT_SECONDS,
-                follow_redirects=True,
-                transport=self.transport,
-                headers={"User-Agent": "Featherbox-Ping"},
-            ) as client:
-                results = await asyncio.gather(*(logic.check(url, client) for url in targets))
+            async with logic.open_client(self.transport) as client:
+                results = await logic.check_all(targets, client)
             current = {url for _, url in self.targets()}
-            for url, result in zip(targets, results, strict=True):
+            for url, result in results:
                 if url not in current:
                     continue
                 history = self.history.setdefault(url, logic.History())

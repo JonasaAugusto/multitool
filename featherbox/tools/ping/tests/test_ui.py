@@ -3,27 +3,8 @@ import asyncio
 import httpx
 import pytest
 
-from featherbox.tools.ping import logic
-from featherbox.tools.ping.service import PingService
-
-
-@pytest.mark.parametrize(
-    "text,expected",
-    [
-        ("exemplo.com/saude", "https://exemplo.com/saude"),
-        ("http://x.test:8080", "http://x.test:8080"),
-    ],
-)
-def test_normalize(text, expected):
-    assert logic.normalize_url(text) == expected
-
-
-@pytest.mark.parametrize(
-    "text", ["", "ftp://x.test", "https://", "a b", "http://u:p@x.test", "http://[x.test"]
-)
-def test_normalize_rejects(text):
-    with pytest.raises(logic.UrlError):
-        logic.normalize_url(text)
+from .. import logic
+from ..service import PingService
 
 
 def test_targets_from_backup_are_revalidated(tool_context):

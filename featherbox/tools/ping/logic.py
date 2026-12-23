@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
 TIMEOUT_SECONDS = 60.0  # serviços "dormindo" podem demorar a responder
+DEFAULT_INTERVAL_MINUTES = 10
+MIN_INTERVAL_SECONDS = 5.0  # repetir sem pausa sobrecarregaria o serviço verificado
+
+Checks = list[tuple[str, "CheckResult"]]  # (endereço, resultado), na ordem pedida
 
 
 class UrlError(ValueError):
@@ -58,6 +64,43 @@ async def check(url: str, client: httpx.AsyncClient) -> CheckResult:
         return CheckResult(False, None, None, "Sem resposta", time.time())
     latency = int((time.perf_counter() - started) * 1000)
     return CheckResult(status < 400, status, latency, f"HTTP {status}", time.time())
+
+
+def open_client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
+    """Cliente com o tempo limite e a identificação do ping. Use com ``async with``."""
+    return httpx.AsyncClient(
+        timeout=TIMEOUT_SECONDS,
+        follow_redirects=True,
+        transport=transport,
+        headers={"User-Agent": "Featherbox-Ping"},
+    )
+
+
+async def check_all(urls: Iterable[str], client: httpx.AsyncClient) -> Checks:
+    """Verifica todos ao mesmo tempo. Endereço com falha vira resultado, não exceção."""
+    urls = list(urls)
+    results = await asyncio.gather(*(check(url, client) for url in urls))
+    return list(zip(urls, results, strict=True))
+
+
+async def monitor(
+    urls: Iterable[str],
+    client: httpx.AsyncClient,
+    times: int,
+    interval: float,
+    *,
+    sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
+) -> AsyncIterator[Checks]:
+    """Repete a verificação ``times`` vezes, com ``interval`` segundos entre uma e outra."""
+    if times < 1:
+        raise ValueError("times precisa ser pelo menos 1")
+    if not interval >= MIN_INTERVAL_SECONDS:  # "not": recusa também NaN
+        raise ValueError(f"interval precisa ser pelo menos {MIN_INTERVAL_SECONDS}")
+    urls = list(urls)
+    for index in range(times):
+        if index:
+            await sleep(interval)
+        yield await check_all(urls, client)
 
 
 @dataclass
