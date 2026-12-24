@@ -53,8 +53,9 @@ from featherbox.selftest import HEAVY_MODULES
 assert ToolRegistry().manifests
 kit = (
     "ai chunks cli cli_ai data deepseek download net ocr processes programs prompts sensitive "
-    "textdiff transcription passwords media inference outgoing ai_cost "
-    "qt.ai_panel qt.edits_view qt.clipboard qt.host qt.password_field"
+    "textdiff transcription passwords media inference outgoing ai_cost quotes "
+    "qt.ai_panel qt.edits_view qt.clipboard qt.host qt.password_field "
+    "qt.model_card"
 )
 heavy = (*HEAVY_MODULES, *(f"featherbox_kit.{name}" for name in kit.split()))
 loaded = [name for name in heavy if name in sys.modules]
