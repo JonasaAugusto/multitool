@@ -26,14 +26,19 @@ Depois da resposta, a ferramenta confere e avisa:
 - número que não voltou escrito igual (1.000 e 1,000 são diferentes);
 - parágrafos ou itens de lista a menos, parágrafos a mais, tamanho estranho e texto que parece ter
   voltado sem tradução;
-- termo do glossário que aparece menos vezes na tradução do que no original.
+- termo do glossário que aparece menos vezes na tradução do que no original;
+- trechos ou números que trocaram de ordem ("Confira a ordem"). A outra língua pode pedir a troca, então
+  esse aviso também aparece em traduções certas: foram 5 em 30 numa lista feita para medir.
+
+Linhas que parecem código fora de cercas e crases são apontadas antes do envio, e a caixa **Proteger
+essas linhas** (ou `--proteger-linhas`) as deixa como estão. A regra é simples e não acha tudo.
 
 **Traduzir comentários do código** vem desligado: o padrão é o código intacto. Ligado, só o texto dos
 comentários de `#`, `//`, `--` e `/* */` dos blocos entre cercas é enviado. Se a resposta mudar
 qualquer outra parte do código, o trecho inteiro fica no original, com aviso.
 
-O que não é percebido: código sem cercas nem crases, nome de uma palavra só (`total`), dois trechos ou
-números que trocaram de lugar entre si, e frase traduzida com o sentido errado. O texto de atributos
+O que não é percebido: código sem cercas que não parece código, nome de uma palavra só (`total`) e frase
+traduzida com o sentido errado. O texto de atributos
 de HTML (`title="..."`) não é traduzido.
 
 ## Textos longos
@@ -43,6 +48,11 @@ prévia diz quantos são. Cada pedido leva também o fim do bloco anterior, para
 bloco que falhou ou foi interrompido fica no original, entre `[não traduzido]` e `[fim do trecho não
 traduzido]`. **Refazer o que faltou** envia só esses; o que já chegou não é pago de novo. Isso vale
 enquanto a tela está aberta: a tradução em andamento não é guardada.
+
+**Refazer os N com aviso** é outro botão: envia de novo, em novos pedidos pagos, os blocos já traduzidos em
+que algo se perdeu, se repetiu, foi inventado ou mudou. Avisos só de glossário ou de ordem não contam. A
+tradução anterior de cada bloco só sai quando a nova chega inteira, e **Voltar à tradução anterior** a traz de
+volta, com o que você tinha editado. Só a última versão anterior fica guardada.
 
 ## Glossário
 
@@ -103,7 +113,9 @@ asyncio.run(main())
 
 `prepare` protege, divide e monta as mensagens sem enviar; `preview` e `translate` usam as mesmas.
 Entrada vazia, grande demais ou só com código levanta `TranslationError` ali, antes de qualquer envio.
-As opções são `terms`, `comments` (traduzir comentários) e `personal` (mascarar dados pessoais).
+As opções são `terms`, `comments` (traduzir comentários), `personal` (mascarar dados pessoais) e
+`protect_lines` (não enviar as linhas de `job.loose`, que parecem código sem cercas). Para refazer blocos com
+aviso, passe `again=logic.doubtful(received)` a `preview` e a `translate`.
 
 Em `translate`, o segundo argumento é o nome do modelo; `None` usa o padrão do cliente. `result.warnings`
 traz o que a conferência achou. `result.truncated` diz que falta algum bloco: ele tem `text` igual a
