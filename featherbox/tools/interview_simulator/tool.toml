@@ -6,7 +6,7 @@ icon = "play"
 entry = "ui:InterviewPage"
 order = 130
 ai_model = "pro"
-keywords = ["entrevista", "emprego", "banca", "simulação", "treino", "perguntas", "chat", "ia"]
+keywords = ["entrevista", "emprego", "banca", "simulação", "treino", "perguntas", "chat", "ia", "voz", "falar", "microfone"]
 output_types = ["texto"]
 
 [params]
