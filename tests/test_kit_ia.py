@@ -136,6 +136,12 @@ def test_refused_reply_tells_what_was_spent(content):
     assert AIResponseError("sem uso").usage == Usage()
 
 
+def test_usage_can_be_added():
+    assert sum([Usage(1, 2, 3), Usage(10, 20, 30)], Usage()) == Usage(11, 22, 33)
+    with pytest.raises(TypeError):
+        Usage() + 1
+
+
 @pytest.mark.parametrize("value", [0, False])
 def test_ask_json_keeps_falsy_values_that_are_not_empty(value):
     assert asyncio.run(ask_json(FakeAI(json.dumps(value)), MESSAGES)).data == value

@@ -38,6 +38,15 @@ class Usage:
     output_tokens: int = 0
     total_tokens: int = 0
 
+    def __add__(self, other: Usage) -> Usage:
+        if not isinstance(other, Usage):
+            return NotImplemented
+        return Usage(
+            self.input_tokens + other.input_tokens,
+            self.output_tokens + other.output_tokens,
+            self.total_tokens + other.total_tokens,
+        )
+
 
 class AIResponseError(AIError):
     """Resposta vazia, não textual, cortada ou com JSON inválido.
