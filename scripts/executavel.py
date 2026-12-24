@@ -185,6 +185,7 @@ if sys.platform == "win32":
         (_user, "GetProcessWindowStation", _H),
         (_user, "GetUserObjectInformationW", _B, _H, ctypes.c_int, _P, _D, _P),
         (_user, "EnumDesktopWindows", _B, _H, _EnumProc, wintypes.LPARAM),
+        (_user, "IsWindow", _B, wintypes.HWND),
         (_user, "IsWindowVisible", _B, wintypes.HWND),
         (_user, "GetWindowThreadProcessId", _D, wintypes.HWND, _P),
         (_user, "GetClassNameW", ctypes.c_int, wintypes.HWND, _P, ctypes.c_int),
@@ -428,6 +429,10 @@ class Watcher:
             return
         kind = _window_text("GetClassNameW", window)
         if kind in _INDICATORS:
+            return
+        # O indicador pode fechar antes desta leitura, e a classe vem vazia. Ignora só a janela que
+        # já não existe; na tela do usuário, nem essa.
+        if not kind and not on_user_desktop and not _user.IsWindow(window):
             return
         self.windows[window, pid] = Window(
             pid,

@@ -350,6 +350,19 @@ def test_prove_rejects(program, tmp_path, as_program, capsys, body, problem):
     assert problem in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("alive", "on_user_desktop", "noted"),
+    [(False, False, False), (True, False, True), (False, True, True)],
+)
+def test_only_a_window_already_closed_is_ignored(monkeypatch, alive, on_user_desktop, noted):
+    watcher = executavel.Watcher(executavel.Running(7, None, None, None, time.perf_counter()))
+    watcher.names[8] = "filho.exe"  # o indicador pertence a quem abriu a janela, até a um filho
+    monkeypatch.setattr(executavel, "_window_text", lambda function, window: "")
+    monkeypatch.setattr(executavel._user, "IsWindow", lambda window: alive)
+    watcher._note(123, 8, on_user_desktop=on_user_desktop)
+    assert bool(watcher.windows) is noted
+
+
 def test_prove_refuses_real_folders_and_missing_files(program, tmp_path, as_program, monkeypatch):
     local = tmp_path / "local-inventado"
     monkeypatch.setenv("LOCALAPPDATA", str(local))
