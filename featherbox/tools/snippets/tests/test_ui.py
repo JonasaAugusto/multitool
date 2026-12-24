@@ -5,7 +5,7 @@ import json
 import sys
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QLabel
 
@@ -68,22 +68,40 @@ class _Task:
     def cancel(self):
         self.cancelled = True
 
+    def add_done_callback(self, _callback):
+        pass
 
-def _immediate(coroutine, on_done=None, on_error=None):
-    try:
-        result = asyncio.run(coroutine)
-    except Exception as error:
-        on_error(error)
-    else:
-        on_done(result)
-    return _Task()
+    def get_loop(self):
+        return self
+
+    def is_closed(self):
+        return False
+
+
+def _soon(coroutine, on_done=None, on_error=None):
+    """Como o laço do app: a resposta chega depois de quem pediu terminar."""
+    task = _Task()
+
+    def finish():
+        if task.cancelled:
+            coroutine.close()
+            return
+        try:
+            result = asyncio.run(coroutine)
+        except Exception as error:
+            on_error(error)
+        else:
+            on_done(result)
+
+    QTimer.singleShot(0, finish)
+    return task
 
 
 @pytest.fixture
 def make_page(qtbot, make_services, monkeypatch):
     def factory(**env):
         services = make_services(**env)
-        monkeypatch.setattr(services, "run_async", _immediate)
+        monkeypatch.setattr(services, "run_async", _soon)
         ctx = services.tool_context("snippets")
         page = services.registry.page_class("snippets")(ctx)
         qtbot.addWidget(page)
@@ -112,8 +130,20 @@ def _fill(page, content, kind="powershell", title="Exemplo"):
     page.content.setPlainText(content)
 
 
+@pytest.fixture
+def with_key(make_page, fake_deepseek):
+    fake_deepseek.reply = json.dumps({"risco": "baixo", "resumo": "ok", "motivos": []})
+    return make_page(deepseek_base_url=fake_deepseek.url, deepseek_api_key="chave-de-teste")
+
+
+def _previewing(page):
+    return not page.ai.preview_box.isHidden()
+
+
 def _open_dialog(qtbot, page):
     qtbot.mouseClick(page.run_button, Qt.MouseButton.LeftButton)
+    if _previewing(page):
+        page.ai.send_button.click()
     qtbot.waitUntil(lambda: page.dialog is not None)
     return page.dialog
 
@@ -279,8 +309,8 @@ def test_denied_after_review(qtbot, make_page, fake_deepseek, started):
     assert started == [] and "negada" in page.status.text() and page.run_button.isEnabled()
 
 
-def test_cancelled_review_opens_nothing(qtbot, make_page, started, monkeypatch):
-    page = make_page()
+def test_cancelled_review_opens_nothing(qtbot, with_key, started, monkeypatch):
+    page = with_key
     pending = []
 
     def hold(coroutine, on_done=None, on_error=None):
@@ -291,16 +321,20 @@ def test_cancelled_review_opens_nothing(qtbot, make_page, started, monkeypatch):
     _fill(page, "echo um")
     page.request_run()
     page.request_run()  # clique repetido não duplica
+    assert not pending  # só a prévia
+    page.ai.send_button.click()
+    page.ai.send_button.click()
+    page.request_run()
     assert len(pending) == 1 and not page.run_button.isEnabled()
-    page.cancel_review()
+    page.ai.cancel_button.click()
     coroutine, on_done = pending[0]
     on_done(asyncio.run(coroutine))  # resposta atrasada
     qtbot.wait(30)
     assert page.dialog is None and started == [] and page.run_button.isEnabled()
 
 
-def test_leaving_the_screen_cancels_the_pending_review(make_page, started, monkeypatch):
-    page = make_page()
+def test_leaving_the_screen_cancels_the_pending_review(with_key, started, monkeypatch):
+    page = with_key
     pending = []
 
     def hold(coroutine, on_done=None, on_error=None):
@@ -312,8 +346,119 @@ def test_leaving_the_screen_cancels_the_pending_review(make_page, started, monke
     page.show()
     _fill(page, "echo um")
     page.request_run()
+    page.ai.send_button.click()
     page.hide()
     assert pending[0].cancelled and "cancelada" in page.status.text() and started == []
+
+
+# -- prévia -------------------------------------------------------------------
+def test_the_preview_is_what_is_sent_and_the_secret_stays_here(
+    qtbot, with_key, fake_deepseek, started, caplog
+):
+    caplog.set_level("DEBUG")
+    page = with_key
+    command = f"echo um\necho {GITHUB}"
+    _fill(page, command, "cmd", f"Login {GITHUB}")
+    page.run_button.click()
+    preview, instructions = page.ai.preview.toPlainText(), page.ai.instructions.toPlainText()
+    assert _previewing(page) and "linha 2: token do GitHub" in page.status.text()
+    assert "1 token foi trocado" in page.ai.summary.text() and "US$" in page.ai.summary.text()
+    assert GITHUB not in preview + instructions + page.ai.summary.text() + page.status.text()
+    qtbot.wait(30)
+    assert fake_deepseek.requests == [] and page.dialog is None
+
+    page.ai.send_button.click()
+    qtbot.waitUntil(lambda: page.dialog is not None)
+    (request,) = fake_deepseek.requests
+    assert [m["content"] for m in request["messages"]] == [instructions, preview]
+    assert GITHUB not in json.dumps(request) and GITHUB not in caplog.text
+    assert "Tokens usados" in page.ai.usage.text()
+
+    dialog = page.dialog
+    labels = " ".join(label.text() for label in dialog.findChildren(QLabel))
+    assert GITHUB not in labels and "linha 2: token do GitHub" in labels
+    assert "não garantem que o comando é seguro" in labels
+    assert dialog.command.toPlainText() == command and started == []
+    dialog.approve.click()
+    assert [plan.command for plan in started] == [command]
+
+
+def _edit(page):
+    page.content.insertPlainText("x")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _edit,
+        lambda page: page.kind.setCurrentIndex(page.kind.findData("cmd")),
+        lambda page: page.list.setCurrentRow(0),
+        lambda page: page.new_snippet(),
+        lambda page: page.hide(),
+        lambda page: page.ai.back_button.click(),
+        lambda page: page.shutdown(),
+    ],
+    ids=["texto", "tipo", "outro snippet", "novo", "outra tela", "voltar", "fechar"],
+)
+@pytest.mark.parametrize("sent", [False, True], ids=["prévia", "revisão"])
+def test_any_change_cancels_and_nothing_runs(
+    qtbot, with_key, started, monkeypatch, fake_deepseek, change, sent
+):
+    page = with_key
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: True)
+    _fill(page, "echo salvo", title="Salvo")
+    page.save_snippet()
+    page.new_snippet()
+    page.show()
+    _fill(page, "echo um")
+    page.run_button.click()
+    assert _previewing(page)
+    if sent:
+        page.ai.send_button.click()
+    change(page)
+    qtbot.wait(40)
+    assert not _previewing(page) and page.dialog is None and started == []
+    assert page.ai.send_now() is None and fake_deepseek.requests == []
+
+
+@pytest.mark.parametrize("way", ["revisar"])
+def test_only_the_approve_button_reaches_the_terminal(qtbot, with_key, monkeypatch, way):
+    page = with_key
+    allowed, calls = [], []
+
+    def start(plan):
+        assert allowed, "o terminal foi chamado sem confirmação"
+        calls.append(plan)
+        return True
+
+    monkeypatch.setattr(page.terminal, "start", start)
+    _fill(page, "Remove-Item -Recurse -Force pasta-ficticia")
+
+    def open_dialog():
+        if way == "revisar":
+            return _open_dialog(qtbot, page)
+        page.unreviewed_button.click()
+        qtbot.waitUntil(lambda: page.dialog is not None)
+        return page.dialog
+
+    dialog = open_dialog()
+    dialog.approve.click()  # desabilitado
+    for key in (Qt.Key.Key_Return, Qt.Key.Key_Escape):
+        qtbot.keyClick(dialog, key)
+    open_dialog().deny.click()
+    open_dialog().close()
+    assert calls == []
+    dialog = open_dialog()
+    dialog.acknowledge.setChecked(True)
+    assert calls == []
+    allowed.append(True)
+    dialog.approve.click()
+    assert calls == [dialog.plan]
+
+
+def test_the_screen_says_the_checks_guarantee_nothing(make_page):
+    text = " ".join(label.text() for label in make_page().findChildren(QLabel))
+    assert "não garantem que um comando é seguro" in text
 
 
 def test_hidden_character_blocks_before_review(make_page, started, fake_deepseek):
@@ -371,7 +516,7 @@ def standalone(qtbot, monkeypatch):
 
     def factory(**options):
         ctx = StandaloneContext("snippets", **options)
-        monkeypatch.setattr(ctx, "run_async", _immediate)
+        monkeypatch.setattr(ctx, "run_async", _soon)
         contexts.append(ctx)
         page = SnippetsPage(ctx)
         qtbot.addWidget(page)

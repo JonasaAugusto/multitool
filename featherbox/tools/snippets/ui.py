@@ -1,8 +1,9 @@
 """Tela dos snippets.
 
-Um comando só é executado no caminho: botão "Revisar e rodar" -> revisão (ou aviso de que não
-houve) -> aprovação no modal. Abrir a tela, buscar, selecionar, receber parâmetros ou restaurar
-um backup nunca executa nada.
+Um comando só é executado no caminho: botão "Revisar e rodar" -> prévia do envio -> revisão ->
+aprovação no modal. "Enviar agora" só envia; quem executa é o botão do modal. Sem chave, a prévia
+e a revisão dão lugar ao aviso de que não houve revisão. Abrir a tela, buscar, selecionar, receber
+parâmetros ou restaurar um backup nunca executa nada.
 """
 
 from __future__ import annotations
@@ -22,8 +23,9 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
 )
 
-from featherbox_kit.ai import AIError
+from featherbox_kit.ai import AIError, require_key
 from featherbox_kit.files import FileError
+from featherbox_kit.qt.ai_panel import AIPanel
 from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, dialogs, muted, row
 
 from . import logic, runner
@@ -32,6 +34,13 @@ from .terminal import TerminalPanel
 
 _COLLECTION = logic.COLLECTION
 _ID_ROLE = Qt.ItemDataRole.UserRole
+_PRIVACY = (
+    "“Revisar e rodar” mostra o que seria enviado e só envia à DeepSeek depois do “Enviar agora”. "
+    "Senhas, chaves e tokens reconhecidos não saem; caminhos, e-mails e o resto do comando saem. "
+    "Nada é executado sem sua aprovação. A revisão e a verificação local podem errar e não "
+    "garantem que um comando é seguro."
+)
+_CANCELLED = "Revisão cancelada. Nada foi executado."
 
 
 class SnippetsPage(ToolPage):
@@ -39,8 +48,7 @@ class SnippetsPage(ToolPage):
         super().__init__(ctx, parent)
         self.current_id: str | None = None
         self.dialog: ApprovalDialog | None = None
-        self._request: object | None = None  # identifica a revisão em andamento
-        self._task: Any = None
+        self._request: object | None = None  # identifica a prévia ou a revisão em andamento
 
         columns = QHBoxLayout()
         columns.setSpacing(12)
@@ -81,7 +89,7 @@ class SnippetsPage(ToolPage):
         self.kind = QComboBox()
         for kind in logic.KINDS:
             self.kind.addItem(logic.KIND_LABELS[kind], kind)
-        self.kind.currentIndexChanged.connect(lambda _: self._update_buttons())
+        self.kind.currentIndexChanged.connect(lambda _: self._command_edited())
         self.tags = QLineEdit()
         self.tags.setPlaceholderText("separadas por vírgula")
         self.description = QLineEdit()
@@ -95,6 +103,7 @@ class SnippetsPage(ToolPage):
         self.content.setPlaceholderText("Comando ou trecho")
         self.content.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
         self.content.setMinimumHeight(160)
+        self.content.textChanged.connect(self._command_edited)
         card.body.addWidget(self.content, 1)
 
         self.save_button = button("Salvar snippet", "primary", "save")
@@ -103,20 +112,17 @@ class SnippetsPage(ToolPage):
         self.copy_button.clicked.connect(self.copy)
         self.delete_button = button("Excluir", "danger", "trash")
         self.delete_button.clicked.connect(self.delete_snippet)
-        self.run_button = button("Revisar e rodar", icon="play")
+        self.ai = AIPanel(self.ctx, _PRIVACY, "Revisar e rodar", "play")
+        self.ai.mask_box.setChecked(False)  # só segredos são trocados; a prévia diz isso
+        self.run_button = self.ai.run_button
         self.run_button.clicked.connect(self.request_run)
-        self.cancel_button = button("Cancelar revisão")
-        self.cancel_button.clicked.connect(self.cancel_review)
+        self.ai.send_button.clicked.connect(self._update_buttons)
+        for leave in (self.ai.back_button, self.ai.cancel_button):
+            leave.clicked.connect(lambda: self.cancel_review())
         card.body.addLayout(row(self.save_button, self.copy_button, self.delete_button))
-        card.body.addLayout(row(self.run_button, self.cancel_button))
         self.status = StatusLabel()
         card.body.addWidget(self.status)
-        card.body.addWidget(
-            muted(
-                "“Revisar e rodar” envia o texto do comando para a DeepSeek analisar o risco "
-                "(não deixe senhas ou chaves nele). Nada é executado sem sua aprovação."
-            )
-        )
+        card.body.addWidget(self.ai)
         return card
 
     def apply_params(self, params: dict[str, Any]) -> None:
@@ -137,6 +143,7 @@ class SnippetsPage(ToolPage):
         self.cancel_review()
         if self.dialog is not None:
             self.dialog.reject()
+        self.ai.shutdown()
         self.terminal.shutdown()
 
     # -- biblioteca ---------------------------------------------------------
@@ -264,45 +271,70 @@ class SnippetsPage(ToolPage):
         self.status.show_message("Copiado para a área de transferência.", "ok")
 
     # -- execução -----------------------------------------------------------
-    def request_run(self) -> None:
-        if self._request is not None or self.dialog is not None or self.terminal.running:
-            return
+    def _plan(self) -> runner.ExecutionPlan | None:
+        """O comando da tela, pronto. É este objeto que vai à revisão, ao modal e ao terminal."""
+        if self.dialog is not None or self.terminal.running:
+            return None
         try:
-            plan = runner.build_plan(self.kind.currentData(), self.content.toPlainText())
+            return runner.build_plan(self.kind.currentData(), self.content.toPlainText())
         except logic.SnippetError as error:
             self.status.show_message(str(error), "error")
+            return None
+
+    def request_run(self) -> None:
+        """Mostra o que iria à IA. Não envia nem executa nada."""
+        if self._request is not None or (plan := self._plan()) is None:
             return
         title = self.title.text().strip()
         request = self._request = object()
-        self._update_buttons()
-        self.status.show_message("Revisando o comando com a DeepSeek (modelo pro)…", "busy")
-        try:
-            client = self.ctx.ai
-        except AIError as error:
-            self._review_done(request, title, plan, logic.ReviewOutcome(failure=str(error)))
-            return
-        review = logic.review_command(client, self.ctx.ai_model, plan.shell, plan.command)
-        self._task = self.ctx.run_async(
-            review,
-            lambda outcome: self._review_done(request, title, plan, outcome),
-            lambda _: self._review_done(
-                request, title, plan, logic.ReviewOutcome(failure="Falha inesperada na revisão.")
-            ),
-        )
 
-    def cancel_review(self) -> None:
+        def done(outcome: logic.ReviewOutcome) -> None:
+            self.ai.show_usage(outcome.usage, self.ctx.ai_model)
+            self._review_done(request, title, plan, outcome)
+
+        def failed(error: Exception) -> None:
+            reason = str(error) if isinstance(error, AIError) else "Falha inesperada na revisão."
+            self._review_done(request, title, plan, logic.ReviewOutcome(failure=reason))
+
+        try:
+            require_key(self.ctx.ai)
+        except AIError as error:  # sem IA não há o que mostrar nem enviar
+            failed(error)
+            return
+        review = logic.review_request(plan.shell, plan.command)
+        self.ai.propose(
+            review.sending(),
+            lambda: logic.send_review(self.ctx.ai, self.ctx.ai_model, review),
+            done,
+            failed,
+            model=self.ctx.ai_model,
+            waiting="Revisando o comando com a DeepSeek…",
+        )
+        if review.withheld:
+            found = "; ".join(review.withheld)
+            self.status.show_message(f"Segredo no comando, que não será enviado: {found}.", "warn")
+        else:
+            self.status.show_message("Confira o que será enviado. Nada foi executado.")
+        self._update_buttons()
+
+    def _command_edited(self) -> None:
+        self.cancel_review("O comando mudou e a revisão foi cancelada. Nada foi executado.")
+        self._update_buttons()
+
+    def cancel_review(self, message: str = _CANCELLED) -> None:
+        """Fecha a prévia ou desiste do pedido em andamento."""
         if self._request is None or self.dialog is not None:
             return
         self._request = None
-        task, self._task = self._task, None
-        if task is not None:
-            task.cancel()
-        self.status.show_message("Revisão cancelada. Nada foi executado.", "warn")
+        self.ai.withdraw()
+        self.ai.cancel()
+        self.status.show_message(message, "warn")
         self._update_buttons()
 
     def _review_done(
         self, request: object, title: str, plan: runner.ExecutionPlan, outcome: logic.ReviewOutcome
     ) -> None:
+        self._update_buttons()
         # O modal abre fora do callback do asyncio.
         QTimer.singleShot(0, self, lambda: self._ask(request, title, plan, outcome))
 
@@ -311,9 +343,8 @@ class SnippetsPage(ToolPage):
     ) -> None:
         if request is not self._request:
             return  # revisão cancelada ou substituída
-        self._task = None
         self.status.show_message("Aguardando sua decisão.")
-        self.dialog = ApprovalDialog(title, plan, outcome, self)
+        self.dialog = ApprovalDialog(logic.hide_secrets(title), plan, outcome, self)
         self.dialog.finished.connect(lambda result: self._answered(request, plan, result))
         self._update_buttons()
         self.dialog.open()
@@ -335,10 +366,9 @@ class SnippetsPage(ToolPage):
     def _update_buttons(self) -> None:
         if not hasattr(self, "run_button"):
             return
-        reviewing = self._request is not None
-        busy = reviewing or (hasattr(self, "terminal") and self.terminal.running)
-        self.run_button.setEnabled(self.kind.currentData() in logic.SHELLS and not busy)
-        self.cancel_button.setVisible(reviewing and self.dialog is None)
+        running = hasattr(self, "terminal") and self.terminal.running
+        ready = self.kind.currentData() in logic.SHELLS and not running
+        self.run_button.setEnabled(ready and self._request is None)
         self.delete_button.setEnabled(self.current_id is not None)
 
 
