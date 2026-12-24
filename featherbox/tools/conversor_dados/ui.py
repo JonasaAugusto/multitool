@@ -18,8 +18,19 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from featherbox_kit.files import FileError, same_file
 from featherbox_kit.processes import ProcessError
-from featherbox_kit.qt.widgets import Card, FileDropArea, StatusLabel, ToolPage, button, muted, row
+from featherbox_kit.qt import dialogs
+from featherbox_kit.qt.widgets import (
+    Card,
+    FileDropArea,
+    SaveButton,
+    StatusLabel,
+    ToolPage,
+    button,
+    muted,
+    row,
+)
 
 from . import logic, worker
 
@@ -50,6 +61,39 @@ def _editor(name: str, placeholder: str) -> QPlainTextEdit:
     return editor
 
 
+class _SaveButton(SaveButton):
+    """Só cria a cópia temporária depois do destino escolhido: o arquivo pode ter senhas."""
+
+    def __init__(self, page: DataPage) -> None:
+        super().__init__(page.ctx)
+        self.page = page
+
+    def save(self) -> Path | None:
+        page = self.page
+        if not page.is_ready:
+            return None
+        name = f"{page.path.stem if page.path else 'dados'}.{page.result.target}"
+        chosen = dialogs.ask_save_path(self, name)
+        if not chosen or not page.is_ready:
+            return None
+        if page.path is not None and same_file(Path(chosen), page.path):
+            message = "Esse é o arquivo original, que nunca é alterado."
+            dialogs.error(self, "Escolha outro nome", message)
+            return None
+        artifact = None
+        try:
+            # Em bytes: o "\r\n" do CSV não muda.
+            artifact = self.ctx.files.create(Path(chosen).name, page.result.text.encode())
+            destination = self.ctx.files.save_to(artifact.id, chosen)
+        except (OSError, FileError) as error:
+            if artifact is not None:
+                self.ctx.files.discard(artifact.id)
+            dialogs.error(self, "Não foi possível salvar", str(error))
+            return None
+        self.saved.emit(destination)
+        return destination
+
+
 class DataPage(ToolPage):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(ctx, parent)
@@ -57,7 +101,7 @@ class DataPage(ToolPage):
         self.result: logic.Conversion | None = None
         self._job: threading.Event | None = None  # a conversão em andamento; acionar cancela
         self._data: bytes | None = None  # o arquivo aberto, enquanto o texto não é editado
-        self._path: Path | None = None
+        self.path: Path | None = None
 
         self._build_input()
         self._build_changes()
@@ -141,6 +185,10 @@ class DataPage(ToolPage):
         self.warning_note = muted("Aviso é mudança só na forma: o dado continua no resultado.")
         self.accept = QCheckBox("Aceito perder essas informações")
         self.accept.toggled.connect(self._sync_ready)
+        self.save_button = _SaveButton(self)
+        self.save_button.saved.connect(
+            lambda path: self.status.show_message(f"Salvo em {path}", "ok")
+        )
         self.copy_button = button("Copiar resultado")
         self.copy_button.clicked.connect(self.copy)
         for widget in (
@@ -152,7 +200,7 @@ class DataPage(ToolPage):
             self.warning_note,
         ):
             self.changes.body.addWidget(widget)
-        self.changes.body.addLayout(row(self.copy_button))
+        self.changes.body.addLayout(row(self.save_button, self.copy_button))
         self.body.addWidget(self.changes)
         self._sync_changes()
 
@@ -182,7 +230,8 @@ class DataPage(ToolPage):
         return result is not None and (not result.has_loss or self.accept.isChecked())
 
     def _sync_ready(self, *_: Any) -> None:
-        self.copy_button.setEnabled(self.is_ready)
+        for widget in (self.save_button, self.copy_button):
+            widget.setEnabled(self.is_ready)
 
     def _sync_options(self, *_: Any) -> None:
         """Mostra só as opções que valem para os formatos escolhidos."""
@@ -221,7 +270,7 @@ class DataPage(ToolPage):
             text, exact = data.decode(encoding), True
         except UnicodeDecodeError:  # outra codificação: a lógica lê, ou explica por que não
             text, exact = data.decode(encoding, errors="replace"), False
-        self._path = path
+        self.path = path
         self.input.setPlainText(text[:MAX_SHOWN])
         self._data = data  # depois do setPlainText, que conta como edição
         # Editar só é possível se a caixa tiver exatamente o conteúdo do arquivo.
