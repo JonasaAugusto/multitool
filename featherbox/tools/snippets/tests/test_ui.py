@@ -528,6 +528,238 @@ def test_discarded_page_leaves_no_orphan_command(qtbot, make_page):
     assert run.stopped and not hub.signals
 
 
+# -- gerar a partir de uma descrição -------------------------------------------
+LISTING = "Get-ChildItem -Path . -File | Select-Object -First 5"
+
+
+def _answer(command, **fields):
+    reply = {"terminal": "powershell", "comando": command, "titulo": "Maiores arquivos"}
+    reply |= {"explicacao": "Lista\n<b>arquivos</b>.", "risco": "baixo", "cuidados": ["Leia."]}
+    return json.dumps({**reply, "preencher": [], "recusa": "", **fields})
+
+
+def _generate(qtbot, page, server, command, **fields):
+    """Pelos botões, como a pessoa faria, até o comando chegar ao cartão."""
+    server.reply = _answer(command, **fields)
+    card = page.generator
+    card.description.setPlainText("listar os maiores arquivos")
+    card.ai.run_button.click()
+    with qtbot.waitSignal(card.generated, timeout=10_000):
+        card.ai.send_button.click()
+    qtbot.wait(20)
+    return card
+
+
+@pytest.fixture
+def answers(monkeypatch):
+    """Responde às perguntas da tela e guarda o texto de cada uma."""
+
+    class Answers:
+        value = False
+        asked = []
+
+    result = Answers()
+    result.asked = []
+
+    def confirm(_parent, title, text, _action="Confirmar"):
+        result.asked.append(f"{title}\n{text}")
+        return result.value
+
+    monkeypatch.setattr(dialogs, "confirm", confirm)
+    return result
+
+
+def test_generated_command_reaches_the_editor_unsaved_and_nothing_runs(
+    qtbot, with_key, fake_deepseek, started, answers
+):
+    page = with_key
+    QGuiApplication.clipboard().setText("meu")
+    card = _generate(qtbot, page, fake_deepseek, LISTING)
+    assert page.content.toPlainText() == LISTING and page.title.text() == "Maiores arquivos"
+    assert page.kind.currentData() == "powershell" and page.current_id is None
+    assert page.description.text() == "Lista <b>arquivos</b>."
+    assert page.snippets() == [] and started == [] and page.dialog is None
+    assert QGuiApplication.clipboard().text() == "meu" and answers.asked == []
+    assert "não salvo nem executado" in page.status.text()
+    assert "Risco baixo" in card.banner.text() and card.apart.isHidden()
+    assert "<b>arquivos</b>" in card.details.toPlainText()
+    shown = " ".join(label.text() for label in card.findChildren(QLabel))
+    assert "não garantem que o comando é seguro" in shown
+    assert "Tokens usados" in card.ai.usage.text()
+
+
+def test_the_generation_preview_equals_what_is_sent(qtbot, with_key, fake_deepseek, started):
+    page, card = with_key, with_key.generator
+    fake_deepseek.reply = _answer(LISTING)
+    card.description.setPlainText(f"usar {GITHUB} e avisar ana@empresa.com.br")
+    page.apply_params({"busca": "x", "descricao": "y"})
+    card.ai.run_button.click()
+    preview, instructions = card.ai.preview.toPlainText(), card.ai.instructions.toPlainText()
+    assert fake_deepseek.requests == [] and "TOKEN" in preview and "EMAIL" in preview
+    with qtbot.waitSignal(card.generated, timeout=10_000):
+        card.ai.send_button.click()
+    assert len(fake_deepseek.requests) == 1
+    assert fake_deepseek.requests[0]["messages"] == [
+        {"role": "system", "content": instructions},
+        {"role": "user", "content": preview},
+    ]
+    assert GITHUB not in str(fake_deepseek.requests)
+    assert "ana@empresa" not in str(fake_deepseek.requests)
+
+
+def test_changing_the_description_closes_the_generation_preview(with_key, fake_deepseek):
+    card = with_key.generator
+    for change in (
+        lambda: card.description.setPlainText("outra"),
+        lambda: card.shell.setCurrentIndex(1 - card.shell.currentIndex()),
+        lambda: card.ai.mask_box.toggle(),
+        card.ai.back_button.click,
+    ):
+        card.description.setPlainText("listar")
+        card.ai.run_button.click()
+        assert not card.ai.preview_box.isHidden()
+        change()
+        assert card.ai.preview_box.isHidden() and card.ai.send_now() is None
+    assert fake_deepseek.requests == []
+
+
+def test_generation_problems_are_told_and_change_nothing(qtbot, with_key, make_page, fake_deepseek):
+    page, card = with_key, with_key.generator
+    card.ai.run_button.click()
+    assert "Descreva" in card.ai.status.text() and card.ai.preview_box.isHidden()
+    fake_deepseek.reply = _answer("dir \u202eabc")
+    card.description.setPlainText("listar")
+    card.ai.run_button.click()
+    card.ai.send_button.click()
+    qtbot.waitUntil(lambda: "U+202E" in card.ai.status.text(), timeout=10_000)
+    assert "Tokens usados" in card.ai.usage.text()
+    assert page.content.toPlainText() == "" and card.result is None and card.result_box.isHidden()
+    keyless = make_page(deepseek_api_key="").generator
+    keyless.description.setPlainText("listar")
+    keyless.ai.run_button.click()
+    assert "chave" in keyless.ai.status.text() and keyless.ai.preview_box.isHidden()
+
+
+def test_unsaved_edits_survive_the_generation(qtbot, with_key, fake_deepseek, answers):
+    page = with_key
+    _fill(page, "meu rascunho")
+    card = _generate(qtbot, page, fake_deepseek, LISTING)
+    assert len(answers.asked) == 1 and "não salvas" in answers.asked[0]
+    assert page.content.toPlainText() == "meu rascunho"
+    assert not card.apart.isHidden() and card.command.toPlainText() == LISTING
+    card.copy_button.click()  # comando de risco baixo: sem pergunta
+    assert QGuiApplication.clipboard().text() == LISTING and len(answers.asked) == 1
+    answers.value = True
+    card.use_button.click()
+    assert page.content.toPlainText() == LISTING and card.apart.isHidden()
+
+
+def test_generation_that_ends_away_or_during_a_review_waits_in_the_card(
+    qtbot, with_key, fake_deepseek, started, answers
+):
+    page = with_key
+    page.show()
+    page.hide()
+    card = _generate(qtbot, page, fake_deepseek, LISTING)
+    assert page.content.toPlainText() == "" and not card.apart.isHidden() and not answers.asked
+    page.show()
+    _fill(page, "echo um")
+    fake_deepseek.reply = json.dumps({"risco": "baixo", "resumo": "ok", "motivos": []})
+    dialog = _open_dialog(qtbot, page)
+    card.use_button.click()
+    assert page.content.toPlainText() == "echo um" and page.dialog is dialog
+    dialog.reject()
+    assert started == []
+
+
+def test_generated_command_follows_the_whole_approval_path(qtbot, with_key, fake_deepseek, started):
+    page = with_key
+    _generate(qtbot, page, fake_deepseek, LISTING)
+    fake_deepseek.reply = json.dumps({"risco": "baixo", "resumo": "ok", "motivos": []})
+    page.run_button.click()
+    assert _previewing(page) and len(fake_deepseek.requests) == 1 and started == []
+    page.ai.send_button.click()
+    qtbot.waitUntil(lambda: page.dialog is not None, timeout=10_000)
+    assert len(fake_deepseek.requests) == 2 and started == []
+    assert page.dialog.command.toPlainText() == LISTING
+    page.dialog.reject()
+    assert started == []
+
+
+def test_blanks_must_be_filled_before_running(qtbot, with_key, fake_deepseek, started, monkeypatch):
+    page = with_key
+    command = "Get-ChildItem <PASTA> -Recurse"
+    card = _generate(qtbot, page, fake_deepseek, command, preencher=["<PASTA>"])
+    assert "Preencha antes de rodar: <PASTA>" in page.status.text()
+    assert "lacunas a preencher" in card.banner.text()
+    planned, build = [], runner.build_plan
+    monkeypatch.setattr(runner, "build_plan", lambda *a: planned.append(a) or build(*a))
+
+    def refused():
+        for run in (page.run_button, page.unreviewed_button):
+            page.status.clear()
+            run.click()
+            assert "Preencha antes de rodar: <PASTA>" in page.status.text()
+        return planned == [] and page.dialog is None and not _previewing(page)
+
+    assert refused()
+    page.save_snippet()  # salvar não libera, nem abrir de novo
+    assert refused()
+    page.new_snippet()
+    page.list.setCurrentRow(0)
+    assert page.content.toPlainText() == command and refused()
+    page.content.setPlainText(command.replace("<PASTA>", "C:\\dados"))
+    page.run_button.click()
+    assert len(planned) == 1 and _previewing(page) and started == []
+
+
+def test_the_users_own_angle_brackets_still_run(with_key):
+    page = with_key
+    _fill(page, "sort <ENTRADA> saida.txt", "cmd")
+    page.run_button.click()
+    assert _previewing(page)
+
+
+@pytest.mark.parametrize(
+    "command,expected",
+    [
+        ("Remove-Item -Recurse -Force pasta", "risco ALTO"),
+        ("programa-desconhecido", "Não avaliado"),
+        ("Get-ChildItem <PASTA>", "Preencha antes"),
+    ],
+)
+def test_risky_generated_commands_warn_before_copying(
+    qtbot, with_key, fake_deepseek, answers, command, expected
+):
+    page = with_key
+    QGuiApplication.clipboard().setText("meu")
+    card = _generate(qtbot, page, fake_deepseek, command)
+    assert card.banner.property("level") in ("warn", "error")
+    for copy in (page.copy_button, card.copy_button):
+        copy.click()
+        assert expected in answers.asked[-1] and "não garantem" in answers.asked[-1]
+        assert QGuiApplication.clipboard().text() == "meu"
+    page.kind.setCurrentIndex(page.kind.findData(logic.TEXT))  # mudar o tipo não tira o aviso
+    page.copy_button.click()
+    assert len(answers.asked) == 3
+    answers.value = True
+    page.copy_button.click()
+    assert QGuiApplication.clipboard().text() == command
+
+
+def test_warnings_leave_with_the_generated_command(qtbot, with_key, fake_deepseek, answers):
+    page = with_key
+    card = _generate(qtbot, page, fake_deepseek, "Remove-Item -Recurse -Force pasta")
+    assert "Risco ALTO" in card.banner.text() and not card.result_box.isHidden()
+    page.save_snippet()
+    assert not card.result_box.isHidden()
+    page.new_snippet()
+    assert card.result_box.isHidden()
+    _fill(page, "Remove-Item -Recurse -Force minha")
+    page.copy()  # comando da própria pessoa: sem pergunta
+    assert answers.asked == []
+
+
 # -- fora do app --------------------------------------------------------------
 @pytest.fixture
 def standalone(qtbot, monkeypatch):

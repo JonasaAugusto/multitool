@@ -259,7 +259,10 @@ def parse(data: Any, request: Request) -> Generated:
     # Os dados pessoais voltam antes da validação: o texto validado é o que aparece na tela.
     declared = as_texts(data.get("preencher"))[:_MAX_ITEMS]
     blanks = _placeholders(text, declared, outgoing)
-    sent_notes = _notes(text, replace(request, description=outgoing.text), declared)
+    notes = [
+        _restore_personal(note, outgoing)
+        for note in _notes(text, replace(request, description=outgoing.text), declared)
+    ]
     try:
         command = logic.prepare_command(_restore_personal(text, outgoing))
     except logic.SnippetError as error:
@@ -281,7 +284,7 @@ def parse(data: Any, request: Request) -> Generated:
         shell=shell,
         title=" ".join(title.split()) or "Comando gerado",
         explanation=explanation or "A IA não explicou o comando.",
-        cautions=tuple(filter(None, (*sent_notes, *cautions))),
+        cautions=tuple(filter(None, (*notes, *cautions))),
         alerts=assessment.alerts,
         placeholders=blanks,
         assessment=assessment,
@@ -296,6 +299,32 @@ async def generate(client: AIClient, model: str | None, request: Request) -> Gen
         return replace(parse(reply.data, request), usage=reply.usage)
     except AIResponseError as error:  # recusada, mas cobrada
         raise AIResponseError(str(error), usage=reply.usage) from None
+
+
+def remaining(generated: Generated, text: str) -> tuple[str, ...]:
+    """As lacunas da geração que ainda estão em ``text``. Outros sinais de < e > não contam."""
+    return tuple(item for item in generated.placeholders if item in text)
+
+
+def copy_warning(generated: Generated, text: str, shell: str) -> str:
+    """O que avisar antes de copiar um comando gerado, talvez já editado. "" se não há o que dizer.
+
+    Um texto editado é verificado de novo aqui, e o risco dado pela IA continua valendo.
+    """
+    if shell not in logic.SHELLS:
+        shell = generated.shell  # trocar o tipo para "só texto" não tira o aviso
+    blanks = remaining(generated, text)
+    review = logic.Review(generated.ai_risk, "") if generated.ai_risk else None
+    assessment = _assess(shell, text, blanks, logic.ReviewOutcome(review))
+    if not assessment.needs_confirmation:
+        return ""
+    lines = [f"Preencha antes de rodar: {', '.join(blanks)}"] if blanks else []
+    if assessment.risk == "alto":
+        lines.append("Este comando tem risco ALTO.")
+    if generated.ai_risk is None:
+        lines.append("A IA não informou o risco.")
+    lines += [f"• {line}" for line in logic.local_check_lines(assessment)[:5]]
+    return "\n".join((*lines, NO_GUARANTEE))
 
 
 def report_lines(generated: Generated) -> list[str]:

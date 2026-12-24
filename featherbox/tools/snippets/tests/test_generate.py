@@ -273,6 +273,10 @@ def test_personal_data_returns_to_the_command():
     result = generate.parse(answer(f"findstr {mark} *.txt", terminal="cmd"), request)
     assert result.command == "findstr ana@empresa.com.br *.txt"
     assert result.placeholders == () and result.cautions == ()
+    result = generate.parse(answer("dir", terminal="cmd"), request)
+    assert result.cautions == (
+        "O comando não usa este valor da sua descrição: ana@empresa.com.br.",
+    )
 
 
 def test_texts_from_the_ai_cannot_disguise_themselves():
