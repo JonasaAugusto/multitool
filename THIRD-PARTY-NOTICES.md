@@ -129,6 +129,16 @@ Python a partir do lock.
 | Fonte Noto Sans Regular, © 2022 The Noto Project Authors ([origem](https://github.com/notofonts/latin-greek-cyrillic)) | ferramenta queimar_legenda | SIL OFL 1.1 |
 | Bootloader do PyInstaller | pyinstaller | GPL-2.0 com exceção para o programa empacotado |
 
+## Instalador
+
+O `Featherbox-Setup.exe` e o `Desinstalar.exe` levam o carregador e módulos do NSIS 3.13, sem
+modificação. O texto completo está em `licencas\comuns\NSIS-COPYING.txt`.
+
+| Componente | Vem de | Licença |
+|---|---|---|
+| Carregador, módulos System, nsExec e nsDialogs e tela padrão | [NSIS](https://nsis.sourceforge.io) | zlib/libpng |
+| Módulo de compressão LZMA | NSIS (Igor Pavlov e Amir Szekely) | CPL-1.0, com exceção que libera o programa ligado a ele |
+
 ## Obrigações LGPL
 
 Atingem o **Qt / Qt for Python** (LGPL-3.0) e a **GEOS** (LGPL-2.1).
