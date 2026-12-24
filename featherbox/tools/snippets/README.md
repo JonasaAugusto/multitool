@@ -72,11 +72,30 @@ O aviso da IA pode errar e não bloqueia nada: a decisão é sua.
   avaliar o risco. Leia a prévia antes de enviar.
 - A IA não vê o que há dentro do trecho trocado. A verificação local vê, porque lê o comando original.
 
-**O detector conhece formatos, não significados.** Ele acha, por exemplo, tokens do GitHub, `Bearer`,
-senha em URL e `senha=...`. **Não acha** a senha solta ou passada por opção
-(`curl -u ana:MinhaSenha`, `mysql -pMinhaSenha`, `net use z: \\servidor\pasta MinhaSenha`), a de
-menos de 4 caracteres nem o token de um serviço que ele não conhece. Na dúvida, use **Rodar sem
-revisão**, e prefira não deixar segredos em comandos.
+O detector junta duas listas: os formatos que o kit conhece (tokens do GitHub, `Bearer`, senha em URL,
+`senha=...`) e as opções de senha de cada comando, em `masking.py`:
+
+| Onde | Exemplos do que é trocado |
+|---|---|
+| Internet | `curl -u ana:SENHA` (o par inteiro), `--password`, cabeçalhos `Authorization`, `Cookie` e `X-Api-Key` |
+| Bancos | `mysql -pSENHA`, `PGPASSWORD=`, `sqlcmd` e `bcp -P`, `redis-cli -a`, `sqlplus ana/SENHA` |
+| Windows | `net use`, `net user`, `cmdkey /pass`, `schtasks /rp`, `runas`, `ConvertTo-SecureString "..."` |
+| Outros | `sshpass -p`, `docker login -p`, `7z` e `rar -p`, `echo SENHA \| runas` |
+| Variáveis | `$env:X_TOKEN=`, `set`, `setx`, `export` e `-e NOME=`, quando o nome indica senha |
+
+Na dúvida em uma opção de senha, ele troca: em `mysql --password vendas`, `vendas` pode ser só o banco.
+Variável no lugar da senha (`$senha`, `%SENHA%`) continua visível, porque não é o valor.
+
+**O detector não garante que toda senha seja achada.** O que ainda escapa:
+
+- senha em comando ou opção que não está nas listas, como a de um programa seu chamado com
+  `programa.exe ana MinhaSenha`;
+- senha em variável de nome neutro (`$x = "MinhaSenha"`), em comentário ou escrita por `echo` em um
+  arquivo de respostas;
+- senha montada em pedaços (`"Minha" + "Senha"`) ou em Base64 fora de um cabeçalho;
+- token de um serviço desconhecido, sem um nome que o indique.
+
+Na dúvida, use **Rodar sem revisão**, e prefira não deixar segredos em comandos.
 
 ## Verificação local
 
@@ -136,8 +155,8 @@ Título `Listar processos`, tipo PowerShell, conteúdo `Get-Process | Select-Obj
 
 ## Usar em outro projeto
 
-A lógica (`logic.py`: modelo, busca, preparo e revisão), as regras (`rules.py`) e a execução
-(`runner.py`) não usam Qt. O exemplo guarda, busca, prepara e revisa com uma IA de mentira. **Nada é executado.**
+A lógica (`logic.py`: modelo, busca, preparo e revisão), as regras (`rules.py`), a máscara do envio
+(`masking.py`) e a execução (`runner.py`) não usam Qt. O exemplo guarda, busca, prepara e revisa com uma IA de mentira. **Nada é executado.**
 
 ```python
 import asyncio
