@@ -38,7 +38,8 @@ _REWRITE = """Em "reescrita", reescreva a mensagem corrigindo só o que prejudic
 Preserve a voz do autor: vocabulário, nível de formalidade, tamanho das frases, saudações,
 despedidas e emojis. Use <estilo> como referência de como ele escreve; sem <estilo>, baseie-se na
 própria mensagem. Não troque por um tom corporativo genérico, não copie assuntos de <estilo> e não
-acrescente fatos, promessas ou prazos."""
+acrescente fatos, promessas ou prazos. Mantenha iguais números, datas, horários, valores, nomes,
+links, negações, condições e compromissos da mensagem."""
 
 
 class InputError(ValueError):
@@ -54,6 +55,7 @@ class Request:
     original: str
     rewrite: bool
     nonce: str
+    style: str
     messages: list[dict[str, str]]
 
 
@@ -100,7 +102,7 @@ def prepare(text: str, *, context: str = "", style: str = "", rewrite: bool = Fa
         {"role": "system", "content": system},
         {"role": "user", "content": "\n\n".join(blocks)},
     ]
-    return Request(original, rewrite, isolation.nonce, messages)
+    return Request(original, rewrite, isolation.nonce, style, messages)
 
 
 def parse(data: Any, request: Request) -> Review:
@@ -117,6 +119,9 @@ def parse(data: Any, request: Request) -> Review:
         text = as_text(data.get("reescrita"))
         if not text:
             raise ResponseError("A reescrita veio vazia. Tente de novo.")
+        alerts += checks.rewrite_alerts(request.original, text)
+        if copied := checks.copied_from_style(text, request.style, request.original):
+            alerts.append(copied)
     explanation = checks.unquote_missing(request.original, as_text(data.get("explicacao")))
     return Review(tone, explanation, issues, text, request.rewrite, alerts=tuple(alerts))
 
@@ -167,6 +172,10 @@ async def review(client: AIClient, model: str | None, request: Request) -> Revie
     except ResponseError as error:
         raise ResponseError(str(error), usage=reply.usage) from None
     return replace(result, usage=reply.usage, model=reply.model or "")
+
+
+def render_alerts(result: Review) -> str:
+    return "\n".join(f"• {alert}" for alert in result.alerts)
 
 
 def render_analysis(result: Review) -> str:

@@ -182,3 +182,18 @@ def test_refused_reply_still_reports_what_was_paid():
     with pytest.raises(logic.ResponseError) as caught:
         asyncio.run(logic.review(ChatOnly({"tom": "x"}), None, logic.prepare("oi")))
     assert caught.value.usage == Usage(10, 5, 15)
+
+
+def test_rewrite_is_compared_with_the_message():
+    result = reviewed("Não entrego às 15h.", rewrite=True, reescrita="Entrego às 16h.")
+    alerts = logic.render_alerts(result)
+    assert "saiu 15h; entrou 16h" in alerts and "tirou negação" in alerts
+    assert result.text == "Entrego às 16h."
+    assert not reviewed("Não entrego.", reescrita="Entrego.").alerts  # só análise: nada a comparar
+
+
+def test_text_copied_from_the_style_is_reported():
+    style = "Passando para lembrar que o churrasco é no sábado."
+    request = logic.prepare("Cadê?", style=style, rewrite=True)
+    data = {"tom": "ok", "reescrita": style}
+    assert "amostras de estilo" in logic.parse(data, request).alerts[-1]
