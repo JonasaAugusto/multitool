@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import os
+import re
 import shutil
 import sys
 import tempfile
+import threading
 import zipfile
 from pathlib import Path
 
 from featherbox_kit import cli
+from featherbox_kit.download import ModelError, Progress, format_bytes
 from featherbox_kit.files import same_file, saving_to
 
-from . import logic
+from . import background, logic
 
 _DEFAULTS = logic.Options()
 _POSITIONS = {
@@ -28,6 +32,7 @@ _POSITIONS = {
     "superior-direito": "top-right",
     "repetida": "tile",
 }
+_OPAQUE = ("jpg", "bmp", "gif")  # não guardam o fundo transparente
 
 
 def _aspect(text: str) -> tuple[int, int]:
@@ -37,15 +42,35 @@ def _aspect(text: str) -> tuple[int, int]:
     return int(width), int(height)
 
 
+def _background(text: str) -> str:
+    if text == "transparente":
+        return "transparent"
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", text):
+        raise argparse.ArgumentTypeError("use transparente ou uma cor, como #ffffff")
+    return text
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Recorta, redimensiona, marca e converte imagens, sem usar a internet. Uma "
-        "imagem gera uma imagem; várias geram um ZIP. Os originais nunca são alterados."
+        description="Recorta, redimensiona, marca, converte e tira o fundo de imagens, neste "
+        "computador. Uma imagem gera uma imagem; várias geram um ZIP. Os originais nunca são "
+        "alterados."
     )
     parser.add_argument(
-        "entradas", nargs="+", type=Path, help="imagens ou pastas (sem entrar nas subpastas)"
+        "entradas", nargs="*", type=Path, help="imagens ou pastas (sem entrar nas subpastas)"
     )
-    crop = parser.add_argument_group("recorte").add_mutually_exclusive_group()
+    cropping = parser.add_argument_group("recorte")
+    cropping.add_argument(
+        "--recorte",
+        choices=("assunto",),
+        help="centra o recorte no assunto, na proporção de --proporcao (sem ela, 1:1)",
+    )
+    cropping.add_argument(
+        "--folga",
+        type=int,
+        help=f"espaço em volta do assunto, em %% do tamanho dele ({_DEFAULTS.margin})",
+    )
+    crop = cropping.add_mutually_exclusive_group()
     crop.add_argument(
         "--proporcao", type=_aspect, metavar="L:A", help="recorta o centro, como em 16:9"
     )
@@ -55,6 +80,26 @@ def _parser() -> argparse.ArgumentParser:
         nargs=4,
         metavar=("ESQ", "TOPO", "DIR", "BASE"),
         help="pixels a cortar de cada lado",
+    )
+    subject = parser.add_argument_group(
+        "assunto e fundo",
+        "Separa o assunto com um modelo que roda neste computador. Cabelo fino, pelo, vidro e "
+        "bordas podem sair imperfeitos: confira o resultado.",
+    )
+    subject.add_argument("--fundo", type=_background, help="transparente ou uma cor, em #RRGGBB")
+    subject.add_argument(
+        "--modelo-fundo",
+        choices=background.MODELS,
+        default="rapido",
+        help="usado por --fundo e --recorte (%(default)s)",
+    )
+    subject.add_argument(
+        "--modelos", type=Path, metavar="PASTA", help="onde ficam os modelos já baixados"
+    )
+    subject.add_argument(
+        "--baixar-modelo",
+        action="store_true",
+        help="baixa o modelo se ele faltar; a única opção que usa a internet",
     )
     size = parser.add_argument_group("tamanho")
     size.add_argument("--largura", type=int, help="largura máxima, em pixels")
@@ -130,7 +175,10 @@ def _format(args: argparse.Namespace, images: list[Path]) -> str:
 
 
 def _options(args: argparse.Namespace, images: list[Path]) -> logic.Options:
-    crop = "aspect" if args.proporcao else "margins" if args.bordas else "none"
+    if args.recorte:
+        crop = "subject"
+    else:
+        crop = "aspect" if args.proporcao else "margins" if args.bordas else "none"
     if args.percentual is not None:
         resize = "percent"
     elif args.exato:
@@ -154,7 +202,26 @@ def _options(args: argparse.Namespace, images: list[Path]) -> logic.Options:
         color=args.cor,
         format=_format(args, images),
         quality=args.qualidade,
+        background=args.fundo or _DEFAULTS.background,
+        margin=_DEFAULTS.margin if args.folga is None else args.folga,
     )
+
+
+def _keep_transparency(
+    args: argparse.Namespace, images: list[Path], options: logic.Options
+) -> logic.Options:
+    """Passa o lote para PNG se alguma imagem não guardar o fundo transparente, e avisa."""
+    if options.background != "transparent" or options.format != "keep":
+        return options
+    if not any(_extension(image) in _OPAQUE for image in images):
+        return options
+    if args.saida is not None and _extension(args.saida) in _OPAQUE:
+        raise logic.ImageError(
+            f".{_extension(args.saida)} não guarda o fundo transparente. "
+            "Use .png ou .webp em --saida, ou uma cor em --fundo."
+        )
+    _show("JPG, BMP e GIF não guardam o fundo transparente: o resultado sai em PNG.")
+    return dataclasses.replace(options, format="png")
 
 
 def _check_destination(args: argparse.Namespace, images: list[Path]) -> None:
@@ -186,6 +253,49 @@ def _write(args: argparse.Namespace, result: Path) -> None:
     print(f"Salvo em {args.saida}", file=sys.stderr)
 
 
+def _show(text: str) -> None:
+    print(text, file=sys.stderr, flush=True)
+
+
+def _about(model: background.Model) -> str:
+    return f"Modelo {model.label}: {format_bytes(model.file.size)}\n{model.license}"
+
+
+def _download(model: background.Model, folder: Path) -> None:
+    if background.locate(folder, model):  # o corrompido só é trocado se passar por ``download``
+        _show(f"O modelo já está em {folder}; será conferido.")
+    else:
+        _show(f"{_about(model)}\nDestino: {folder}")
+    progress, cancel = Progress(), threading.Event()
+    cli.follow(
+        lambda: background.download(folder, model, progress, cancel),
+        cancel,
+        lambda: (progress.stage, progress.fraction),
+    )
+    _show("Modelo pronto e conferido.")
+
+
+def _masks(
+    images: list[Path], model: background.Model, folder: Path
+) -> dict[Path, background.Mask | str]:
+    if background.locate(folder, model) is None:
+        raise logic.ImageError(
+            f"o modelo que separa o assunto não está em {folder}. Repita com --baixar-modelo "
+            f"para baixá-lo ou indique outra pasta com --modelos.\n{_about(model)}"
+        )
+    cancel, done = threading.Event(), 0
+
+    def advance(count: int, _total: int) -> None:
+        nonlocal done
+        done = count
+
+    return cli.follow(
+        lambda: background.masks(images, model, folder, cancel=cancel, on_progress=advance),
+        cancel,
+        lambda: ("Separando o assunto", done / len(images)),
+    )
+
+
 def _progress(done: int, total: int) -> None:
     if sys.stderr.isatty():
         print(f"\r{done} de {total}", end="\n" if done == total else "", file=sys.stderr)
@@ -197,22 +307,41 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.percentual is not None and (args.exato or args.largura or args.altura):
         parser.error("use --percentual ou largura e altura, não os dois")
-    if args.saida is None and sys.stdout.isatty():
+    if args.recorte and args.bordas:
+        parser.error("use --recorte assunto ou --bordas, não os dois")
+    if args.folga is not None and not args.recorte:
+        parser.error("--folga só vale com --recorte assunto")
+    if not args.entradas and not args.baixar_modelo:
+        parser.error("informe as imagens ou use --baixar-modelo")
+    if args.entradas and args.saida is None and sys.stdout.isatty():
         parser.error("o resultado não pode ser mostrado no terminal; use --saida imagens.zip")
 
     def action() -> int:
+        model = background.MODELS[args.modelo_fundo]
+        folder = args.modelos or logic.default_models_dir()
+        if not args.entradas:
+            _download(model, folder)
+            return 0
         images = _images(args.entradas)
         _check_destination(args, images)
-        with tempfile.TemporaryDirectory(prefix="image_batch-") as folder:
-            result = logic.run_batch(images, _options(args, images), Path(folder), _progress)
-            for error in result.errors:
+        options = _keep_transparency(args, images, _options(args, images))
+        extra = {}
+        if args.baixar_modelo or (options.needs_mask and images):
+            options.validate()  # antes de baixar ou de demorar
+            if args.baixar_modelo:
+                _download(model, folder)
+            if options.needs_mask and images:
+                extra["masks"] = _masks(images, model, folder)
+        with tempfile.TemporaryDirectory(prefix="image_batch-") as output:
+            result = logic.run_batch(images, options, Path(output), _progress, **extra)
+            for error in [*result.errors, *result.warnings]:
                 print(f"Aviso: {error}", file=sys.stderr)
             if result.path is None:
                 return cli.fail("nenhuma imagem pôde ser processada.")
             _write(args, result.path)
         return 0
 
-    return cli.run(action, logic.ImageError)
+    return cli.run(action, logic.ImageError, ModelError)
 
 
 if __name__ == "__main__":

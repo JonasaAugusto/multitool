@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from .. import cli, logic
+from .. import background, cli, logic
+from .test_background import BEST, CONTENT, MODEL, reads_all
 from .test_logic import _image, _load
 
 PACKAGE = cli.__name__.rpartition(".")[0]
@@ -236,4 +237,115 @@ def test_existing_file_needs_permission(tmp_path, capsys):
 def test_wrong_usage(tmp_path, args):
     with pytest.raises(SystemExit) as stop:
         run(tmp_path / "a.png", *args, "--saida", tmp_path / "b.png")
+    assert stop.value.code == 2
+
+
+# -- assunto e fundo ---------------------------------------------------------
+@pytest.fixture
+def fake_model(tmp_path, monkeypatch):
+    """Modelo e processo de mentira; devolve o começo da linha de comando."""
+    folder = tmp_path / "modelos"
+    for model in (MODEL, BEST):
+        (folder / model.id).mkdir(parents=True)
+        (folder / model.id / model.file.name).write_bytes(CONTENT)
+    monkeypatch.setattr(background, "MODELS", {"rapido": MODEL, "melhor": BEST})
+    monkeypatch.setattr(background, "worker", reads_all)
+    return ["--modelos", folder]
+
+
+def test_background_and_subject_reach_the_logic(tmp_path, monkeypatch, fake_model):
+    seen = []
+
+    def fake_masks(images, model, folder, **_):
+        seen.append(model.id)
+        return {}
+
+    def fake_batch(paths, options, out_dir, progress=None, *, masks=None):
+        seen.append(options)
+        return logic.BatchResult(None, 0, [])
+
+    monkeypatch.setattr(background, "masks", fake_masks)
+    monkeypatch.setattr(logic, "run_batch", fake_batch)
+    args = "--recorte assunto --proporcao 4:5 --folga 12 --fundo #112233".split()
+    source, target = _image(tmp_path / "a.png"), tmp_path / "s.png"
+    assert run(source, *args, *fake_model, "--modelo-fundo", "melhor", "--saida", target) == 1
+    assert seen == [
+        "melhor",
+        logic.Options(crop="subject", aspect=(4, 5), margin=12, background="#112233"),
+    ]
+
+
+def test_transparent_photos_become_png(tmp_path, capsys, fake_model):
+    photos = [_image(tmp_path / "a.jpg"), _image(tmp_path / "b.png")]
+    before, target = [p.read_bytes() for p in photos], tmp_path / "s.zip"
+    assert run(*photos, "--fundo", "transparente", *fake_model, "--saida", target) == 0
+    err = capsys.readouterr().err
+    assert err.index("sai em PNG") < err.index("Separando o assunto")  # antes de processar
+    with zipfile.ZipFile(target) as archive:
+        assert archive.namelist() == ["a_editado.png", "b_editado.png"]
+        image = _load(archive.read("a_editado.png"))
+    assert image.getpixel((200, 10))[3] == 255 and image.getpixel((200, 190))[3] == 0
+    assert [p.read_bytes() for p in photos] == before
+
+
+@pytest.mark.parametrize("extra", [["--formato", "jpg"], []])
+def test_transparent_jpg_is_refused_before_processing(
+    tmp_path, capsys, monkeypatch, fake_model, extra
+):
+    monkeypatch.setattr(background, "masks", lambda *a, **k: pytest.fail("processou"))
+    source, target = _image(tmp_path / "a.jpg"), tmp_path / "s.jpg"
+    assert run(source, "--fundo", "transparente", *extra, *fake_model, "--saida", target) == 1
+    assert "não guarda" in capsys.readouterr().err and not target.exists()
+
+
+def test_image_that_fails_does_not_stop_the_others(tmp_path, capsys, fake_model):
+    photos = [_image(tmp_path / "a.png"), _image(tmp_path / "ruim.png")]
+    target = tmp_path / "s.zip"
+    assert run(*photos, "--recorte", "assunto", *fake_model, "--saida", target) == 0
+    assert "Aviso: ruim.png: ilegível" in capsys.readouterr().err
+    with zipfile.ZipFile(target) as archive:
+        assert archive.namelist() == ["a_editado.png"]
+
+
+def test_missing_model_is_explained_and_nothing_is_downloaded(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(background, "fetch", lambda *a: pytest.fail("baixou"))
+    source, target = _image(tmp_path / "a.png"), tmp_path / "s.png"
+    where = ["--modelos", tmp_path / "vazia"]
+    assert run(source, "--fundo", "#ffffff", *where, "--saida", target) == 1
+    err = capsys.readouterr().err
+    assert "MB" in err and "Apache-2.0" in err and "--baixar-modelo" in err
+    assert not target.exists() and not (tmp_path / "vazia").exists()
+
+
+def test_model_is_downloaded_only_when_asked(tmp_path, capsys, monkeypatch, fake_model):
+    asked = []
+
+    def fake_fetch(folder, sources, progress, cancel):
+        asked.append(folder)
+        folder.mkdir(parents=True)
+        (folder / MODEL.file.name).write_bytes(CONTENT)
+        return folder
+
+    monkeypatch.setattr(background, "fetch", fake_fetch)
+    where, target = tmp_path / "novos", tmp_path / "s.png"
+    assert run("--baixar-modelo", "--modelos", where) == 0
+    assert asked == [where / "rapido"] and "licença de teste" in capsys.readouterr().err
+    source = _image(tmp_path / "a.png")
+    assert run(source, "--fundo", "#ffffff", "--modelos", where, "--saida", target) == 0
+    assert len(asked) == 1 and target.exists()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["a.png", "--fundo", "azul"],
+        ["a.png", "--recorte", "assunto", "--bordas", 1, 1, 1, 1],
+        ["a.png", "--folga", 5, "--proporcao", "1:1"],
+        ["a.png", "--fundo", "#ffffff", "--modelo-fundo", "outro"],
+        ["--fundo", "#ffffff"],
+    ],
+)
+def test_wrong_usage_of_subject_and_background(tmp_path, args):
+    with pytest.raises(SystemExit) as stop:
+        run(*args, "--saida", tmp_path / "b.png")
     assert stop.value.code == 2
