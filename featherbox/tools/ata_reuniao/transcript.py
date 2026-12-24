@@ -54,6 +54,20 @@ class _Cue:
 _CUE_TIME = r"(?:(?:[0-9]{1,3}:)?[0-9]{1,2}:[0-9]{2}[.,][0-9]{1,3}|[0-9]{1,3}:[0-9]{1,2}:[0-9]{2})"
 _TIMING = re.compile(rf"({_CUE_TIME})\s*-->\s*({_CUE_TIME})(?![0-9:.,])(.*)", re.DOTALL)
 _BROKEN_TIMING = re.compile(r"[0-9]{1,3}[:.,;]\S*\s*-{1,3}>")
+_TEXT_TIME = r"(?:[0-9]{1,3}:)?[0-9]{1,3}:[0-9]{2}(?:[.,][0-9]{1,3})?"
+_BRACKETS = re.compile(
+    rf"[\[(]\s*({_TEXT_TIME})(?:\s*(?:-->|[-–—])\s*({_TEXT_TIME}))?\s*[\])](?:\s*[-–—](?=\s))?(.*)",
+    re.DOTALL,
+)
+# Sem colchetes, só hh:mm:ss: "14:30 - almoço" é hora do dia, não ponto da gravação.
+_BARE = re.compile(
+    r"([0-9]{1,3}:[0-9]{2}:[0-9]{2}(?:[.,][0-9]{1,3})?)(?:\s*[-–—](?=\s|$)|(?=\s|$))(.*)", re.DOTALL
+)
+_ALMOST_TIME = re.compile(r"[\[(]\s*[0-9]+:[0-9a-zA-Z:.,]*\s*[\])|]|[0-9]+:[0-9]+:[0-9]+")
+# Horário do formato editável; a pessoa, quando há, vai dentro dos colchetes.
+_MARK = re.compile(
+    rf"\[({NO_TIME}|{_TEXT_TIME})(?:\s*\|\s*([^\[\]]*))?\](.*)", re.DOTALL | re.IGNORECASE
+)
 _NUMBER = re.compile(r"[0-9]{1,9}")
 _SRT_SETTING = re.compile(r"[XY][12]:-?[0-9]+")
 _VTT_SETTING = re.compile(r"(?:vertical|line|position|size|align|region):\S+")
@@ -103,7 +117,7 @@ def parse(text: str, name: str = "") -> Transcript:
     warnings = _Warnings()
     if "\ufffd" in text:
         warnings.add("O arquivo tem caracteres ilegíveis; confira os trechos com \ufffd.")
-    cues = _read_cues(rows, kind, warnings)
+    cues = _read_txt(rows, warnings) if kind == "txt" else _read_cues(rows, kind, warnings)
     lines = _number(cues, warnings)
     if not lines:
         raise TranscriptError("Não encontrei nenhuma fala neste arquivo.")
@@ -186,7 +200,9 @@ def _kind(rows: list[str], name: str) -> str:
     first = next(row for row in rows if row)
     if first.split(None, 1)[0] == "WEBVTT" or name.lower().endswith(".vtt"):
         return "vtt"
-    return "srt"
+    if name.lower().endswith(".srt") or any(_TIMING.fullmatch(row) for row in rows):
+        return "srt"
+    return "txt"
 
 
 def _number(cues: Iterable[_Cue], warnings: _Warnings) -> tuple[Line, ...]:
@@ -209,6 +225,61 @@ def _number(cues: Iterable[_Cue], warnings: _Warnings) -> tuple[Line, ...]:
     if empty:
         warnings.add(f"Horários sem nenhum texto, deixados de fora: {empty}.")
     return tuple(lines)
+
+
+def _read_txt(rows: list[str], warnings: _Warnings) -> list[_Cue]:
+    """Cada linha é uma fala; horário sozinho na linha vale para a fala seguinte."""
+    cues: list[_Cue] = []
+    waiting: tuple[int, float | None, float | None] | None = None
+    unused = 0
+    for number, row in enumerate(rows, 1):
+        if not row:
+            continue
+        start, end, speaker, text, found = _split_time(row, number, warnings)
+        if found and not text:
+            unused += waiting is not None
+            waiting = (number, start, end)
+            continue
+        if waiting is not None:
+            if found:
+                unused += 1
+            else:
+                _, start, end = waiting
+            waiting = None
+        cues.append(_Cue(number, start, end, [text], speaker))
+    unused += waiting is not None
+    if unused:
+        warnings.add(f"Horários sem nenhum texto, deixados de fora: {unused}.")
+    return cues
+
+
+def _split_time(
+    row: str, number: int, warnings: _Warnings
+) -> tuple[float | None, float | None, str, str, bool]:
+    """Começo, fim, pessoa, texto e se havia horário no começo da linha."""
+    mark = _MARK.fullmatch(row)
+    if mark is not None and (mark[2] is not None or mark[1].lower() == NO_TIME):
+        start = None if mark[1].lower() == NO_TIME else _seconds(mark[1])
+        if start is not None or mark[1].lower() == NO_TIME:
+            return start, None, _person(mark[2] or ""), mark[3].strip(), True
+    timed = _BRACKETS.fullmatch(row)
+    if timed is not None:
+        start, end, text = _seconds(timed[1]), _seconds(timed[2] or timed[1]), timed[3]
+        if start is not None:
+            if timed[2] is None:
+                end = None
+            elif end is None or end < start:
+                warnings.add(f"Linha {number}: o fim da fala não é válido; mantive só o começo.")
+                end = None
+            return start, end, "", text.strip(), True
+    bare = _BARE.fullmatch(row)
+    if bare is not None:
+        start = _seconds(bare[1])
+        if start is not None:
+            return start, None, "", bare[2].strip(), True
+    if _ALMOST_TIME.match(row):
+        warnings.add(f"Linha {number}: não entendi o horário; a fala ficou sem horário.")
+    return None, None, "", row, False
 
 
 def _read_cues(rows: list[str], kind: str, warnings: _Warnings) -> list[_Cue]:

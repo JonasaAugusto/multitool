@@ -265,3 +265,93 @@ def test_hostile_long_line_is_read_in_one_pass(piece):
     head = "WEBVTT\n\n00:01.000 --> 00:02.000\n"
     text = piece * (1_000_000 // len(piece))
     assert said(parse(head + text)) == squeezed(text)
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        ("[00:12:03] Ana: oi", (723.0, None, "Ana: oi")),
+        ("(12:03) Ana: oi", (723.0, None, "Ana: oi")),
+        ("[75:10] oi", (4510.0, None, "oi")),
+        ("[1:02:03.5] oi", (3723.5, None, "oi")),
+        ("00:12:03 - Ana: oi", (723.0, None, "Ana: oi")),
+        ("00:12:03 oi", (723.0, None, "oi")),
+        ("[00:12:03] - Ana: oi", (723.0, None, "Ana: oi")),
+        ("[00:01.000 --> 00:05.000]  oi", (1.0, 5.0, "oi")),
+        ("[00:00:01 - 00:00:05] oi", (1.0, 5.0, "oi")),
+        ("[sem horário] oi", (None, None, "oi")),
+        ("14:30 - almoço", (None, None, "14:30 - almoço")),
+        ("a --> b", (None, None, "a --> b")),
+        ("Decisão: pague", (None, None, "Decisão: pague")),
+        ("[risos] oi", (None, None, "[risos] oi")),
+        ("- item", (None, None, "- item")),
+    ],
+)
+def test_txt_line(row, expected):
+    result = parse(row + "\n", "ata.txt")
+    assert summary(result) == [expected]
+    assert (result.kind, result.warnings) == ("txt", ())
+    assert result.lines[0].speaker == ""
+
+
+def test_txt_without_time_has_one_line_per_row():
+    result = parse("Primeira fala\n\nDecisão: pague\r\nTerceira")
+    assert summary(result) == [
+        (None, None, "Primeira fala"),
+        (None, None, "Decisão: pague"),
+        (None, None, "Terceira"),
+    ]
+
+
+def test_txt_time_alone_belongs_to_the_next_line():
+    result = parse("00:00:05\nAna: oi\nsem marca\n[00:00:09]\n[00:00:10] fim\n00:00:20\n")
+    assert summary(result) == [
+        (5.0, None, "Ana: oi"),
+        (None, None, "sem marca"),
+        (10.0, None, "fim"),
+    ]
+    assert result.warnings == ("Horários sem nenhum texto, deixados de fora: 2.",)
+
+
+@pytest.mark.parametrize(
+    "row", ["[00:99:03] oi", "(12:7x) oi", "00:12:99 - oi", "[1:2:3:4] oi", "[00:99:03 | Ana] oi"]
+)
+def test_txt_broken_time_keeps_the_whole_row(row):
+    result = parse("abertura\n" + row)
+    assert summary(result)[1] == (None, None, row)
+    assert "Linha 2" in result.warnings[0]
+
+
+def test_txt_time_going_back_keeps_the_order():
+    result = parse("[00:00:09] a\n[00:00:03] b\n[00:00:04] c")
+    assert [line.start for line in result.lines] == [9.0, 3.0, 4.0]
+    assert len(result.warnings) == 1 and "Linha 2" in result.warnings[0]
+
+
+def test_txt_with_the_person_inside_the_mark():
+    result = parse("[00:00:09 | Ana Souza] oi\n[00:00:10] Bia: olá")
+    assert [(line.speaker, line.text) for line in result.lines] == [
+        ("Ana Souza", "oi"),
+        ("", "Bia: olá"),
+    ]
+    assert result.speakers == ("Ana Souza",)
+
+
+def test_format_comes_from_the_content():
+    assert parse(SRT, "nota.txt").kind == "srt"
+    assert parse(VTT, "nota.txt").kind == "vtt"
+    assert parse("oi", "a.srt").kind == "srt"
+    assert said(parse("oi\n\ntudo bem", "a.srt")) == "oitudobem"
+
+
+def test_every_character_said_survives_in_the_three_formats():
+    speech = ["Olá, tudo bem?", "Decisão: pague R$ 10 --> hoje", "42", "“fim” (de) [verdade] ção!"]
+    times = [(f"00:00:0{i}", f"00:00:0{i + 1}") for i in range(1, 5)]
+    pairs = list(zip(times, speech, strict=True))
+    files = [
+        "\n".join(f"[{start}] {text}" for (start, _), text in pairs),
+        "\n".join(f"{i}\n{a},000 --> {b},000\n{t}\n" for i, ((a, b), t) in enumerate(pairs, 1)),
+        "WEBVTT\n\n" + "\n".join(f"{a}.000 --> {b}.000\n{t}\n" for (a, b), t in pairs),
+    ]
+    for content in files:
+        assert said(parse(content)) == squeezed("".join(speech))
