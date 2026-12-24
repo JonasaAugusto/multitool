@@ -69,16 +69,19 @@ que iria à DeepSeek; só **Enviar agora** envia.
   o mesmo de qualquer outro: revisão, prévia e aprovação. Não há opção que gere e rode.
 - **O comando gerado pode estar errado.** O risco mostrado é o maior entre o da IA e o da verificação
   local, e nenhum dos dois garante que ele é seguro. Leia antes de usar.
-- O que faltar na descrição fica como lacuna, por exemplo `<PASTA>`. Enquanto houver lacuna da geração no
-  texto, os botões de rodar só avisam. Sinais de `<` e `>` dos seus próprios comandos não contam.
-- Copiar um comando gerado que tenha risco alto, lacuna ou parte não avaliada mostra o aviso e pergunta
-  antes.
+- O que faltar na descrição fica como lacuna, por exemplo `<PREENCHER_PASTA>`. Enquanto houver uma no texto,
+  os botões de rodar e o `rodar` da linha de comando só avisam, também depois de salvar e reabrir. Outros
+  usos de `<` e `>` (redirecionamento, XML, HTML) não contam.
+- Um `<NOME>` em maiúsculas que a IA escreveu sem declarar também vira lacuna, a não ser que pareça XML ou
+  HTML. Num redirecionamento como `sort <ENTRADA> SAIDA.TXT` isso é engano: escreva o nome no lugar.
+- Copiar pelo botão um comando de risco alto, com lacuna ou com parte não avaliada mostra o aviso e pergunta
+  antes. Vale para qualquer comando da biblioteca, gerado ou seu, pela verificação local.
 - Caminho, endereço ou e-mail que está no comando e não na descrição é apontado, porque a IA pode ter
   inventado. Outros valores inventados, como um nome de serviço, não são percebidos.
 - Comando vazio, com caractere invisível, com mais de 8.000 caracteres ou de outro terminal é recusado.
 - Se o editor tem algo não salvo, a tela pergunta antes de trocar. Se você negar, o comando fica à parte.
-- A ligação com a geração dura enquanto o app está aberto. Depois de reabri-lo, um comando salvo com lacuna
-  é tratado como os outros, com a mesma aprovação.
+- O risco dado pela IA na geração vale enquanto a tela existir. Depois de reabrir o app, a pergunta ao copiar
+  usa só a verificação local.
 
 Senhas, chaves e tokens reconhecidos na descrição, inclusive em frases como "a senha é ...", são sempre
 trocados por marcadores. O marcador fica no comando, como lacuna, e quem escreve o valor é você. Dados
