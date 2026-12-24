@@ -1,4 +1,5 @@
 import asyncio
+import os
 import time
 
 import pytest
@@ -29,6 +30,28 @@ def test_dpapi_roundtrip_and_key_reuse(tmp_path):
     key = load_or_create_data_key(path, protector)
     assert load_or_create_data_key(path, protector) == key
     assert key not in path.read_bytes()
+
+
+def test_new_key_reaches_the_disk_before_and_after_getting_its_name(tmp_path, monkeypatch):
+    """O banco nasce logo depois: sem a chave no disco, uma queda de energia o deixaria ilegível."""
+    path, steps = tmp_path / "chave.dpapi", []
+    fsync, replace = os.fsync, os.replace
+
+    def flushed(handle):
+        fsync(handle)
+        steps.append(("disco", os.fstat(handle).st_size))
+
+    def renamed(source, target):
+        replace(source, target)
+        steps.append(("nome", os.path.getsize(target)))
+
+    monkeypatch.setattr(os, "fsync", flushed)
+    monkeypatch.setattr(os, "replace", renamed)
+    load_or_create_data_key(path, DpapiProtector())
+    size = path.stat().st_size
+    assert size and steps == [("disco", size), ("nome", size), ("disco", size)]
+    load_or_create_data_key(path, DpapiProtector())
+    assert len(steps) == 3  # a chave que já existe só é lida
 
 
 def test_unreadable_key_is_never_overwritten(tmp_path):

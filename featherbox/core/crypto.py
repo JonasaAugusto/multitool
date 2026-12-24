@@ -17,6 +17,8 @@ from typing import Protocol
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
+from featherbox_kit.files import flush_to_disk
+
 SCRYPT_N = 2**17
 SCRYPT_R = 8
 SCRYPT_P = 1
@@ -100,7 +102,11 @@ def load_or_create_data_key(path: Path, protector: KeyProtector) -> bytes:
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(path.name + ".part")
     partial.write_bytes(protector.protect(key))
+    # O banco é criado logo depois e não abre sem esta chave: ela precisa chegar ao disco antes, o
+    # conteúdo e também o nome final.
+    flush_to_disk(partial)
     os.replace(partial, path)
+    flush_to_disk(path)
     return key
 
 

@@ -92,6 +92,13 @@ def exclusive(target: Path, *, timeout: float = 5.0) -> Iterator[None]:
         _release(handle, lock)
 
 
+def flush_to_disk(path: Path) -> None:
+    """Espera ``path`` chegar ao disco: antes disso, uma queda de energia pode deixá-lo vazio."""
+    # Aberto para escrita porque o Windows só descarrega assim; o conteúdo não muda.
+    with open(path, "rb+") as file:
+        os.fsync(file.fileno())
+
+
 def patiently[T](action: Callable[[], T], path: Path) -> T:
     """Executa ``action``, insistindo por um instante se o Windows negar o acesso a ``path``.
 
