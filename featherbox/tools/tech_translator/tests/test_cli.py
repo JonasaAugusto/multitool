@@ -8,8 +8,7 @@ import pytest
 from featherbox_kit.ai import Usage
 
 from .. import cli, logic
-from .test_blocks import CPF, EMAIL, SECRET, Translator, long_text, swap
-from .test_logic import REPLY, ChatOnly
+from .test_logic import CPF, EMAIL, REPLY, SECRET, ChatOnly, Translator, long_text, swap
 
 TEXT = "Roll back the deploy.\nThen open a pull request."
 OUTPUT = f"{REPLY}\n".encode()

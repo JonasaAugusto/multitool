@@ -74,7 +74,9 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
         if args.ver_envio:
             show_sending(logic.preview(job))
             return 0
-        result = asyncio.run(logic.run(client_or_env(client), args.modelo, job, on_start=progress))
+        result = asyncio.run(
+            logic.translate(client_or_env(client), args.modelo, job, on_start=progress)
+        )
         for warning in result.warnings:
             print(f"Aviso: {warning}", file=sys.stderr)
         cli.write_output(args, result.text if result.text.endswith("\n") else f"{result.text}\n")
