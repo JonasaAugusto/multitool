@@ -187,10 +187,11 @@ def test_example_that_hangs_is_pointed_out():
     assert caught.value.index == 2
 
 
-def test_each_example_has_its_own_time(monkeypatch):
-    monkeypatch.setattr(tester, "SECONDS", 1.0)
-    examples = Examples(tuple(f"texto {number}" for number in range(100)))
-    assert not tester.check("texto", examples).failures  # só as pausas já passam de 1 segundo
+def test_each_example_has_its_own_time():
+    examples = Examples(tuple(f"texto {number}" for number in range(tester.MAX_EXAMPLES)))
+    start = time.monotonic()
+    assert not tester.check("texto", examples).failures
+    assert time.monotonic() - start > tester.SECONDS  # só as pausas já passam do limite de um
 
 
 def test_too_many_examples():
