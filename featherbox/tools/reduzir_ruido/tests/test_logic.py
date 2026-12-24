@@ -4,6 +4,7 @@ import os
 import threading
 import time
 import wave
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -213,6 +214,37 @@ def test_sample_is_short_and_fits_two_speakers(tmp_path):
 def test_strength_out_of_range(pair, tmp_path, strength):
     with pytest.raises(logic.NoiseError, match="0 a 100"):
         logic.mix_sample(*pair[:2], strength, 0, 1, tmp_path / "ouvir.wav")
+
+
+# -- conferência do resultado --
+def saved(name: str, duration: float, *streams):
+    audio = logic.Audio(Path("original.f32"), 2, 60 * 48_000, track(start=0.5), None)
+    original = info(name, "mp4", *([track("video")] if name == "a.mp4" else []), audio.stream)
+    audio = replace(audio, info=original)
+    logic._check(audio, info("b", "mp4", *streams, duration=duration))
+
+
+def test_good_results_pass():
+    saved("a.mp4", 60.02, track("video"), track(start=0.479))
+    saved("a.mp4", 60, track("video", start=1.4), track(start=1.9))
+    saved("a.mp3", 60.04, track())
+
+
+@pytest.mark.parametrize(
+    "name, duration, streams, reason",
+    [
+        ("a.mp4", 60, (track("video"), track(start=0.56)), "sincronia"),
+        ("a.mp4", 60, (track("video"), track(start=0.44)), "sincronia"),
+        ("a.mp4", 60, (track("video"), track(start=0.5, channels=1)), "canais"),
+        ("a.mp4", 60, (track(start=0.5),), "sem o vídeo"),
+        ("a.mp4", 59, (track("video"), track(start=0.5)), "duração"),
+        ("a.mp3", 59.8, (track(),), "duração"),
+        ("a.mp3", 60.2, (track(),), "duração"),
+    ],
+)
+def test_bad_results_are_refused(name, duration, streams, reason):
+    with pytest.raises(logic.NoiseError, match=reason):
+        saved(name, duration, *streams)
 
 
 # -- alvos do processo separado ----------------------------------------------

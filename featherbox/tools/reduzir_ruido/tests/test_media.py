@@ -7,14 +7,17 @@ instante dele é comparado com o do primeiro quadro do vídeo.
 import functools
 import hashlib
 import json
+import re
 import subprocess
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from featherbox_kit import media
+from featherbox_kit.files import saving_to
 
 from .. import logic
 
@@ -118,7 +121,7 @@ def test_disguised_list_is_not_followed(tmp_path):
 
 
 def test_cancel_during_extraction(tmp_path):
-    file = sound(tmp_path / "a.wav", source=click(2, 600))
+    file = sound(tmp_path / "a.wav", source="anullsrc=cl=stereo:r=48000:d=600")
     cancel, status = threading.Event(), logic.Status()
     real = media.run
 
@@ -175,30 +178,37 @@ def video(path: Path, *extra, video_delay: float = 0, sound_delay: float = 0) ->
     return path
 
 
-def first_frame(path: Path, stream: str) -> float:
-    """Instante do primeiro quadro decodificado."""
-    command = [TOOLS.ffprobe, "-v", "error", "-select_streams", stream, "-of", "json"]
-    command += ["-read_intervals", "%+#60", "-show_entries", "frame=pts_time", str(path)]
-    found = json.loads(subprocess.run(command, check=True, capture_output=True).stdout)
-    return float(found["frames"][0]["pts_time"])
-
-
 def click_after_image(path: Path) -> float:
-    """Segundos entre o primeiro quadro do vídeo e o estalo."""
+    """Segundos entre o primeiro quadro do vídeo e o estalo, com o som e a imagem decodificados."""
+    command = [TOOLS.ffprobe, "-v", "error", "-read_intervals", "%+#120", "-of", "json"]
+    command += ["-show_entries", "frame=media_type,pts_time", str(path)]
+    found = json.loads(subprocess.run(command, check=True, capture_output=True).stdout)
+    first = {}
+    for frame in found["frames"]:
+        first.setdefault(frame["media_type"], float(frame["pts_time"]))
     raw = ffmpeg("-i", path, "-map", "0:a:0", "-ac", 1, "-ar", RATE, "-f", "f32le", "-")
-    place = onset(np.frombuffer(raw, "<f4")) / RATE
-    return first_frame(path, "a:0") + place - first_frame(path, "v:0")
+    return first["audio"] + onset(np.frombuffer(raw, "<f4")) / RATE - first["video"]
 
 
-def picture(path: Path) -> bytes:
-    """Resumo de cada pacote de vídeo, sem recodificar nem descartar nada."""
-    return ffmpeg("-i", path, "-map", "0:V:0", "-c", "copy", "-copyinkf", "-f", "md5", "-")
+def picture(path: Path) -> tuple[list[str], list[float]]:
+    """Resumo e instante de cada pacote de vídeo, sem recodificar nem descartar nada."""
+    command = ("-copyts", "-i", path, "-map", "0:V:0", "-c", "copy", "-copyinkf")
+    text = ffmpeg(*command, "-f", "framemd5", "-").decode()
+    base = 1 / int(re.search(r"#tb 0: 1/(\d+)", text)[1])
+    rows = [line.split(",") for line in text.splitlines() if not line.startswith("#")]
+    # Entre os campos: 2 é o instante em que o quadro aparece e 5, o resumo do conteúdo.
+    return [row[5].strip() for row in rows], [
+        (int(row[2]) - int(rows[0][2])) * base for row in rows
+    ]
 
 
-def picture_times(path: Path) -> list[float]:
-    info = media.probe(TOOLS, path)
-    times = [time for time, _ in media.packets(TOOLS, path, info.video)]
-    return [time - times[0] for time in times]
+def same_picture(first: Path, second: Path) -> bool:
+    (content, times), (other_content, other_times) = picture(first), picture(second)
+    return (
+        bool(content)
+        and content == other_content
+        and times == pytest.approx(other_times, abs=0.0011)
+    )
 
 
 def treat(file: Path, folder: Path, output: Path, strength: float = 100, **options):
@@ -214,8 +224,7 @@ def test_sound_stays_in_sync_and_the_picture_is_the_same(tmp_path, suffix, delay
     before, output = digest(file), tmp_path / f"b{suffix}"
     result = treat(file, tmp_path, output)
     assert abs(click_after_image(output) - click_after_image(file)) <= 0.005
-    assert picture(output) == picture(file)
-    assert picture_times(output) == pytest.approx(picture_times(file), abs=0.0011)
+    assert same_picture(file, output)
     old, new = media.probe(TOOLS, file), media.probe(TOOLS, output)
     assert new.audios[0].channels == 2 and new.audios[0].sample_rate == RATE
     assert abs(new.duration - old.duration) <= 0.05
@@ -230,7 +239,7 @@ def test_video_that_begins_between_keyframes(tmp_path):
     file.write_bytes(data[len(data) // 188 // 4 * 188 :])
     output = tmp_path / "b.ts"
     treat(file, tmp_path, output)
-    assert picture(output) == picture(file)
+    assert same_picture(file, output)
     assert abs(click_after_image(output) - click_after_image(file)) <= 0.005
 
 
@@ -297,8 +306,22 @@ def test_other_containers_become_mkv(tmp_path):
     assert logic.output_suffixes(media.probe(TOOLS, file)) == (".mkv",)
     output = tmp_path / "b.mkv"
     treat(file, tmp_path, output)
-    assert picture(output) == picture(file)
+    assert same_picture(file, output)
     assert abs(click_after_image(output) - click_after_image(file)) <= 0.005
+
+
+def test_sound_out_of_place_is_not_saved(tmp_path):
+    """Um erro de verdade na remontagem é percebido, e o destino não aparece."""
+    file = video(tmp_path / "a.ts", sound_delay=0.476)
+    audio = logic.extract(file, tmp_path)
+    wrong = replace(audio, stream=replace(audio.stream, start=audio.stream.start - 0.476))
+    with pytest.MonkeyPatch.context() as patch:
+        right = logic._check
+        patch.setattr(logic, "_check", lambda _audio, saved: right(audio, saved))
+        with pytest.raises(logic.NoiseError, match="sincronia"):
+            with saving_to(tmp_path / "b.ts") as partial:
+                logic.export(wrong, audio.path, 100, partial)
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["a.ts", "original.f32"]
 
 
 # -- áudio sem vídeo --

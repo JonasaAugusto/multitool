@@ -481,8 +481,38 @@ def export(
             write = _export_video if audio.info.video else _export_audio
             update = _progress(status, "Gravando")
             notes = write(audio, raw, layout, partial, tools, update, cancel)
-        duration = media.probe(tools, partial, cancel).duration
-    return Result(partial, duration, notes)
+        _progress(status, "Conferindo")
+        saved = media.probe(tools, partial, cancel)
+        _check(audio, saved)
+        status.fraction = 1.0
+    return Result(partial, saved.duration, notes)
+
+
+def _check(audio: Audio, saved: media.Info) -> None:
+    """Recusa um resultado com outros canais, incompleto ou com o som fora do lugar."""
+    old, expected = audio.info, audio.samples / dsp.RATE
+    if len(saved.audios) != 1 or saved.audios[0].channels != audio.channels:
+        raise NoiseError("O resultado saiu com outro número de canais e foi descartado.")
+    sound = saved.audios[0]
+    # O codificador completa o último bloco e pode anunciar o início um bloco antes.
+    block = 1_024 / (sound.sample_rate or dsp.RATE)
+    if old.video is None:
+        wrong = abs(saved.duration - expected) > 0.05 + 2 * block
+    else:
+        if saved.video is None:
+            raise NoiseError("O resultado saiu sem o vídeo e foi descartado.")
+        before = audio.stream.start - old.video.start
+        if abs(sound.start - saved.video.start - before) > 0.03 + block:
+            raise NoiseError(
+                "O som saiu fora de sincronia com o vídeo; o resultado foi descartado."
+            )
+        # Cada contêiner conta o último quadro de um jeito, e uma faixa que saiu podia ser a mais
+        # longa: a folga aqui só pega um resultado cortado.
+        wrong = saved.duration < expected - 0.5 or saved.duration > old.duration + 0.5
+        if len(old.audios) == 1 and all(s.kind in ("video", "audio") for s in old.streams):
+            wrong = wrong or saved.duration < old.duration - 0.5
+    if wrong:
+        raise NoiseError("O resultado saiu com outra duração e foi descartado.")
 
 
 def _sound_size(audio: Audio) -> int:
