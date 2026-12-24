@@ -105,10 +105,14 @@ Pela linha de comando, com a DeepSeek e a chave na variável de ambiente `DEEPSE
 
 ```text
 python -m code_explainer.cli rotina.sql --linguagem SQL --uso
-python -m code_explainer.cli - --saida explicacao.txt < rotina.sql
+python -m code_explainer.cli - --saida explicacao.txt --sim < rotina.sql
 python -m code_explainer.cli rotina.sql --ver-envio
 python -m code_explainer.cli rotina.sql --pergunta "Quando o saldo fica negativo?"
 ```
+
+Antes de enviar, o comando mostra no terminal as instruções e o texto exatos, já mascarados, e só envia se
+você responder `s`. Sem ninguém no terminal, como num script ou com a entrada redirecionada, nada sai sem
+`--sim`, que dispensa a prévia e a pergunta.
 
 `--ver-envio` mostra o que sairia, sem enviar nem pedir chave; só os códigos dos marcadores, sorteados,
 mudam no envio seguinte. Com blocos sem resposta, o relatório sai assim mesmo e o código de saída é 1.

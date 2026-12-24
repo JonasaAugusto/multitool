@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from featherbox_kit import cli_ai
 from featherbox_kit.ai import ChatResult, Usage
 
 from .. import cli, logic
@@ -15,6 +16,11 @@ from .test_logic import CODE, REPLY, SECRET, Blocks, ChatOnly, long_code
 REPORT = logic.render(logic.parse(REPLY, tuple(CODE.split("\n")))) + "\n"
 PACKAGE = cli.__name__.rpartition(".")[0]
 ROOT = Path(__file__).parents[PACKAGE.count(".") + 2]
+
+
+def run(args, client=None):
+    """Como num script, com --sim. A pergunta antes do envio tem um teste próprio, no fim."""
+    return cli.main([*args, "--sim"], client)
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +42,7 @@ def client():
 
 
 def test_prints_only_the_report(source, client, capsysbinary):
-    assert cli.main([source, "--linguagem", "Python"], client) == 0
+    assert run([source, "--linguagem", "Python"], client) == 0
     out, err = capsysbinary.readouterr()
     assert out == REPORT.encode() and err == b""
     sent = client.calls[0][0][1]["content"]
@@ -45,7 +51,7 @@ def test_prints_only_the_report(source, client, capsysbinary):
 
 def test_standard_input_model_and_usage(monkeypatch, client, capsysbinary):
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(CODE.encode()), "cp1252"))
-    assert cli.main(["-", "--modelo", "outro", "--uso"], client) == 0
+    assert run(["-", "--modelo", "outro", "--uso"], client) == 0
     out, err = capsysbinary.readouterr()
     assert out == REPORT.encode() and client.calls[0][1] == "outro"
     assert "entrada 10, saída 5, total 15" in err.decode("utf-8")
@@ -53,7 +59,7 @@ def test_standard_input_model_and_usage(monkeypatch, client, capsysbinary):
 
 def test_lines_without_explanation_are_reported(source, capsys):
     reply = {"linhas": [{"inicio": 1, "explicacao": "Define x."}]}
-    assert cli.main([source], ChatOnly(json.dumps(reply))) == 0
+    assert run([source], ChatOnly(json.dumps(reply))) == 0
     out, err = capsys.readouterr()
     assert "(sem explicação)" in out and "2 linhas sem explicação: 3 a 4." in err
 
@@ -61,10 +67,10 @@ def test_lines_without_explanation_are_reported(source, capsys):
 def test_existing_file_is_refused_before_sending(source, client, tmp_path, capsys):
     target = tmp_path / "explicacao.txt"
     target.write_text("meu")
-    assert cli.main([source, "--saida", str(target)], client) == 1
+    assert run([source, "--saida", str(target)], client) == 1
     assert target.read_text() == "meu" and not client.calls
     assert "--substituir" in capsys.readouterr().err
-    assert cli.main([source, "--saida", str(target), "--substituir"], client) == 0
+    assert run([source, "--saida", str(target), "--substituir"], client) == 0
     assert target.read_bytes() == REPORT.encode() and capsys.readouterr().out == ""
 
 
@@ -73,7 +79,7 @@ def test_input_errors_send_nothing(tmp_path, client, capsys):
     empty.write_text(" \n")
     latin.write_bytes(b"# a\xe7\xe3o")
     for file, expected in ((empty, "Cole"), (latin, "UTF-8"), (tmp_path / "nada", "ler")):
-        assert cli.main([str(file)], client) == 1
+        assert run([str(file)], client) == 1
         out, err = capsys.readouterr()
         assert out == "" and err.startswith("Erro: ") and expected in err
     assert not client.calls
@@ -81,7 +87,7 @@ def test_input_errors_send_nothing(tmp_path, client, capsys):
 
 def test_bad_reply(source, tmp_path, capsys):
     target = tmp_path / "explicacao.txt"
-    assert cli.main([source, "--saida", str(target)], ChatOnly('{"a": 1}')) == 1
+    assert run([source, "--saida", str(target)], ChatOnly('{"a": 1}')) == 1
     assert "formato inesperado" in capsys.readouterr().err and not target.exists()
 
 
@@ -106,10 +112,10 @@ def test_help_warns_about_sending(capsys):
 def test_preview_equals_what_is_sent_and_needs_no_key(tmp_path, capsysbinary, extra):
     file = tmp_path / "longo.py"
     file.write_text(f'token = "{SECRET}"\n' + long_code(), encoding="utf-8")
-    assert cli.main([str(file), "--ver-envio", *extra]) == 0
+    assert run([str(file), "--ver-envio", *extra]) == 0
     out, err = capsysbinary.readouterr()
     client = Blocks() if not extra else ChatOnly('{"resposta": "Nada.", "linhas": [1]}')
-    assert cli.main([str(file), *extra], client) == 0
+    assert run([str(file), *extra], client) == 0
     sent = client.sent if not extra else [client.calls[0][0]]
     texts = [messages[1]["content"] for messages in sent]
     if len(texts) > 1:
@@ -127,7 +133,7 @@ def test_failed_block_is_an_error_but_keeps_the_rest(tmp_path, capsys):
     file = tmp_path / "longo.py"
     file.write_text(long_code(), encoding="utf-8")
     client = Blocks({2: ChatResult("{}", "m", "length", Usage(1, 1, 2))})
-    assert cli.main([str(file)], client) == 1
+    assert run([str(file)], client) == 1
     out, err = capsys.readouterr()
     assert "nota 420" in out and "Pedido 2 de 3" in err
     assert "Linhas 151 a 300 sem resposta" in err and "explicação incompleta" in err
@@ -135,7 +141,7 @@ def test_failed_block_is_an_error_but_keeps_the_rest(tmp_path, capsys):
 
 def test_question_only(source, capsys):
     client = ChatOnly('{"resposta": "Imprime.", "linhas": [4, 99]}', Usage(10, 5, 15))
-    assert cli.main([source, "--pergunta", "O que faz?", "--uso"], client) == 0
+    assert run([source, "--pergunta", "O que faz?", "--uso"], client) == 0
     out, err = capsys.readouterr()
     assert len(client.calls) == 1 and "Imprime." in out and "4 |     print(x)" in out
     assert "LINHA A LINHA" not in out and "não existem: 99" in err
@@ -143,5 +149,20 @@ def test_question_only(source, capsys):
 
 
 def test_empty_question_sends_nothing(source, client, capsys):
-    assert cli.main([source, "--pergunta", " "], client) == 1
+    assert run([source, "--pergunta", " "], client) == 1
     assert "Escreva a pergunta" in capsys.readouterr().err and not client.calls
+
+
+@pytest.mark.parametrize("extra", [[], ["--pergunta", "O que faz?"]])
+@pytest.mark.parametrize("typed,sent", [("s\n", True), ("\n", False), (None, False)])
+def test_nothing_leaves_without_a_yes(source, extra, monkeypatch, capsys, typed, sent):
+    """``None``: ninguém no terminal, como num script sem --sim."""
+    client = ChatOnly('{"resposta": "Imprime.", "linhas": [4]}' if extra else json.dumps(REPLY))
+    monkeypatch.setattr(cli_ai, "someone_is_there", lambda: typed is not None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(typed or "s\n"))
+    assert cli.main([source, *extra], client) == (0 if sent else 1)
+    out, err = capsys.readouterr()
+    assert len(client.calls) == sent and bool(out) == sent
+    assert ("[s/N]" in err) == (typed is not None) and ("nada foi enviado" in err) != sent
+    if sent:  # o que foi mostrado é o que saiu
+        assert all(message["content"] in err for message in client.calls[0][0])

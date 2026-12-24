@@ -10,8 +10,10 @@ from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
 from featherbox_kit.cli_ai import (
     add_ai,
+    add_confirmation,
     add_preview,
     client_or_env,
+    confirm_sending,
     deepseek_client,
     show_sending,
     show_usage,
@@ -33,6 +35,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     add_ai(parser, "o código, a linguagem e a pergunta")
     add_preview(parser)
+    add_confirmation(parser)
     cli.add_output(parser)
     return parser
 
@@ -49,9 +52,11 @@ def _explain(args: argparse.Namespace, client: AIClient | None, code: str) -> No
         return
     # Antes do envio, para não gastar tokens com um resultado que não poderia ser gravado.
     cli.check_output(args)
+    ready = client_or_env(client)
+    confirm_sending(request.sending(), yes=args.sim)
     result = asyncio.run(
         logic.explain(
-            client_or_env(client),
+            ready,
             args.modelo,
             request,
             on_progress=lambda number, total: _warn(f"Pedido {number} de {total}"),
@@ -73,7 +78,9 @@ def _ask(args: argparse.Namespace, client: AIClient | None, code: str) -> None:
         show_sending(question.sending())
         return
     cli.check_output(args)
-    answer = asyncio.run(followup.ask(client_or_env(client), args.modelo, question))
+    ready = client_or_env(client)
+    confirm_sending(question.sending(), yes=args.sim)
+    answer = asyncio.run(followup.ask(ready, args.modelo, question))
     if args.uso:
         show_usage(answer.usage, answer.model)
     _warn(*(f"Aviso: {warning}" for warning in answer.warnings))
