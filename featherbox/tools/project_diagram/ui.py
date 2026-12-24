@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable, Coroutine, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,8 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGraphicsView,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPlainTextEdit,
     QSpinBox,
     QTabWidget,
@@ -23,11 +26,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from featherbox_kit.ai import AIError
 from featherbox_kit.qt import dialogs
+from featherbox_kit.qt.ai_panel import AIPanel
 from featherbox_kit.qt.widgets import Card, SaveButton, StatusLabel, ToolPage, button, muted, row
 
-from . import logic, render, scan
+from . import arrange, logic, render, scan
 
 _FORMATS = (
     ("md", "Markdown com Mermaid (.md)"),
@@ -35,6 +38,29 @@ _FORMATS = (
     ("svg", "Imagem SVG"),
     ("png", "Imagem PNG"),
 )
+_TABS = {"pasta": 0, "pasta-ia": 1, "texto": 2}
+_NAMES_PRIVACY = (
+    "Vão à DeepSeek só os nomes marcados na lista, depois da prévia e do seu clique em “Enviar "
+    "agora”. O conteúdo dos arquivos, o nome da pasta escolhida e o caminho dela neste computador "
+    "não são enviados."
+)
+_TEXT_PRIVACY = (
+    "Vai à DeepSeek só o texto desta caixa, depois da prévia e do seu clique em “Enviar agora”. "
+    "Nada das abas de pastas é enviado."
+)
+_WAITING = "Aguardando a DeepSeek…"
+
+
+_DIRECTIONS = (
+    ("Orientação automática", ""),
+    ("De cima para baixo", "TD"),
+    ("Da esquerda para a direita", "LR"),
+)
+
+
+def _reason(error: Exception) -> str:
+    known = isinstance(error, logic.DiagramError)
+    return str(error) if known else "Falha ao ler a pasta."
 
 
 class _View(QGraphicsView):
@@ -53,17 +79,23 @@ class DiagramPage(ToolPage):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(ctx, parent)
         self.task: asyncio.Task | None = None
+        self._reading: object | None = None
         self.graph: logic.Graph | None = None
         self.folder: Path | None = None
+        self.names: scan.ScanResult | None = None  # o que foi lido na aba com IA
+        self.notes = ""
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_folder(), "De uma pasta")
+        self.tabs.addTab(self._build_names(), "De uma pasta (IA)")
         self.tabs.addTab(self._build_text(), "De uma descrição (IA)")
         self.body.addWidget(self.tabs)
         self.status = StatusLabel()
         self.body.addWidget(self.status)
 
         result = Card("Diagrama")
+        self.notice = StatusLabel()
+        result.body.addWidget(self.notice)
         self.view = _View()
         self.view.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
@@ -74,6 +106,12 @@ class DiagramPage(ToolPage):
         self.real = button("Tamanho real")
         self.real.clicked.connect(self.view.resetTransform)
         result.body.addLayout(row(self.fit, self.real, muted("Ctrl + roda do mouse amplia.")))
+        self.report = QPlainTextEdit()
+        self.report.setReadOnly(True)
+        self.report.setTabChangesFocus(True)
+        self.report.setAccessibleName("Conferência do diagrama")
+        self.report.setMinimumHeight(160)
+        result.body.addWidget(self.report)
         self.code = QPlainTextEdit()
         self.code.setReadOnly(True)
         self.code.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
@@ -96,13 +134,17 @@ class DiagramPage(ToolPage):
         self._show(None)
 
     def apply_params(self, params: dict[str, Any]) -> None:
-        index = {"pasta": 0, "texto": 1}.get(params.get("modo"))
-        if index is not None:
-            self.tabs.setCurrentIndex(index)
+        mode = params.get("modo")
+        if isinstance(mode, str) and mode in _TABS:
+            self.tabs.setCurrentIndex(_TABS[mode])
         if isinstance(params.get("descricao"), str):
             # Só preenche: o envio continua dependendo do clique.
             self.description.setPlainText(params["descricao"])
-            self.tabs.setCurrentIndex(1)
+            self.tabs.setCurrentIndex(_TABS["texto"])
+
+    def shutdown(self) -> None:
+        for panel in (self.names_ai, self.text_ai):
+            panel.shutdown()
 
     # -- pasta --------------------------------------------------------------
     def _build_folder(self) -> QWidget:
@@ -145,6 +187,7 @@ class DiagramPage(ToolPage):
                 "node_modules, .venv e build são sempre ignoradas."
             )
         )
+        layout.addStretch(1)
         return tab
 
     def choose_folder(self) -> None:
@@ -154,7 +197,9 @@ class DiagramPage(ToolPage):
 
     def set_folder(self, folder: Path) -> None:
         self.folder = folder
-        self.folder_label.setText(str(folder))
+        for label in (self.folder_label, self.names_folder):
+            label.setText(str(folder))
+        self._forget_names()
         self.status.clear()
 
     def generate_from_folder(self) -> None:
@@ -170,13 +215,14 @@ class DiagramPage(ToolPage):
             "extra": self.extra.text(),
             "direction": self.folder_direction.currentData(),
         }
-        self._busy("Lendo a pasta…")
+        self.scan_button.setEnabled(False)
+        self.status.show_message("Lendo a pasta…", "busy")
         self.task = self.ctx.run_async(
             asyncio.to_thread(scan.scan, folder, **options), self._scanned, self._failed
         )
 
     def _scanned(self, result: scan.ScanResult) -> None:
-        self._idle()
+        self.scan_button.setEnabled(True)
         self._show(result.graph)
         text = f"{result.folders} pasta(s) e {result.files} arquivo(s)."
         if result.truncated:
@@ -185,6 +231,175 @@ class DiagramPage(ToolPage):
             )
         else:
             self.status.show_message(text, "ok")
+
+    # -- pasta com IA --------------------------------------------------------
+    def _build_names(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        choose = button("Escolher pasta…", icon="folder")
+        choose.clicked.connect(self.choose_folder)
+        self.names_folder = muted("Nenhuma pasta escolhida.")
+        layout.addLayout(row(choose))
+        layout.addWidget(self.names_folder)
+        form = QFormLayout()
+        self.names_depth = QSpinBox()
+        self.names_depth.setRange(1, 10)
+        self.names_depth.setValue(3)
+        self.names_extra = QLineEdit()
+        self.names_extra.setPlaceholderText("Ex.: clientes/, *.pdf")
+        self.names_direction = QComboBox()
+        for label, value in _DIRECTIONS:
+            self.names_direction.addItem(label, value)
+        form.addRow("Profundidade", self.names_depth)
+        form.addRow("Ignorar também", self.names_extra)
+        form.addRow("Orientação", self.names_direction)
+        layout.addLayout(form)
+        self.names_files = QCheckBox("Incluir arquivos")
+        self.names_files.setChecked(True)
+        self.read_button = button("Ler nomes")
+        self.read_button.clicked.connect(self.read_names)
+        layout.addLayout(row(self.names_files, self.read_button))
+        self.names_status = StatusLabel()
+        layout.addWidget(self.names_status)
+        self.names_list = QListWidget()
+        self.names_list.setAccessibleName("Nomes que podem ser enviados")
+        self.names_list.setMinimumHeight(200)
+        self.names_list.itemChanged.connect(self._name_toggled)
+        self.all_names = button("Marcar todos")
+        self.all_names.clicked.connect(lambda: self._mark_all(True))
+        self.no_names = button("Desmarcar todos")
+        self.no_names.clicked.connect(lambda: self._mark_all(False))
+        layout.addWidget(self.names_list)
+        layout.addLayout(row(self.all_names, self.no_names))
+        self.names_ai = AIPanel(self.ctx, _NAMES_PRIVACY, "Gerar com DeepSeek", maskable=True)
+        self.names_ai.run_button.clicked.connect(self.generate_from_names)
+        layout.addWidget(self.names_ai)
+        layout.addStretch(1)
+        # A lista e a prévia nunca podem ser de outras opções.
+        self.names_depth.valueChanged.connect(self._forget_names)
+        self.names_extra.textChanged.connect(self._forget_names)
+        self.names_files.toggled.connect(self._forget_names)
+        self.names_direction.currentIndexChanged.connect(self.names_ai.withdraw)
+        self._forget_names()
+        return tab
+
+    def _forget_names(self) -> None:
+        self.names = None
+        self._reading = None  # uma leitura em andamento era das opções antigas
+        self.names_ai.withdraw()
+        self.names_list.clear()
+        self.names_status.clear()
+        self.read_button.setEnabled(True)
+        for widget in (self.names_list, self.all_names, self.no_names):
+            widget.hide()
+
+    def read_names(self) -> None:
+        """Só lê e mostra a lista; nada é enviado."""
+        if self.folder is None:
+            self.names_status.show_message("Escolha uma pasta primeiro.", "error")
+            return
+        self._forget_names()
+        self._reading = token = object()
+        self.read_button.setEnabled(False)
+        self.names_status.show_message("Lendo os nomes…", "busy")
+        options = {
+            "depth": self.names_depth.value(),
+            "files": self.names_files.isChecked(),
+            "extra": self.names_extra.text(),
+        }
+
+        def done(result: scan.ScanResult) -> None:
+            if self._reading is token:
+                self._list_names(result)
+
+        def failed(error: Exception) -> None:
+            if self._reading is token:
+                self._forget_names()
+                self.names_status.show_message(_reason(error), "error")
+
+        self.task = self.ctx.run_async(
+            asyncio.to_thread(arrange.read, self.folder, **options), done, failed
+        )
+
+    def _list_names(self, result: scan.ScanResult) -> None:
+        self.read_button.setEnabled(True)
+        listing = arrange.listing(result)
+        if not listing.names:
+            self.names_status.show_message("Nenhum nome para enviar nesta pasta.", "warn")
+            return
+        self.names = result
+        self.names_list.blockSignals(True)
+        for name in listing.names:
+            item = QListWidgetItem(name)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked)
+            self.names_list.addItem(item)
+        self.names_list.blockSignals(False)
+        for widget in (self.names_list, self.all_names, self.no_names):
+            widget.show()
+        text = (
+            f"{logic.amount(len(listing.names), 'nome lido', 'nomes lidos')}; nada foi enviado. "
+            "Desmarque o que não deve sair; desmarcar uma pasta tira o que há dentro."
+        )
+        self.names_status.show_message(
+            "\n".join((text, *listing.warnings)), "warn" if listing.warnings else ""
+        )
+
+    def _items(self) -> list[QListWidgetItem]:
+        return [self.names_list.item(index) for index in range(self.names_list.count())]
+
+    def _name_toggled(self, changed: QListWidgetItem) -> None:
+        self.names_ai.withdraw()
+        folder = changed.text()
+        if not folder.endswith("/"):
+            return
+        self.names_list.blockSignals(True)
+        checked = changed.checkState() == Qt.CheckState.Checked
+        for item in self._items():
+            if item is not changed and item.text().startswith(folder):
+                self._mark(item, checked, enabled=checked)
+        self.names_list.blockSignals(False)
+        self.names_list.viewport().update()
+
+    def _mark(self, item: QListWidgetItem, checked: bool, *, enabled: bool) -> None:
+        item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+        flag = Qt.ItemFlag.ItemIsEnabled
+        item.setFlags(item.flags() | flag if enabled else item.flags() & ~flag)
+
+    def _mark_all(self, checked: bool) -> None:
+        self.names_ai.withdraw()
+        self.names_list.blockSignals(True)
+        for item in self._items():
+            inside = "/" in item.text().rstrip("/")
+            self._mark(item, checked, enabled=checked or not inside)
+        self.names_list.blockSignals(False)
+        self.names_list.viewport().update()
+
+    def generate_from_names(self) -> None:
+        """Mostra o pedido; quem envia é o botão da prévia."""
+        if self.names is None:
+            self.names_ai.status.show_message("Escolha uma pasta e leia os nomes antes.", "error")
+            return
+        excluded = [i.text() for i in self._items() if i.checkState() != Qt.CheckState.Checked]
+        try:
+            request = arrange.prepare(
+                arrange.listing(self.names, excluded), personal=self.names_ai.mask_personal
+            )
+        except logic.DiagramError as error:
+            self.names_ai.status.show_message(str(error), "error")
+            return
+        direction = self.names_direction.currentData()
+        self._propose(
+            self.names_ai,
+            request,
+            lambda: arrange.arrange(self.ctx.ai, self.ctx.ai_model, request, direction),
+            self._arranged,
+        )
+
+    def _arranged(self, result: arrange.Arranged) -> None:
+        self.names_ai.show_usage(result.usage, result.model)
+        self._show(result.graph, result.warnings, arrange.report(result))
+        self._tell(result.graph, result.warnings)
 
     # -- descrição ----------------------------------------------------------
     def _build_text(self) -> QWidget:
@@ -199,59 +414,82 @@ class DiagramPage(ToolPage):
         self.description.setFixedHeight(130)
         layout.addWidget(self.description)
         self.text_direction = QComboBox()
-        self.text_direction.addItem("Orientação automática", "")
-        self.text_direction.addItem("De cima para baixo", "TD")
-        self.text_direction.addItem("Da esquerda para a direita", "LR")
-        self.ai_button = button("Gerar com DeepSeek", "primary", "sparkles")
-        self.ai_button.clicked.connect(self.generate_from_text)
-        layout.addLayout(row(self.text_direction, self.ai_button))
-        layout.addWidget(
-            muted(
-                "Ao clicar, o texto desta caixa é enviado à DeepSeek. Não inclua senhas nem "
-                "dados confidenciais. Nada da aba de pastas é enviado."
-            )
-        )
+        for label, value in _DIRECTIONS:
+            self.text_direction.addItem(label, value)
+        layout.addLayout(row(self.text_direction))
+        self.text_ai = AIPanel(self.ctx, _TEXT_PRIVACY, "Gerar com DeepSeek", maskable=True)
+        self.text_ai.run_button.clicked.connect(self.generate_from_text)
+        self.description.textChanged.connect(self.text_ai.withdraw)
+        self.text_direction.currentIndexChanged.connect(self.text_ai.withdraw)
+        layout.addWidget(self.text_ai)
         layout.addStretch(1)
         return tab
 
     def generate_from_text(self) -> None:
+        """Mostra o pedido; quem envia é o botão da prévia."""
         try:
-            request = logic.prepare(self.description.toPlainText())
+            request = logic.prepare(
+                self.description.toPlainText(), personal=self.text_ai.mask_personal
+            )
         except logic.DiagramError as error:
-            self.status.show_message(str(error), "error")
+            self.text_ai.status.show_message(str(error), "error")
             return
         direction = self.text_direction.currentData()
-
-        async def call() -> logic.Answer:  # sem IA configurada, o erro chega a _failed
-            return await logic.describe(self.ctx.ai, self.ctx.ai_model, request, direction)
-
-        self._busy("Aguardando a DeepSeek…")
-        self.task = self.ctx.run_async(call(), self._answered, self._failed)
-
-    def _answered(self, answer: logic.Answer) -> None:
-        self._idle()
-        self._show(answer.graph)
-        self.status.show_message(
-            f"{len(answer.graph.nodes)} componente(s). Revise: a IA pode errar.", "ok"
+        self._propose(
+            self.text_ai,
+            request,
+            lambda: logic.describe(self.ctx.ai, self.ctx.ai_model, request, direction),
+            self._answered,
         )
 
+    def _answered(self, answer: logic.Answer) -> None:
+        self.text_ai.show_usage(answer.usage, answer.model)
+        self._show(answer.graph, answer.warnings)
+        self._tell(answer.graph, answer.warnings)
+
+    # -- IA -----------------------------------------------------------------
+    def _propose(
+        self,
+        panel: AIPanel,
+        request: logic.Request,
+        factory: Callable[[], Coroutine[Any, Any, Any]],
+        done: Callable[[Any], None],
+    ) -> None:
+        other = self.text_ai if panel is self.names_ai else self.names_ai
+        if not other.cancel_button.isHidden():  # duas respostas pagas disputariam o desenho
+            panel.status.show_message("Espere o pedido da outra aba terminar.", "warn")
+            return
+        other.withdraw()
+        self.status.clear()
+        panel.propose(
+            request.sending(),
+            factory,
+            done,
+            lambda error: None,  # o painel já mostra o motivo
+            model=self.ctx.ai_model,
+            waiting=_WAITING,
+        )
+
+    def _tell(self, graph: logic.Graph, warnings: Sequence[str]) -> None:
+        text = f"{logic.amount(len(graph.nodes), 'componente', 'componentes')}."
+        if warnings:
+            self.status.show_message(f"{text} Leia os avisos junto do diagrama.", "warn")
+        else:
+            self.status.show_message(f"{text} Revise: a IA pode errar.", "ok")
+
     # -- resultado ----------------------------------------------------------
-    def _busy(self, message: str) -> None:
-        self.scan_button.setEnabled(False)
-        self.ai_button.setEnabled(False)
-        self.status.show_message(message, "busy")
-
-    def _idle(self) -> None:
-        self.scan_button.setEnabled(True)
-        self.ai_button.setEnabled(True)
-
     def _failed(self, error: Exception) -> None:
-        self._idle()
-        known = isinstance(error, logic.DiagramError | AIError)
-        self.status.show_message(str(error) if known else "Falha ao gerar o diagrama.", "error")
+        self.scan_button.setEnabled(True)
+        self.status.show_message(_reason(error), "error")
 
-    def _show(self, graph: logic.Graph | None) -> None:
+    def _show(
+        self, graph: logic.Graph | None, warnings: Sequence[str] = (), details: str = ""
+    ) -> None:
         self.graph = graph
+        self.notes = logic.notes_text(warnings, details)
+        self.notice.show_message("\n".join(warnings), "warn")
+        self.report.setPlainText(details)
+        self.report.setVisible(bool(details))
         self.save.set_artifact(None)
         for widget in (self.copy, self.export_button, self.fit, self.real):
             widget.setEnabled(graph is not None)
@@ -288,7 +526,7 @@ class DiagramPage(ToolPage):
             return
         fmt = self.format.currentData()
         if fmt == "md":
-            data = logic.to_markdown(self.graph).encode("utf-8")
+            data = logic.to_markdown(self.graph, notes=self.notes).encode("utf-8")
         elif fmt == "mmd":
             data = logic.to_mermaid(self.graph).encode("utf-8")
         elif fmt == "svg":
@@ -297,7 +535,10 @@ class DiagramPage(ToolPage):
             data = render.to_png(self.graph)
         name = f"diagrama-{time.strftime('%Y%m%d-%H%M%S')}.{fmt}"
         self.save.set_artifact(self.ctx.files.create(name, data))
-        self.status.show_message("Arquivo gerado (ainda não salvo).")
+        text = "Arquivo gerado (ainda não salvo)."
+        if self.notes and fmt != "md":
+            text += " Os avisos da conferência só vão no Markdown."
+        self.status.show_message(text)
 
 
 if __name__ == "__main__":
