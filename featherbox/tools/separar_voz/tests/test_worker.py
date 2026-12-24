@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import hashlib
+import multiprocessing
 import os
 import queue
 import subprocess
 import sys
+import threading
+import time
 from dataclasses import replace
 
 import numpy as np
 import pytest
 
 from featherbox_kit.download import ModelFile
-from featherbox_kit.processes import run_process
+from featherbox_kit.inference import InferenceError
+from featherbox_kit.processes import ProcessCancelled, ProcessError, run_process
 
 from .. import catalog, worker
 from ..blocks import count
@@ -98,6 +103,101 @@ def test_empty_audio(here, folder):
     assert task["destination"].stat().st_size == 0
 
 
+def failure(task):
+    """Texto do erro, que nunca traz caminho nem deixa o destino para trás."""
+    kind, text = messages(task)[-1]
+    assert kind == "error"
+    assert SECRET not in text and "Traceback" not in text
+    assert not task["destination"].exists()
+    return text
+
+
+@pytest.mark.parametrize("samples", [999, 1_001])
+def test_wrong_size_is_refused(here, folder, samples):
+    task = make_task(folder, noise(1_000), samples=samples)
+    task["destination"].write_bytes(b"resultado anterior")
+    assert failure(task) == "O áudio extraído está incompleto. Tente de novo."
+
+
+def test_missing_source(here, folder):
+    task = make_task(folder, noise(1_000))
+    task["source"].unlink()
+    task["destination"].write_bytes(b"resultado anterior")
+    assert "Não foi possível ler ou gravar o áudio" in failure(task)
+
+
+def test_source_is_never_the_destination(here, folder):
+    task = make_task(folder, noise(1_000))
+    before = task["source"].read_bytes()
+    [(kind, text)] = messages(task | {"destination": task["source"]})
+    assert kind == "error" and "não pode substituir" in text
+    assert task["source"].read_bytes() == before
+
+
+@pytest.mark.parametrize("data, expected", [(b"outro modelo", "corrompido"), (None, "encontrado")])
+def test_model_is_checked_before_loading(here, folder, data, expected):
+    task = make_task(folder, noise(1_000), lambda _path: pytest.fail("carregou sem conferir"))
+    task["path"].unlink()
+    if data is not None:
+        task["path"].write_bytes(data)
+    assert expected in failure(task)
+
+
+@pytest.mark.parametrize("when", ["ao abrir", "no terceiro bloco"])
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        (MemoryError(), "Feche outros programas"),
+        (OSError(errno.ENOSPC, "Disco cheio", f"C:/{SECRET}"), "Disco cheio"),
+        (RuntimeError(f"C:/{SECRET}"), "RuntimeError"),
+        (InferenceError("O modelo não serve."), "O modelo não serve."),
+    ],
+)
+def test_engine_error(here, folder, when, error, expected):
+    class Failing(fake_engine.FakeEngine):
+        def vocals(self, block):
+            if self.calls == 2:
+                raise error
+            return super().vocals(block)
+
+    def load(_path):
+        if when == "ao abrir":
+            raise error
+        return Failing((1.0,))
+
+    assert expected in failure(make_task(folder, noise(50_000), load))
+
+
+def test_engine_explains_its_own_failure(here, folder):
+    task = make_task(folder, noise(1_000), fake_engine.load_failing)
+    assert failure(task) == "O motor falso falhou de propósito."
+
+
+def test_real_limit_becomes_a_clear_message(folder):
+    """O teto de verdade, num processo de verdade: a reserva falha e o destino é apagado."""
+    task = make_task(folder, noise(1_000), load_too_big)
+    with pytest.raises(ProcessError, match="Feche outros programas"):
+        run_process(worker.run, task)
+    assert not task["destination"].exists()
+
+
+def test_cancel_in_a_slow_block(folder):
+    task = make_task(folder, noise(50_000), load_slow)
+    cancel = threading.Event()
+    asked = []
+
+    def on_message(kind, value):
+        if value[0] == 1:  # o segundo bloco, que demora um minuto, já começou
+            asked.append(time.monotonic())
+            cancel.set()
+
+    with pytest.raises(ProcessCancelled):
+        run_process(worker.run, task, on_message=on_message, cancel=cancel)
+    assert time.monotonic() - asked[0] < 2
+    assert multiprocessing.active_children() == []
+    task["destination"].unlink()  # no Windows, só dá certo se ninguém mais usa o arquivo
+
+
 def test_separate_process(folder):
     audio = noise(30_000)
     task = make_task(folder, audio)
@@ -148,6 +248,21 @@ def load_long_blocks(path):
     engine = fake_engine.load_varying(path)
     engine.layout = Layout(segment=200_000, step=100_000, fade=20_000, normalize=True)
     return engine
+
+
+def load_too_big(_path):
+    np.zeros(2 * MODEL.memory_limit, np.uint8)
+    pytest.fail("o teto não valeu")
+
+
+def load_slow(_path):
+    class Slow(fake_engine.FakeEngine):
+        def vocals(self, block):
+            if self.calls == 1:
+                time.sleep(60)
+            return super().vocals(block)
+
+    return Slow((1.0,))
 
 
 def measured_run(messages, task):
