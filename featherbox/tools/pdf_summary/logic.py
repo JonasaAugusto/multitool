@@ -24,7 +24,7 @@ MAX_FOCUS_CHARS = 500
 MAX_FILE_BYTES = fetch.MAX_BYTES
 _KINDS = {".pdf": "application/pdf", ".html": "text/html", ".htm": "text/html"}
 
-_SECTIONS = (
+SECTIONS = (
     ("pontos_principais", "Pontos principais"),
     ("prazos_e_datas", "Prazos e datas"),
     ("requisitos", "Requisitos e obrigações"),
@@ -251,7 +251,7 @@ def parse_summary(data: Any) -> Summary:
     if not isinstance(data, dict) or not _clean(data.get("resumo")):
         raise SummaryError("A resposta da IA não veio no formato esperado. Tente de novo.")
     sections = {}
-    for key, _ in _SECTIONS:
+    for key, _ in SECTIONS:
         raw = data.get(key)
         items = raw if isinstance(raw, list) else [raw]
         sections[key] = [text for text in map(_clean, items) if text]
@@ -263,7 +263,7 @@ def render(summary: Summary, document: Document) -> str:
     if document.truncated:
         lines.append("Aviso: o conteúdo era grande demais; só o início foi resumido.")
     lines += ["", "## Resumo", "", summary.summary]
-    for key, title in _SECTIONS:
+    for key, title in SECTIONS:
         if summary.sections.get(key):
             lines += ["", f"## {title}", ""]
             lines += [f"- {item}" for item in summary.sections[key]]
