@@ -3,7 +3,56 @@
 Canivete suíço de ferramentas para Windows 11, em português: **leve ao abrir, local e sem
 persistência por padrão**. Cada ferramenta é um módulo independente, carregado só quando você abre.
 
-Projeto pessoal e de portfólio, sob licença MIT.
+Projeto pessoal e de portfólio, sob licença MIT. O que mudou nesta versão está nas
+[notas da 0.2.0](docs/NOTAS-0.2.0.md), ainda não publicada.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/imagens/inicio-escuro.png">
+  <img src="docs/imagens/inicio-claro.png" alt="Tela inicial com a busca por “vídeo” e sete ferramentas encontradas">
+</picture>
+
+<details>
+<summary>Mais telas: cofre, tarja, ata, renomear, conversor, JWT e comparador</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/imagens/cofre-escuro.png">
+  <img src="docs/imagens/cofre-claro.png" alt="Cofre de senhas aberto, com quatro itens inventados e a senha oculta">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/imagens/tarja-escuro.png">
+  <img src="docs/imagens/tarja-claro.png" alt="Print com o número do cartão coberto por uma tarja preta">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/imagens/ata-escuro.png">
+  <img src="docs/imagens/ata-claro.png" alt="Ata com uma decisão, uma tarefa e uma pendência, cada uma com o horário e o trecho">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/imagens/renomear-escuro.png">
+  <img src="docs/imagens/renomear-claro.png" alt="Prévia de cinco arquivos com o nome atual e o novo">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/imagens/conversor-de-dados-escuro.png">
+  <img src="docs/imagens/conversor-de-dados-claro.png" alt="Lista em JSON convertida para YAML">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/imagens/leitor-de-jwt-escuro.png">
+  <img src="docs/imagens/leitor-de-jwt-claro.png" alt="Conteúdo de um token, com o aviso de que a assinatura não foi verificada">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/imagens/comparador-escuro.png">
+  <img src="docs/imagens/comparador-claro.png" alt="Dois trechos de código lado a lado, com as linhas alteradas em destaque">
+</picture>
+
+</details>
+
+As imagens usam só dados inventados, inclusive a resposta da IA na ata, e são geradas por
+`python scripts/gerar_capturas.py`.
 
 ## Funcionalidades
 
@@ -106,44 +155,44 @@ ffmpeg não acompanha o app: `winget install --id Gyan.FFmpeg -e`.
 
 ## Estado e verificação
 
-Versão 0.1.0, usada até agora em um único computador de desenvolvimento. Verificação de
-04/12/2026, no Windows 11:
+Versão 0.2.0, usada até agora em um único computador de desenvolvimento, com Windows 11. Verificação de 24/12/2026:
 
 | Verificado de verdade | Como |
 |---|---|
-| Testes automatizados, ruff e `pip-audit` nos dois locks | em um venv criado do zero a partir dos locks |
-| Executável | autoteste: abre as 28 ferramentas; OCR, conversões de imagem e documento, PDF, metadados, favicons, QR PIX, Lixeira, backup em arquivo, temas e vss |
-| Transcrição large-v3 na CPU e modelo local da busca | também no executável, com uma frase curta de voz sintética em português |
-| ffmpeg | testes automatizados e uma conversão WAV para MP3 no executável |
-| HTTPS pelo repositório do Windows | sites públicos, certificados inválidos recusados e autoridade de teste local |
+| `pip-audit` nos dois locks | nenhuma vulnerabilidade; uma exceção justificada, em função do Pillow que o app não usa |
+| Testes automatizados e ruff | por partes; falta a rodada completa em um só commit |
+| Executável, em três rodadas seguidas, antes das últimas correções | autoteste: abre as 45 telas; OCR, conversões, PDF, QR PIX, Lixeira, backup, temas e as ferramentas que usam processo separado |
+| Modelos locais no executável | transcrição large-v3 na CPU, detector de voz, ruído, ampliação e fundo, com voz sintética e imagens geradas |
+| Atualização da versão anterior e volta | perfis inventados, também com o app encerrado no meio: nenhum registro perdido |
+| ffmpeg | testes automatizados com vídeos e sons gerados |
+| HTTPS pelo repositório do Windows | em 04/12/2026: sites públicos, certificados inválidos recusados e autoridade de teste local |
 
 | Testado **somente com simulação** (mock ou servidor local) |
 |---|
-| Todas as chamadas à **DeepSeek**: ferramentas com IA, revisão de comandos dos Snippets, roteamento da busca e "Planejar ferramenta". Nenhuma chave real foi usada; a qualidade das respostas não foi avaliada. |
-| **Google Drive**: autorização OAuth, envio, restauração e revogação. Nunca conectado a uma conta real. |
+| Todas as chamadas à **DeepSeek**. Nenhuma chave real foi usada; a qualidade das respostas não foi avaliada. |
+| **Google Drive**: autorização, envio, restauração e revogação. Nunca conectado a uma conta real. |
+| Microfone, som, captura de tela e área de transferência do Windows. |
+| Vídeo real do **YouTube** até a transcrição. |
 | Transcrição em **GPU NVIDIA** e o download do cuBLAS. |
 
-Ainda **não verificado**: uso manual de cada tela por uma pessoa; computador sem Python instalado;
-rede com antivírus que inspeciona HTTPS (a correção está testada, mas não nesse ambiente); fotos
-reais, manuscritos e áudios longos; execução do CI no GitHub.
-Nas ferramentas de segurança, também não: histórico (Win+V) e nuvem da área de transferência, bloqueio e
-suspensão reais do Windows, cópias limpas abertas no Office e no Adobe, mídia de celular e `.eml` reais.
-No print com anotações, também não: monitores reais, com escala de 100% e 150%. No espaço em disco:
-pastas do OneDrive e o Explorer. No conversor de dados: abrir os arquivos CSV no Excel.
-Nas quatro de vídeo, ruído e ampliação, também não: gravações, fotos e vídeos reais de celular, a
-avaliação de quem ouve e vê o resultado, arquivos de horas e o executável.
-No resumidor, no OCR, no diagrama, na entrevista, na ata e nas sugestões de nomes, também não: respostas da
-IA real. Entrevista com microfone e voz reais, ata de uma reunião gravada, PDF digitalizado de verdade, fundo
-tirado de fotos reais e renomear numa pasta do OneDrive só foram testados com simulação ou arquivos gerados.
-No envio do som do YouTube para a transcrição, também não: um vídeo real do site e o modelo real. O caminho
-entre as duas telas foi testado com um servidor local e uma transcrição simulada.
+| Depende de uma pessoa, e **ainda não foi feito** |
+|---|
+| Uso manual de cada tela, leitor de tela e tema Material no dia a dia. |
+| Cofre: histórico (Win+V) e nuvem da área de transferência, bloqueio e suspensão reais do Windows. |
+| Print em monitores reais, com escala de 100% e 150%. |
+| OneDrive: espaço em disco e renomear numa pasta sincronizada. |
+| Fotos, vídeos e gravações reais, de celular ou de reunião; PDF digitalizado; a avaliação de quem ouve e vê. |
+| Arquivos gerados abertos no Office, no Adobe, no Google Agenda e no Outlook; `.eml` reais. |
+| Computador sem Python instalado e rede com antivírus que inspeciona HTTPS. |
+
+O tempo de abertura e a memória do executável novo ainda não foram medidos.
 
 ## Limitações
 
-- Só Windows. O executável é uma pasta de cerca de **480 MB** (OpenCV, CTranslate2, Qt, DuckDB e
+- Só Windows. O executável é uma pasta de cerca de **490 MB** (OpenCV, CTranslate2, Qt, DuckDB e
   vss, ONNX Runtime) e **não é assinado**: o SmartScreen ou o antivírus podem avisar.
-- Ao abrir, o app usa cerca de **135 MB** de memória (conjunto de trabalho; 75 MB privados) e a
-  janela aparece em cerca de 1 s no computador de teste. Depois de abrir muitas ferramentas, o
+- Na versão 0.1.0, o app usava ao abrir cerca de **135 MB** de memória (conjunto de trabalho; 75 MB
+  privados), e a janela aparecia em cerca de 1 s no computador de teste. Depois de abrir muitas ferramentas, o
   consumo sobe para algumas centenas de MB e só volta ao reiniciar; OCR, conversões e transcrição
   rodam em processo separado.
 - A transcrição com large-v3 na CPU precisa de alguns GB de RAM livres e é lenta em áudios longos.
@@ -153,6 +202,17 @@ entre as duas telas foi testado com um servidor local e uma transcrição simula
 - Resumidor de link e paleta de site ignoram proxies do sistema, por segurança.
 - A análise de risco dos Snippets e as respostas de IA podem errar.
 - "Sugerir próximo passo" (encadear ferramentas) ainda não existe.
+
+## Atualizar da versão anterior
+
+1. Em **Configurações**, exporte um backup para arquivo. Depois feche o app em **Sair do Featherbox**.
+2. Copie a pasta `%LOCALAPPDATA%\Featherbox` para outro lugar.
+3. Abra a versão nova. Ela usa os mesmos dados, sem conversão.
+
+**Para voltar**, feche a nova e abra a antiga: ela mostra os dados que conhece e guarda, sem mostrar, os das
+ferramentas novas. Se algo der errado, troque a pasta pela cópia; o que foi feito depois dela se perde. A cópia só
+abre no mesmo usuário do mesmo computador; o backup em arquivo abre em outro, mas não leva a chave da DeepSeek, a
+conexão com o Google nem a Lixeira.
 
 ## Como rodar
 
@@ -173,6 +233,7 @@ Opcional: copie `.env.example` para `.env` para a chave da DeepSeek e o cliente 
 .\scripts\build.ps1                          # dist\Featherbox\Featherbox.exe + licenças + autoteste
 .\scripts\lock.ps1                           # após adicionar dependências; depois setup.ps1 e:
 .\.venv\Scripts\python.exe scripts\gerar_avisos.py   # atualiza o THIRD-PARTY-NOTICES.md
+.\.venv\Scripts\python.exe scripts\gerar_capturas.py   # refaz docs\imagens, sem abrir janela na tela
 .\.venv\Scripts\pre-commit.exe install       # ruff e gitleaks antes de cada commit
 ```
 
@@ -199,6 +260,9 @@ Vale para as 45; o nome é o da pasta em `featherbox/tools/`. Na pasta exportada
 ```powershell
 python -m qr_code.cli "https://example.com" --saida qr.png
 ```
+
+Nas ferramentas com IA, a linha de comando mostra o que vai sair e pergunta antes de enviar. Em script, use
+`--sim`; sem ele e sem ninguém para responder, nada é enviado.
 
 Ferramentas com dados salvos, como o ping, o painel de status e os snippets, não usam o banco do
 Featherbox. A tela guarda tudo só na memória ou, com `--dados`, num arquivo JSON **sem cifra**:
@@ -269,7 +333,7 @@ usados.
 | Tema | Decisão |
 |---|---|
 | Dados em repouso | segredos, dados das ferramentas e nomes de arquivos da Lixeira são cifrados com Fernet antes de ir ao DuckDB. Preferências comuns (tema, prazos) não são cifradas. |
-| Onde fica a chave | aleatória, em `%LOCALAPPDATA%\Featherbox\chave-dados.dpapi`, protegida pela **DPAPI** do Windows (só o mesmo usuário na mesma máquina a abre). Se não puder ser aberta, o app avisa e não a sobrescreve. |
+| Onde fica a chave | aleatória, em `%LOCALAPPDATA%\Featherbox\chave-dados.dpapi`, protegida pela **DPAPI** do Windows (só o mesmo usuário na mesma máquina a abre). Se ela sumir, for de outro perfil ou não puder ser aberta, o app avisa e não muda nada. |
 | Limites | não protege contra programas rodando como o seu usuário. Arquivos no staging ficam em claro até serem salvos, excluídos ou expirarem. |
 | Cofre de senhas | cifra própria, por cima da do banco: Argon2id e ChaCha20-Poly1305. Sem a senha-mestra, nem o banco nem o backup mostram os itens. Não protege de um programa malicioso enquanto está aberto. |
 | Login `admin`/`1234` | **simbólico**: só evita um clique casual. Não é controle de acesso. |
