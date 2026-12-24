@@ -11,10 +11,9 @@ from typing import Any
 
 from featherbox_kit.ai import AIClient, AIError, AIResponseError, Usage, ask_json
 from featherbox_kit.data import DataStore
-from featherbox_kit.outgoing import Outgoing, Sending, protect, sending
-from featherbox_kit.sensitive import secret_spans
+from featherbox_kit.outgoing import Outgoing, Sending, Span, protect, sending
 
-from . import rules
+from . import masking, rules
 
 COLLECTION = "snippets"  # nome da coleção em ctx.data
 SHELLS = ("powershell", "cmd")
@@ -247,10 +246,11 @@ HIDDEN = "(segredo oculto)"
 _MARKER = re.compile(r"\[{0,2}\b(?:SENHA|CHAVE|TOKEN)-[0-9a-f]{4,}-\d+\b\]{0,2}", re.IGNORECASE)
 
 
-def find_secrets(text: str) -> tuple[str, ...]:
+def find_secrets(text: str, shell: str = "powershell") -> tuple[str, ...]:
     """Linha e tipo de cada segredo reconhecido, sem o valor. Vazio não garante que não haja."""
     found = (
-        f"linha {text.count(chr(10), 0, at) + 1}: {kind}" for at, _, kind in secret_spans(text)
+        f"linha {text.count(chr(10), 0, at) + 1}: {kind}"
+        for at, _, kind in masking.all_secrets(shell, text)
     )
     return tuple(dict.fromkeys(found))
 
@@ -258,7 +258,7 @@ def find_secrets(text: str) -> tuple[str, ...]:
 def hide_secrets(text: str) -> str:
     """O texto com "(segredo oculto)" no lugar de cada segredo reconhecido, para mostrar na tela."""
     pieces, last = [], 0
-    for start, end, _ in secret_spans(text):
+    for start, end, _ in masking.all_secrets("powershell", text):
         pieces += (text[last:start], HIDDEN)
         last = end
     return "".join((*pieces, text[last:]))
@@ -269,8 +269,11 @@ def review_request(shell: str, command: str) -> ReviewRequest:
 
     Só segredos são trocados: caminho e e-mail de conta ajudam a avaliar o risco.
     """
-    protected = protect(command, personal=False)
-    return ReviewRequest(review_messages(shell, protected.text), protected, find_secrets(command))
+    extra = [Span(start, end, "SENHA") for start, end, _ in masking.command_secrets(shell, command)]
+    protected = protect(command, personal=False, extra=extra)
+    return ReviewRequest(
+        review_messages(shell, protected.text), protected, find_secrets(command, shell)
+    )
 
 
 def review_messages(shell: str, command: str) -> list[dict[str, str]]:

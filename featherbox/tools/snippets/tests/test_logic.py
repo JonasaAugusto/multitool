@@ -7,6 +7,7 @@ from featherbox_kit.ai import AIConnectionError, ChatResult, MissingKeyError, Us
 from featherbox_kit.data import MemoryData
 
 from .. import logic, rules, runner
+from .masking_cases import WITH_SECRET
 
 # Montados por concatenação, para não parecerem segredos reais a um varredor.
 GITHUB = "ghp_" + "Ab1" * 12
@@ -149,6 +150,20 @@ def test_the_secret_never_leaves_and_the_command_stays(command, secret, kind, fo
     assert f"[[{kind}-" in sent and request.protected.restore(sent) == command == plan.command
     assert outcome.withheld == (found,)
     assert "[[" in messages[0]["content"] and "ponto de atenção" in messages[0]["content"]
+
+
+@pytest.mark.parametrize("shell,command,secret", WITH_SECRET)
+def test_a_password_in_an_option_never_leaves(shell, command, secret):
+    plan = runner.build_plan(shell, command.replace("@@", secret, 1))
+    client = ChatOnly('{"risco": "baixo", "resumo": "x", "motivos": []}')
+    request = logic.review_request(plan.shell, plan.command)
+    outcome = asyncio.run(logic.send_review(client, None, request))
+    messages = client.calls[0][0]
+    assert messages[1]["content"] == request.sending().text
+    sent = json.loads(messages[1]["content"])["comando"]
+    assert secret not in sent and request.protected.restore(sent) == plan.command
+    assert plan.command == command.replace("@@", secret, 1)  # o que roda não muda
+    assert outcome.withheld and secret not in str(outcome.withheld)
 
 
 def test_personal_data_stays_because_it_helps_the_review():
