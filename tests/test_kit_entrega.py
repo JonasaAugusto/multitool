@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from featherbox_kit.handoff import KINDS, FileOffer, HandoffError
+from featherbox_kit.qt.host import StandaloneContext
 
 
 @pytest.fixture
@@ -98,3 +99,45 @@ def test_contract_does_not_load_qt():
     code = "import sys, featherbox_kit.handoff; sys.exit('PySide6' in sys.modules)"
     root = Path(__file__).resolve().parents[1]
     assert subprocess.run([sys.executable, "-c", code], cwd=root, timeout=60).returncode == 0
+
+
+@pytest.fixture
+def context():
+    result = StandaloneContext("exemplo")
+    yield result
+    result.close()
+
+
+def test_alone_there_is_nobody_to_receive(context, audio):
+    assert context.can_send("audio") is False
+    with pytest.raises(HandoffError, match="Não há outra tela"):
+        context.send_file("audio", audio, "a.m4a")
+
+
+def test_on_file_receives_the_offer(context, audio):
+    received = []
+    context.on_file = received.append
+    assert context.can_send("audio") is True
+    assert context.can_send("video") is False
+    assert context.send_file("audio", audio, "Aula.m4a") is None
+    assert received == [FileOffer("audio", audio, "Aula.m4a")]
+
+
+def test_invalid_offer_never_reaches_the_destination(context, audio):
+    received = []
+    context.on_file = received.append
+    with pytest.raises(HandoffError):
+        context.send_file("video", audio, "a.m4a")
+    with pytest.raises(HandoffError):
+        context.send_file("audio", audio.parent / "sumiu.m4a", "a.m4a")
+    assert received == []
+
+
+def test_refusal_goes_back_to_who_offered(context, audio):
+    def refuse(offer):
+        raise HandoffError("Ocupada com outro arquivo.")
+
+    context.on_file = refuse
+    with pytest.raises(HandoffError, match="Ocupada"):
+        context.send_file("audio", audio, "a.m4a")
+    assert audio.read_bytes() == b"audio"

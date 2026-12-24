@@ -42,7 +42,7 @@ from ..ai import AIClient, MissingKeyError
 from ..data import DataStore, MemoryData
 from ..events import Event
 from ..files import FileError, saving_to
-from ..handoff import safe_name
+from ..handoff import KINDS, FileOffer, HandoffError, safe_name
 from . import theme
 from .widgets import StatusLabel
 
@@ -196,6 +196,8 @@ class StandaloneContext:
     com ``getattr(ctx.settings, "nome", padrão)``, porque aqui elas podem faltar.
     data_restored avisa a tela que os dados foram trocados por fora dela. Se o projeto restaurar
     uma cópia, chame ``context.data_restored.emit()`` depois da troca.
+    on_file recebe o arquivo que a tela enviar (``featherbox_kit.handoff.FileOffer``). Sem ele, a
+    tela sabe por ``can_send`` que não há quem receba.
     """
 
     def __init__(
@@ -221,6 +223,7 @@ class StandaloneContext:
         self.ai_model = ai_model
         self.signal: tuple[str, str] | None = None
         self.on_notify: Callable[[str, str], None] | None = None
+        self.on_file: Callable[[FileOffer], None] | None = None
         self._ai = ai
         self._models_dir = Path(models_dir) if models_dir else None
         self._tasks: set[asyncio.Task] = set()
@@ -260,6 +263,16 @@ class StandaloneContext:
         """Mostra o aviso na janela de run_page ou entrega a ``on_notify``, se definido."""
         if self.on_notify:
             self.on_notify(title, message)
+
+    def can_send(self, kind: str) -> bool:
+        """Se há quem receba este tipo de arquivo. Fora do Featherbox, só com ``on_file``."""
+        return self.on_file is not None and kind in KINDS
+
+    def send_file(self, kind: str, path: Path, name: str) -> None:
+        """Entrega o arquivo a ``on_file``. HandoffError se ninguém receber ou se for recusado."""
+        if self.on_file is None:
+            raise HandoffError("Não há outra tela para receber o arquivo.")
+        self.on_file(FileOffer(kind, path, name))
 
     def run_async(
         self,
