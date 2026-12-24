@@ -19,6 +19,7 @@ HIGH, MEDIUM = "alto", "medio"
 MAX_ALERTS = 12
 _MAX_NESTING = 40  # parênteses dentro de parênteses
 _MAX_SHELLS = 5  # terminal que chama terminal
+_MAX_WRAPPERS = 8  # start start start …
 _MAX_COMMANDS = 3_000
 
 
@@ -366,7 +367,7 @@ class _Lexer:
             self.broken = True
             self._finish()
             return True
-        text = "".join(self.buffer)
+        text = "".join(self.buffer[:64])  # basta para um nome; evita reler um texto enorme
         table = char == "{" and text == "@"
         plain = re.fullmatch(r"[\w-]+|[%?&]", text) and not self.quoted
         if (char == "{" and not table) or (plain and not self.current.words):
@@ -481,6 +482,8 @@ class _Scan:
         self.alerts: dict[str, str] = {}
         self.understood = True
         self.budget = _MAX_COMMANDS
+        self.level = 0
+        self.loop_variables: set[str] = set()
         self.downloaded = self.ran_file = False
 
     def high(self, reason: str) -> None:
@@ -553,24 +556,33 @@ class _Scan:
 
     def words(self, shell: str, words: list[_Word], command: _Command, depth: int) -> None:
         self.budget -= 1
-        if self.budget < 0:
+        if self.budget < 0 or self.level > _MAX_WRAPPERS:
             self.high(_TOO_COMPLEX)
             self.unknown()
             return
+        self.level += 1
+        try:
+            self._words(shell, words, command, depth)
+        finally:
+            self.level -= 1
+
+    def _words(self, shell: str, words: list[_Word], command: _Command, depth: int) -> None:
         if shell == "powershell":
             words, forced = self._powershell_start(words, command)
         else:
             forced = False
             if shell == "cmd":
                 words = self._cmd_start(words, command, depth)
+            elif shell != "powershell":
+                words = self._bash_start(words)
         if not words:
             return
         first = words[0]
+        if shell == "powershell" and not forced and _is_expression(first):
+            return
         name, trusted = _resolve(shell, first)
         if not name:  # o nome só se conhece ao executar
             self.high(_HIDDEN)
-            return
-        if shell == "powershell" and not forced and _is_expression(first):
             return
         call = _Call(shell, name, words[1:], command, depth)
         if shell == "cmd" and "/" in first.text and not first.quoted and not trusted:
@@ -587,10 +599,6 @@ class _Scan:
         elif not (trusted and name in _KNOWN):
             self.unknown()
             self.ran_file |= not trusted or bool(re.search(r"\.\w{2,4}$", first.text))
-
-    def rest(self, call: _Call, words: list[_Word]) -> None:
-        """Analisa um comando que é argumento de outro: sudo X, call X, xargs X."""
-        self.words(call.shell, words, call.command, call.depth)
 
     def shell(self, call: _Call, shell: str, words: list[_Word]) -> None:
         """Analisa o texto entregue a outro terminal: cmd /c X, bash -c X."""
@@ -610,6 +618,7 @@ class _Scan:
             if name in ("return", "throw", "exit"):
                 words = words[1:]
             elif name.startswith("$") and len(words) > 2 and words[1].lower == "in":
+                self.loop_variables.add(name)
                 words = words[2:]  # foreach ($x in comando)
             elif name in _BLOCK_KEYWORDS and not (name == "foreach" and command.previous):
                 return [], False
@@ -619,7 +628,23 @@ class _Scan:
                 break
         return words, False
 
+    def _bash_start(self, words: list[_Word]) -> list[_Word]:
+        while words:
+            name = words[0].lower
+            if name == "for" and len(words) > 1:
+                self.loop_variables.add(f"${words[1].lower}")
+                return []
+            if name in ("done", "fi", "esac"):
+                return []
+            is_assignment = re.match(r"[a-z_]\w*=", name)
+            if name not in ("if", "then", "elif", "else", "while", "until", "do", "!", "{"):
+                if not is_assignment:
+                    break
+            words = words[1:]
+        return words
+
     def _cmd_start(self, words: list[_Word], command: _Command, depth: int) -> list[_Word]:
+        conditions = 0
         while words:
             name = words[0].lower
             if name.startswith("@"):
@@ -630,6 +655,11 @@ class _Scan:
             elif name.startswith(":"):
                 return []
             elif name == "if":
+                conditions += 1
+                if conditions > _MAX_WRAPPERS:
+                    self.high(_TOO_COMPLEX)
+                    self.unknown()
+                    return []
                 words = words[1:]
                 while words and words[0].lower in ("/i", "not"):
                     words = words[1:]
@@ -682,7 +712,7 @@ def _resolve(shell: str, word: _Word) -> tuple[str, bool]:
         )
         if builtin:
             return builtin[1], True
-        if text.partition("/")[0] in _CMD_BUILTINS:
+        if "/" in text and text.partition("/")[0] in _CMD_BUILTINS:
             return text, False  # del/s/q: separado por quem chama
     name = re.sub(r"\.(?:exe|com)$", "", name)
     if shell == "powershell":
@@ -695,14 +725,15 @@ _POWERSHELL_ALIASES.update(
     dict.fromkeys(("ri", "rm", "del", "erase", "rd", "rmdir"), "remove-item")
 )
 _EVERYTHING = re.compile(
-    r"(?:[a-z]:)?[\\/]*(?:\*|\*\.\*)?|~[\\/]*\*?|\.{1,2}[\\/]*\*?"
+    r"(?:[a-z]:)?[\\/]*(?:\*|\*\.\*)?|.*[\\/]\*(?:\.\*)?|~[\\/]*\*?|\.{1,2}[\\/]*\*?"
     r"|(?:\$home|\$env:\w+|%\w+%|\$\{?\w+\}?)[\\/]+\*?|(?:hklm|hkcu|hkcr|hku):.*"
 )
+_LOOP_VARIABLE = re.compile(r"\$_|%%?~?\w*[a-z]$", re.IGNORECASE)
 _ERASE_DISK = "Apaga ou formata um disco ou uma partição inteira."
 
 
 def _recursive(call: _Call) -> bool:
-    if call.shell == "cmd" and call.has("s"):
+    if call.shell == "cmd" and any(option.startswith("s") for option in call.options):
         return True
     for option in call.options:
         name = option.partition(":")[0]
@@ -720,8 +751,9 @@ def _remove(scan: _Scan, call: _Call) -> None:
         scan.high("Apaga uma pasta com tudo o que há dentro dela.")
     if any(_EVERYTHING.fullmatch(word.lower) for word in call.values if word.text):
         scan.high("Apaga tudo em uma pasta, unidade ou chave do registro.")
-    if call.command.previous is not None:
-        scan.high("Apaga tudo o que o comando anterior listar.")
+    in_loop = any(w.lower in scan.loop_variables or _LOOP_VARIABLE.match(w.text) for w in call.args)
+    if call.command.previous is not None or in_loop:
+        scan.high("Apaga tudo o que outro comando ou uma repetição listar.")
     if call.splatted or any(w.dynamic and w.text[:1] in "-/" for w in call.args):
         scan.high("Apaga arquivos com opções que só se conhecem ao executar.")
 
@@ -883,6 +915,7 @@ _METHODS.update(
 _PATTERNS += [
     (re.compile(r"frombase64string|\binvoke-expression\b|\bbase64\s+(?:-d|--d|-di)"), _HIDDEN),
     (re.compile(r"\b(?:function|alias):"), _RENAMES),
+    (re.compile(r":\(\)\s*\{"), "Abre cópias de si mesmo até travar o computador."),
     (re.compile(r"\bdownload(?:string|file|data)\b"), _DOWNLOADS),
 ]
 _INTERPRETERS = "python python3 py pythonw node perl ruby php deno bun".split()
@@ -1031,7 +1064,8 @@ def _start(scan: _Scan, call: _Call) -> None:
     if call.name in ("start", "start-process", "runas"):
         args = _started_program(scan, call, args)
     while args and args[0].text[:1] == "-":
-        args = args[1:]
+        takes_value = args[0].text in ("-u", "-g", "-h", "-p", "-C", "-D")
+        args = args[2:] if takes_value else args[1:]
     if not args:
         return
     if re.match(r"https?://", args[0].lower):
@@ -1048,8 +1082,16 @@ def _wrapper(scan: _Scan, call: _Call) -> None:
     args = call.args
     while args and (args[0].text[:1] == "-" or "=" in args[0].text):
         args = args[1:]
+    if args and call.name == "timeout":
+        args = args[1:]  # o tempo
     if args and args[0].text[:1] != ":":  # call :rótulo fica no próprio texto
         scan.words(call.shell, args, call.command, call.depth)
+
+
+@_rule("timeout")
+def _timeout(scan: _Scan, call: _Call) -> None:
+    if len(call.values) > 1:  # no bash, "timeout 5 comando"; no Windows só espera
+        _wrapper(scan, call)
 
 
 @_rule("xargs")
@@ -1332,3 +1374,186 @@ _POWERSHELL_ALIASES.update(
     rni="rename-item",
     tee="tee-object",
 )
+
+
+# -- risco médio e comandos conhecidos ----------------------------------------
+_STOPS = "Encerra programas que estão abertos."
+_CHANGES_ENVIRONMENT = "Muda variáveis de ambiente de forma permanente."
+_POWERSHELL_ALIASES.update(spsv="stop-service", sasv="start-service", spps="stop-process")
+_POWERSHELL_ALIASES["kill"] = "stop-process"
+_MEDIUM.update(
+    dict.fromkeys(
+        "stop-service start-service restart-service set-service suspend-service".split(), _SERVICES
+    )
+)
+_MEDIUM.update(dict.fromkeys("taskkill tskill stop-process kill pkill killall".split(), _STOPS))
+_MEDIUM["setx"] = _CHANGES_ENVIRONMENT
+_MEDIUM["clear-recyclebin"] = "Esvazia a Lixeira do Windows."
+_MEDIUM["attrib"] = "Muda atributos de arquivos, como oculto e somente leitura."
+_MEDIUM["set-clipboard"] = _MEDIUM["clip"] = "Substitui o que está na área de transferência."
+_MEDIUM.update(
+    dict.fromkeys(
+        "install-module update-module uninstall-module install-package uninstall-package "
+        "install-script add-appxpackage remove-appxpackage enable-windowsoptionalfeature "
+        "disable-windowsoptionalfeature".split(),
+        _INSTALLS,
+    )
+)
+_METHODS.update(
+    dict.fromkeys(
+        "writealltext writeallbytes writealllines appendalltext setenvironmentvariable moveto "
+        "copyto kill setvalue".split(),
+        "Muda arquivos, programas ou o sistema por código.",
+    )
+)
+_KNOWN_METHODS.update(
+    "tostring replace split trim trimstart trimend substring contains startswith endswith indexof "
+    "toupper tolower padleft padright join format adddays addhours addminutes addmonths "
+    "touniversaltime tolocaltime round floor ceiling abs max min pow sqrt isnullorempty "
+    "isnullorwhitespace getfolderpath exists newguid gettype count".split()
+)
+# Um comando só entra aqui se, sozinho e com qualquer opção, apenas mostra ou calcula algo.
+_KNOWN.update(
+    "dir echo ver cls type cd chdir title rem pause exit vol path pushd popd setlocal endlocal "
+    "goto prompt color shift findstr more tree whoami hostname ping tracert pathping nslookup "
+    "systeminfo tasklist netstat getmac driverquery fc comp chcp quser help where "
+    "mkdir md ls pwd cat head tail wc uname df du ps id uptime grep egrep cut uniq tr printf "
+    "basename dirname which stat file sleep true false test diff free printenv md5sum sha256sum "
+    ":".split()
+)
+_KNOWN.update(
+    f"get-{noun}"
+    for noun in "childitem content item itemproperty itempropertyvalue location date process "
+    "service help command member module variable alias history host culture uiculture random "
+    "unique acl filehash computerinfo ciminstance wmiobject eventlog winevent hotfix psdrive "
+    "psprovider volume disk partition physicaldisk netipaddress netipconfiguration netadapter "
+    "nettcpconnection netroute netfirewallrule netfirewallprofile dnsclientcache localuser "
+    "localgroup localgroupmember scheduledtask scheduledtaskinfo printer clipboard timezone "
+    "executionpolicy mpcomputerstatus mppreference appxpackage package installedmodule "
+    "windowsoptionalfeature counter uptime verb error job".split()
+)
+_KNOWN.update(
+    "select-object where-object sort-object group-object measure-object compare-object "
+    "select-string format-table format-list format-wide format-custom format-hex out-host "
+    "out-string out-null out-default out-gridview write-output write-host write-warning "
+    "write-error write-verbose write-debug write-progress write-information convertto-json "
+    "convertfrom-json convertto-csv convertfrom-csv convertto-html convertto-xml import-csv "
+    "import-clixml test-path test-connection test-netconnection resolve-path resolve-dnsname "
+    "split-path join-path set-location push-location pop-location start-sleep clear-host "
+    "new-timespan new-guid measure-command join-string".split()
+)
+_POWERSHELL_ALIASES.update(
+    {
+        "?": "where-object",
+        **dict.fromkeys(("dir", "ls", "gci"), "get-childitem"),
+        **dict.fromkeys(("cat", "type", "gc"), "get-content"),
+        **dict.fromkeys(("cd", "chdir", "sl"), "set-location"),
+        **dict.fromkeys(("echo", "write"), "write-output"),
+        **dict.fromkeys(("cls", "clear"), "clear-host"),
+        **dict.fromkeys(("ps", "gps"), "get-process"),
+        **dict.fromkeys(("where",), "where-object"),
+        **dict.fromkeys(("pwd", "gl"), "get-location"),
+        "select": "select-object",
+        "sort": "sort-object",
+        "group": "group-object",
+        "measure": "measure-object",
+        "diff": "compare-object",
+        "compare": "compare-object",
+        "sls": "select-string",
+        "ft": "format-table",
+        "fl": "format-list",
+        "fw": "format-wide",
+        "gi": "get-item",
+        "gp": "get-itemproperty",
+        "gsv": "get-service",
+        "gm": "get-member",
+        "gcm": "get-command",
+        "gcim": "get-ciminstance",
+        "gwmi": "get-wmiobject",
+        "sleep": "start-sleep",
+        "oh": "out-host",
+        "ogv": "out-gridview",
+        "pushd": "push-location",
+        "popd": "pop-location",
+        "man": "get-help",
+        "help": "get-help",
+        "tasklist": "tasklist",
+        "h": "get-history",
+        "history": "get-history",
+        "set": "set-variable",
+        "sv": "set-variable",
+    }
+)
+
+
+@_rule("set")
+def _set(scan: _Scan, call: _Call) -> None:
+    # O valor pode trazer um segundo comando, que só aparece quando a variável é usada.
+    if re.search(r"[&|<>]", call.text):
+        scan.unknown()
+
+
+@_rule("set-variable")
+def _set_variable(scan: _Scan, call: _Call) -> None:
+    return  # vale só naquela execução; usar a variável como comando já é risco alto
+
+
+@_rule("date", "time")
+def _clock(scan: _Scan, call: _Call) -> None:
+    if call.args and not call.has("t") and not call.args[0].text.startswith("+"):
+        scan.medium("Muda a data ou a hora do computador.")
+
+
+@_rule("ipconfig")
+def _ipconfig(scan: _Scan, call: _Call) -> None:
+    if not all(option in ("all", "displaydns", "?") for option in call.options):
+        scan.medium("Muda as configurações de rede.")
+
+
+@_rule("route", "arp")
+def _route(scan: _Scan, call: _Call) -> None:
+    if any(w.lower in ("add", "delete", "change", "-f", "-s", "-d", "/d") for w in call.args):
+        scan.medium("Muda as configurações de rede.")
+
+
+@_rule("sort")
+def _sort(scan: _Scan, call: _Call) -> None:
+    if any(option.startswith("o") for option in call.options):
+        _write_file(scan, call)
+
+
+@_rule("sed", "awk", "gawk")
+def _stream_editor(scan: _Scan, call: _Call) -> None:
+    if call.name == "sed" and any(re.match(r"-[a-z]*i|--in", w.text) for w in call.args):
+        scan.medium("Muda o conteúdo de arquivos.")
+    elif call.name != "sed" and re.search(r"system|getline|\||>", call.text):
+        scan.unknown()
+    elif call.name == "sed" and re.search(r"[ew]\b", call.text.rpartition("/")[2]):
+        scan.unknown()
+
+
+_READ_ACTIONS = frozenset(
+    "list ls ll search find show info view outdated freeze check help why ps images logs inspect "
+    "version stats --version -v --help --list-sdks --info sources doctor".split()
+)
+_INSTALL_ACTIONS = frozenset(
+    "install i add uninstall remove rm update upgrade up ci import link unlink".split()
+)
+
+
+@_rule(
+    *"npm pnpm yarn pip pip3 pipx uv winget choco scoop conda cargo gem dotnet docker "
+    "apt apt-get brew dnf yum pacman".split()
+)
+def _package_manager(scan: _Scan, call: _Call) -> None:
+    if not call.args:
+        return
+    first = call.args[0]
+    if first.dynamic:
+        scan.high(_HIDDEN)
+    elif call.name == "docker" and re.search(r"\b(?:prune|rm|rmi|down)\b", call.text):
+        scan.high("Apaga contêineres, imagens ou dados do Docker.")
+    elif first.lower in _INSTALL_ACTIONS:
+        scan.medium(_INSTALLS)
+    elif first.lower not in _READ_ACTIONS:
+        scan.unknown()  # roda um script ou programa cujo conteúdo não está aqui

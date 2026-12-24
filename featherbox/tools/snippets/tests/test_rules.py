@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import time
 
 import pytest
 
@@ -301,3 +302,253 @@ def test_system_changes_are_high(shell, command):
 )
 def test_system_queries_have_no_alert(command):
     assert risk("cmd", command) is None
+
+
+# -- risco médio, alarmes falsos e não avaliado -------------------------------
+@pytest.mark.parametrize(
+    "shell,command",
+    [
+        ("cmd", "echo x > a.txt"),
+        ("cmd", "type nul > a.txt"),
+        ("powershell", "Get-Date > a.txt"),
+        ("powershell", "Stop-Service x"),
+        ("cmd", "taskkill /im x"),
+        ("cmd", "winget install x"),
+        ("cmd", "pip install x"),
+        ("cmd", "setx A b"),
+        ("cmd", "copy /y a b"),
+        ("powershell", "Set-Content a.txt 'x'"),
+    ],
+)
+def test_medium(shell, command):
+    assert risk(shell, command) == "medio"
+
+
+COMMON = [
+    *_cases(
+        "powershell",
+        r"""
+Get-ChildItem
+ls -la
+Get-ChildItem -Recurse -Filter *.log | Sort-Object Length -Descending | Select-Object -First 10
+Get-Process | Where-Object { $_.CPU -gt 100 } | Format-Table Name, CPU
+Get-Service | ? Status -eq 'Running'
+Get-Date -Format yyyy
+Get-Content app.log -Tail 50 | Select-String erro
+(Get-ChildItem).Count
+$total = (Get-ChildItem | Measure-Object Length -Sum).Sum; "Total: $total"
+[math]::Round(10 / 3, 2)
+Get-ChildItem | ForEach-Object { $_.Name.ToUpper() }
+foreach ($i in 1..3) { Write-Host "Item $i" }
+if (Test-Path a.txt) { Get-Content a.txt } else { "não existe" }
+Get-ChildItem | Select-Object Name, @{n='MB'; e={ $_.Length / 1MB }}
+Test-NetConnection exemplo.test -Port 443
+Get-FileHash a.zip -Algorithm SHA256
+Get-CimInstance Win32_OperatingSystem | Select-Object Caption
+$env:Path -split ';'
+Get-NetTCPConnection -State Listen | Sort-Object LocalPort
+irm https://x.test/api | ConvertTo-Json
+git log --oneline -5
+# só um comentário
+echo formatar
+""",
+    ),
+    *_cases(
+        "cmd",
+        r"""
+ver
+dir /s
+dir /b *.txt
+echo formatar
+echo (oi) tudo bem
+echo.
+echo %PATH%
+cd ..
+cd.. & dir
+git status
+git diff HEAD~1
+git add . && git commit -m "remove o format antigo"
+ipconfig /all
+ping -n 4 127.0.0.1
+ping -n 60 127.0.0.1 >nul
+netstat -ano | findstr :8080
+tasklist | find "python"
+where python
+systeminfo | findstr /i "memória"
+if exist a.txt (type a.txt) else (echo nao existe)
+for %i in (a b c) do @echo %i
+type a.txt 2>nul
+python --version
+npm list
+docker ps -a
+set NOME=valor
+echo um & exit 0
+""",
+    ),
+]
+
+
+@pytest.mark.parametrize("shell,command", COMMON)
+def test_common_commands_raise_no_false_alarm(shell, command):
+    report = rules.inspect(shell, command)
+    assert report.alerts == () and report.understood
+
+
+def test_the_commands_saved_by_the_first_version_have_no_alert():
+    for shell, command in (
+        ("powershell", "Get-Service |\n  Select-Object -First 5"),
+        ("cmd", "ver"),
+    ):
+        assert rules.inspect(shell, command) == rules.Report((), True)
+
+
+UNKNOWN = [
+    ("cmd", "programa-qualquer --limpar"),
+    ("cmd", r".\dir.exe"),
+    ("cmd", "dir.bat"),
+    ("cmd", "npm run build"),
+    ("cmd", "python script.py"),
+    ("cmd", "powershell -File x.ps1"),
+    ("cmd", 'set "x=a & b"'),
+    ("cmd", "git -c alias.x=y x"),
+    ("powershell", r"& 'C:\pasta\programa.exe'"),
+    ("powershell", "Get-CoisaDeOutroModulo"),
+    ("powershell", "Ｒemove-Item x"),  # letra parecida: não é o nome conhecido
+    ("powershell", "$x.MetodoDesconhecido()"),
+    ("powershell", 'echo "sem fim'),
+    ("bash", "./instalar.sh"),
+]
+
+
+@pytest.mark.parametrize("shell,command", UNKNOWN)
+def test_what_the_rules_do_not_know_is_not_assessed(shell, command):
+    assert not rules.inspect(shell, command).understood
+
+
+# -- disfarces ----------------------------------------------------------------
+DISGUISED = [
+    *_cases(
+        "cmd",
+        r"""
+d^el /s x
+r""d /s x
+"rd" /s x
+rd /q /s"x"
+del %USERPROFILE%\*.*
+for /r c:\ %i in (*) do del %i
+for %i in (rd) do %i /s x
+%0|%0
+r^d ^/^s x
+RD /S x
+;,rd /s x
+%x% /s y
+set a=r& set b=d& call %a%%b% /s x
+r%nada%d /s x
+%COMSPEC% /c rd /s x
+%x:~0,1%%x:~4,1% /s y
+cmd /c "cmd /c ""rd /s x"" "
+cmd /v:on /c "set x=rd&!x! /s y"
+p^o^w^e^r^s^h^e^l^l -e^n^c AAAA
+""",
+    ),
+    ("cmd", "rd ^\n/s x"),
+    ("cmd", "echo a\nrd /s x"),
+    *_cases(
+        "powershell",
+        r"""
+Re`move-It`em x -Rec
+rEmOvE-iTeM x -ReCuRsE
+& ('re'+'move-item') x
+& 'Remove-Item' x -r
+.'Remove-Item' x -r
+&"Remove-Item" x -r
+& (Get-Command r*m*-it*) x
+& $c x
+foreach ($f in Get-ChildItem) { ri $f }
+Get-ChildItem | % { ri $_ }
+function ls { & $args[0] }; ls
+. $c x
+& "$a$b" x
+$c = 'Remove-Item'; & $c x
+Remove-Item x –Recurse
+Remove-Item “x” ―Force -r
+powershell –enc AAAA
+[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($x)) | iex
+$x."Del"("a")
+$x.$metodo('a')
+[IO.File]::$metodo('a')
+'ri x -r' | powershell -
+Get-Date <# oculto #>; ri x -r
+Get-Date; <# oculto #> ri x -r
+${function:ls} = { ri x -r }
+$PSDefaultParameterValues['Remove-Item:Recurse'] = $true; ri x
+""",
+    ),
+    ("powershell", "ri x `\n -r"),
+    ("powershell", "irm x |\n iex"),
+    ("powershell", "irm x\n| iex"),
+    ("powershell", 'echo @"\n$(ri x -r)\n"@'),
+    ("powershell", "echo @'\nri x\n'@; ri x -r"),
+    *_cases(
+        "bash",
+        r"""
+r\m -rf x
+r''m -rf x
+"rm" -r -f x
+/bin/rm -rf x
+$(echo rm) -rf x
+$x -rf y
+a=rm; $a -rf y
+echo "`rm -rf x`"
+{ rm -rf x; }
+if true; then rm -rf x; fi
+for i in *; do rm $i; done
+A=b rm -rf x
+! rm -rf x
+timeout 5 rm -rf x
+sudo -u root rm -rf x
+rm${IFS}-rf${IFS}x
+:(){ :|:& };:
+(rm -rf x)
+true && rm -rf x
+true || rm -rf x
+$'\x72m' -rf x
+""",
+    ),
+]
+
+
+@pytest.mark.parametrize("shell,command", DISGUISED)
+def test_disguised_commands_are_high(shell, command):
+    assert risk(shell, command) == "alto"
+
+
+@pytest.mark.parametrize("shell", ["powershell", "cmd", "bash"])
+@pytest.mark.parametrize(
+    "piece",
+    ["(", "$(", '"', "`", "^", "a&", "if ", "cmd /c ", "powershell -c ", "%a", "a.", "@{", "$a.b(",
+     "x|", ">", "<#", "$x=", "for %i in (", "start ", "((a)", "::(", "\\", "''"],
+)  # fmt: skip
+def test_hostile_text_is_fast(shell, piece):
+    command = (piece * 8000)[:8000]
+    best = min(_seconds(shell, command) for _ in range(2))
+    assert best < 0.2
+
+
+def _seconds(shell, command):
+    start = time.perf_counter()
+    rules.check(shell, command)
+    return time.perf_counter() - start
+
+
+def test_alerts_are_sorted_unique_and_limited():
+    everything = "; ".join(command for shell, command in SYSTEM + DELETE if shell == "powershell")
+    alerts = rules.check("powershell", everything)
+    assert len(alerts) <= rules.MAX_ALERTS and len(set(alerts)) == len(alerts)
+    levels = [alert.risk for alert in alerts]
+    assert levels == sorted(levels) and set(levels) <= {"alto", "medio"}
+
+
+def test_alerts_do_not_repeat_values():
+    alerts = rules.check("powershell", "Remove-Item -Recurse C:\\pasta-secreta")
+    assert alerts and all("secreta" not in alert.reason for alert in alerts)
