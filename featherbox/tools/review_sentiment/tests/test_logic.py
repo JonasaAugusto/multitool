@@ -313,3 +313,97 @@ def test_too_long_and_too_many_say_what_to_do():
         logic.prepare(numbered(2_001))
     with pytest.raises(logic.InputError, match="comentário 2 está vazio"):
         logic.prepare(["a", " "])
+
+
+# -- resumo geral ----------------------------------------------------------------
+def test_same_theme_in_two_batches_is_one_with_the_sum():
+    def reply(name):
+        theme = {"tema": name, "ids": [1]}
+        labels = {str(n): "negativo" for n in range(1, 101)}
+        return json.dumps({"resumo": "p", "classificacao": labels, "negativos": [theme]})
+
+    client = Classifier({1: reply("Preço"), 2: reply("PRECO")})
+    report = run(client, logic.prepare(numbered(200)))
+    assert report.negatives == (logic.Theme("Preço", (1, 101)),)
+
+
+def test_final_request_has_only_names_and_counts_and_was_announced():
+    request = logic.prepare(numbered(101))
+    shown, client = logic.preview(request), Classifier()
+    report = run(client, request)
+    first, second, last = users(client)
+    assert shown.requests == 3 == len(client.sent)
+    assert shown.text == (
+        f"--- Pedido 1 de 3 ---\n{first}\n\n--- Pedido 2 de 3 ---\n{second}\n\n"
+        f"--- Pedido 3 de 3 ---\n{logic.LATER}"
+    )
+    assert shown.instructions == f"{client.sent[0][0]['content']}\n\n{client.sent[2][0]['content']}"
+    assert last.splitlines()[1:-1] == [
+        "Comentários: positivo: 33, neutro: 34, negativo: 34",
+        "[1] positivo: Entrega (101)",
+    ]
+    assert shown.tokens > sum(len(text) for text in (first, second)) * 0.6 + 9_000
+    assert report.summary == "Resumo geral." and not report.open_summary
+
+
+def themed(positives, negatives):
+    labels = {str(n): "neutro" for n in range(1, 101)}
+    data = {"resumo": "p", "classificacao": labels}
+    data["positivos"] = [{"tema": t, "ids": list(range(1, n + 1))} for t, n in positives]
+    data["negativos"] = [{"tema": t, "ids": list(range(1, n + 1))} for t, n in negatives]
+    return json.dumps(data)
+
+
+@pytest.mark.parametrize(
+    "groups,names",
+    [
+        ([[1, 3]], ["Prazo", "Loja"]),
+        ([[1, 9]], ["Prazo", "Loja", "Entrega"]),
+        ([[1, 1]], ["Prazo", "Loja", "Entrega"]),
+        ([[1, 3], [3, 4]], ["Prazo", "Loja"]),
+        ([[1, 2]], ["Prazo", "Loja", "Entrega"]),  # positivo com negativo
+        ([["1", 3], None, [], [True, 3]], ["Prazo", "Loja", "Entrega"]),
+        ("x", ["Prazo", "Loja", "Entrega"]),
+    ],
+)
+def test_only_valid_groups_join_themes(groups, names):
+    batch = themed([("Prazo", 9), ("Entrega", 7), ("Loja", 6)], [("Defeito", 8)])
+    # Ordem no pedido: 1 Prazo, 2 Defeito, 3 Entrega, 4 Loja.
+    client = Classifier({1: batch}, closing={"resumo": "r", "grupos": groups})
+    client.bad[2] = json.dumps({"classificacao": {"1": "neutro"}})
+    report = whole(run(client, logic.prepare(numbered(101))))
+    assert sorted(theme.name for theme in report.positives) == sorted(names)
+    assert [theme.name for theme in report.negatives] == ["Defeito"]
+
+
+@pytest.mark.parametrize("bad", ["x", "{}", AIError("Sem saldo.")])
+def test_failed_final_request_keeps_everything_and_can_be_redone(bad):
+    report = whole(run(Classifier({3: bad}), logic.prepare(numbered(101))))
+    assert not report.missing and report.open_summary
+    assert "resumo geral não foi feito" in report.warnings[0]
+    assert "Comentários 1 a 100: Parte." in report.summary
+
+    request = logic.complete(report)
+    shown, again = logic.preview(request), Classifier()
+    done = run(again, request)
+    assert users(again) == [shown.text] and shown.requests == 1
+    assert again.sent[0][0]["content"] == shown.instructions
+    assert done.summary == "Resumo geral." and done.labels == report.labels
+    assert not done.open_summary
+
+
+def test_final_request_waits_for_the_missing_batches():
+    client = Classifier({2: "x"})
+    report = run(client, logic.prepare(numbered(250)))
+    assert len(client.sent) == 3 and report.open_summary
+    request = logic.complete(report)
+    assert request.total == 2
+    assert run(Classifier(), request).summary == "Resumo geral."
+
+
+def test_final_request_masks_and_has_a_ceiling():
+    names = [(f"Falar com ana{n}@exemplo.com " + "x" * 200, 1) for n in range(300)]
+    client = Classifier({1: themed(names, []), 2: json.dumps({"classificacao": {"1": "neutro"}})})
+    report = run(client, logic.prepare(numbered(101)))
+    assert "@exemplo" not in users(client)[2] and len(users(client)[2]) < 15_200
+    assert len(report.positives) == 300, "os que não couberam continuam no relatório"
