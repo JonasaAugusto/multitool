@@ -21,6 +21,7 @@ from .model import (
     MAX_PATHS,
     DataError,
     Document,
+    Moment,
     Notice,
     Number,
     Value,
@@ -167,6 +168,35 @@ def _repeated(
     notes.add("chave-repetida", "Chave repetida: só o último valor foi mantido", path, loss=True)
 
 
+_COMMENT = "Comentário descartado: o resultado não guarda comentários"
+_LONG_FRACTION = re.compile(r"\.[0-9]{7}")
+
+
+def _moment(kind: str, text: str, path: list[str | int], notes: _Notes) -> Moment:
+    if _LONG_FRACTION.search(text):
+        notes.add(
+            "fracao-de-segundo",
+            "Mais de 6 casas nos segundos: muitos programas cortam as casas a mais",
+            path,
+        )
+    return Moment(kind, text.upper())  # só "t" e "z" têm caixa
+
+
+def _other_base(
+    text: str,
+    path: list[str | int],
+    notes: _Notes,
+    line: int | None = None,
+    column: int | None = None,
+) -> Number:
+    """``0x``, ``0o`` ou ``0b`` em decimal. O texto já foi limitado por quem chama."""
+    number = int(text, 0)
+    if number.bit_length() > MAX_DIGITS * 3.3:  # str() do Python recusa inteiros enormes
+        raise _long_number(line, column)
+    notes.add("base", "Número hexadecimal, octal ou binário escrito em decimal", path)
+    return Number(str(number), True)
+
+
 # JSON
 
 # Tudo casa sempre, mesmo texto sem fechamento: assim a varredura nunca volta atrás.
@@ -278,6 +308,176 @@ def _check_json_text(text: str, path: list[str | int]) -> None:
         raise DataError(f"{_BROKEN_CHARACTER}: {place}" if place else _BROKEN_CHARACTER)
 
 
+# TOML
+
+_TOML_TOKEN = re.compile(
+    r"""
+    (?P<text>
+        \"{3}(?:[^"\\]++|\\.|"(?!""))*+"{0,5} | '{3}(?:[^']++|'(?!''))*+'{0,5}
+      | "(?:[^"\\\n]++|\\.)*+"? | '[^'\n]*+'?
+    )
+    | (?P<comment>\#[^\n]*+) | (?P<newline>\n) | (?P<equals>=) | (?P<comma>,)
+    | (?P<open>[\[{]) | (?P<close>[\]}])
+    | (?P<bare>[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[^\s"'\#\[\]{},=]*+ | [^\s"'\#\[\]{},=]++)
+    """,
+    re.VERBOSE | re.DOTALL,
+)
+_TOML_POSITION = re.compile(r" \(at (?:line (\d+), column (\d+)|end of document)\)$")
+_TOML_REPEATED = ("Cannot overwrite", "Cannot declare", "Cannot redefine", "Cannot mutate")
+_TOML_ERRORS = (
+    ((*_TOML_REPEATED, "Duplicate inline"), "Chave ou tabela repetida, o que o TOML não aceita"),
+    (("Unterminated string",), "Texto sem as aspas de fechamento"),
+    (("Expected \"'''\"", 'Expected \'"""\''), "Texto sem as aspas de fechamento"),
+    (("Unclosed array",), "Lista sem o colchete de fechamento, ou falta uma vírgula"),
+    (("Unclosed inline table",), "Tabela sem a chave de fechamento, ou falta uma vírgula"),
+    (("Expected '=' after",), "Falta o sinal de igual depois da chave"),
+    (("Expected newline",), "Há conteúdo sobrando depois do valor"),
+    (("Expected ']", 'Expected "]'), "Falta o colchete que fecha o nome da tabela"),
+    (("Invalid date",), "Data ou hora inválida"),
+    (("Invalid value",), "Valor inválido; texto precisa de aspas"),
+    (("Invalid statement", "Invalid initial"), "Era esperada uma chave ou o nome de uma tabela"),
+    (
+        ("Unescaped", "Invalid hex", "Escaped character"),
+        "Barra invertida seguida de código inválido",
+    ),
+    (("Illegal character", "Found invalid"), "Caractere que o TOML não aceita neste lugar"),
+)
+
+
+class _Lexeme(str):
+    """Número ou data do TOML, exatamente como está no arquivo."""
+
+
+def _read_toml(text: str, options: ReadOptions, notes: _Notes) -> Value:
+    import tomllib
+
+    text = text.replace("\r\n", "\n")  # o tomllib faz o mesmo; assim as posições coincidem
+    spans = _scan_toml(text, notes)
+    try:
+        raw = tomllib.loads(text, parse_float=_Lexeme)
+        if spans:
+            # O tomllib arredonda frações de segundo e esquece a base dos inteiros. Depois de ele
+            # aprovar o arquivo, cada número ou data vira um índice, que traz a grafia de volta.
+            raw = tomllib.loads(
+                _with_indexes(text, spans),
+                parse_float=lambda index: _Lexeme(text[slice(*spans[int(index[2:])])]),
+            )
+    except ValueError as error:  # TOMLDecodeError também é ValueError
+        raise _toml_error(text, str(error)) from None
+    return _TomlValues(notes).convert(raw, 0)
+
+
+def _with_indexes(text: str, spans: list[tuple[int, int]]) -> str:
+    pieces = []
+    end = 0
+    for index, (start, stop) in enumerate(spans):
+        pieces += [text[end:start], f"0.{index}"]
+        end = stop
+    return "".join([*pieces, text[end:]])
+
+
+def _scan_toml(text: str, notes: _Notes) -> list[tuple[int, int]]:
+    """Confere os limites, conta os comentários e devolve onde está cada número ou data."""
+    spans = []
+    brackets: list[str] = []
+    in_value = False
+    dots = 0  # pontos na chave atual: "a.b.c" cria três níveis
+    nodes = 0
+    for match in _TOML_TOKEN.finditer(text):
+        kind = match.lastgroup
+        token = match[0]
+        if kind == "comment":
+            notes.add("comentario", _COMMENT, loss=True)
+        elif kind == "newline":
+            if not brackets:
+                in_value, dots = False, 0
+        elif kind == "equals":
+            in_value, dots = True, 0
+            nodes += 1
+        elif kind == "comma":
+            in_value = brackets[-1:] == ["["]
+            nodes += in_value
+        elif kind == "open":
+            nodes += 1
+            if in_value:
+                brackets.append(token)
+                in_value = token == "["
+                if len(brackets) > MAX_DEPTH:
+                    raise _too_deep(*_position(text, match.start()))
+        elif kind == "close":
+            if brackets:
+                brackets.pop()
+                in_value = True
+        elif kind == "bare" and not in_value:
+            dots += token.count(".")
+            nodes += token.count(".")
+            if dots >= MAX_DEPTH:
+                raise _too_deep(*_position(text, match.start()))
+        elif kind == "bare" and token not in ("true", "false"):
+            if len(token) > MAX_DIGITS:
+                raise _long_number(*_position(text, match.start()))
+            spans.append(match.span())
+        # Folga: "[a.b]" e "[a.c]" contam "a" duas vezes. A conta exata vem na conversão.
+        if nodes > 2 * MAX_NODES:
+            raise _too_many(*_position(text, match.start()))
+    return spans
+
+
+def _toml_error(text: str, message: str) -> DataError:
+    found = _TOML_POSITION.search(message)
+    line, column = _position(text, len(text))
+    if found and found[1]:
+        line, column = int(found[1]), int(found[2])
+    for prefixes, translated in _TOML_ERRORS:
+        if message.startswith(prefixes):
+            return DataError(translated, line, column)
+    return DataError("TOML inválido", line, column)
+
+
+class _TomlValues:
+    def __init__(self, notes: _Notes) -> None:
+        self._notes = notes
+        self._path: list[str | int] = []
+        self._nodes = 0
+
+    def convert(self, raw: object, depth: int) -> Value:
+        self._nodes += 1
+        if self._nodes > MAX_NODES:
+            raise _too_many()
+        if isinstance(raw, dict | list):
+            if depth >= MAX_DEPTH:
+                raise _too_deep()
+            if isinstance(raw, dict):
+                return {key: self._child(key, item, depth) for key, item in raw.items()}
+            return [self._child(index, item, depth) for index, item in enumerate(raw)]
+        if isinstance(raw, _Lexeme):
+            return self._lexeme(raw)
+        if isinstance(raw, bool | str):
+            return raw
+        raise DataError(f"Valor do TOML não reconhecido: {_path(self._path)}")
+
+    def _child(self, key: str | int, item: object, depth: int) -> Value:
+        self._path.append(key)
+        value = self.convert(item, depth + 1)
+        self._path.pop()
+        return value
+
+    def _lexeme(self, text: str) -> Number | Moment:
+        if text[2:3] == ":":
+            return _moment("hora", text, self._path, self._notes)
+        if text[4:5] == "-" and text[7:8] == "-":
+            kind = "data" if len(text) == 10 else "data-hora"
+            return _moment(kind, text, self._path, self._notes)
+        text = text.replace("_", "")
+        if text[:2] in ("0x", "0o", "0b"):
+            return _other_base(text, self._path, self._notes)
+        text = text.removeprefix("+")
+        if text.endswith(("inf", "nan")):
+            return Number(text.replace("-nan", "nan"), False)
+        return Number(text, not re.search(r"[.eE]", text))
+
+
 _READERS: dict[str, Callable[..., Value]] = {
     "json": _read_json,
+    "toml": _read_toml,
 }

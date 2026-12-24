@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from ..model import MAX_BYTES, MAX_DEPTH, MAX_DIGITS, MAX_NODES, DataError, Notice, Number
+from ..model import MAX_BYTES, MAX_DEPTH, MAX_DIGITS, MAX_NODES, DataError, Moment, Notice, Number
 from ..model import group as group_notices
 from ..readers import ReadOptions, decode_text, read
 
@@ -163,3 +163,103 @@ def test_many_notices_are_counted_without_keeping_all_paths():
     data = "[" + ",".join(['{"a":1,"a":2}'] * 1000) + "]"
     assert len(read(data, "json", LAST).notices) == 6
     assert notices(data, "json", LAST)["chave-repetida"][1] == 1000
+
+
+# TOML
+
+
+def test_toml_numbers_and_dates_keep_the_spelling():
+    data = """
+a = 12345678901234567890123
+b = 1.10
+c = 1e400
+d = [+5, 1_000.50, -inf, nan, 0xFF]
+e = 2026-12-23
+f = 2026-12-23 07:32:00.123456789-03:00
+g = 07:32:00
+h = {x = 1979-05-27t07:32:00z, y = true}
+i = "NO"
+"""
+    assert value(data, "toml") == {
+        "a": Number("12345678901234567890123", True),
+        "b": Number("1.10", False),
+        "c": Number("1e400", False),
+        "d": [
+            Number("5", True),
+            Number("1000.50", False),
+            Number("-inf", False),
+            Number("nan", False),
+            Number("255", True),
+        ],
+        "e": Moment("data", "2026-12-23"),
+        "f": Moment("data-hora", "2026-12-23 07:32:00.123456789-03:00"),
+        "g": Moment("hora", "07:32:00"),
+        "h": {"x": Moment("data-hora", "1979-05-27T07:32:00Z"), "y": True},
+        "i": "NO",
+    }
+    assert notices(data, "toml") == {
+        "base": (False, 1, "d[4]"),
+        "fracao-de-segundo": (False, 1, "f"),
+    }
+
+
+def test_toml_order_of_the_file_does_not_mix_values():
+    data = (
+        "[a.b]\nx = 1\n[c]\nx = 2\n[a]\ny = 3\n[[d]]\nx = 4\n[a.e]\n0xF = 5\n1.2 = 6\n[[d]]\nx = 7"
+    )
+    number = {digit: Number(str(digit), True) for digit in range(1, 8)}
+    assert value(data, "toml") == {
+        "a": {
+            "b": {"x": number[1]},
+            "y": number[3],
+            "e": {"0xF": number[5], "1": {"2": number[6]}},
+        },
+        "c": {"x": number[2]},
+        "d": [{"x": number[4]}, {"x": number[7]}],
+    }
+
+
+def test_toml_comments_are_counted_and_text_is_ignored():
+    data = """
+# um
+a = "x # não" # dois
+b = 'x # não'
+c = \"\"\"
+# não \\"\"\" "" # não
+\"\"\"\"\"
+d = '''
+# não '' # não
+'''
+e = [ # três
+  1, # quatro
+]
+"f # não" = 1
+"""
+    assert notices(data, "toml") == {"comentario": (True, 4, "")}
+
+
+@pytest.mark.parametrize(
+    ("data", "line", "column", "message"),
+    [
+        ("a = 1\r\nb = x", 2, 5, "aspas"),
+        ("a = 1\na = 2", 2, 6, "repetida"),
+        ("[a]\n[a]", 2, 3, "repetida"),
+        ("a = [1", 1, 7, "colchete"),
+        ("a = 2026-02-30", 1, 5, "Data"),
+        ("a 1", 1, 3, "igual"),
+        ('a = "x', 1, 7, "fechamento"),
+    ],
+)
+def test_toml_errors_have_line_and_column(data, line, column, message):
+    assert message in fails_at(data, "toml", line, column)
+    assert "at line" not in str(fails(data, "toml"))
+
+
+def test_toml_limits():
+    assert "níveis" in fails_at("a = " + "[" * 100_000, "toml", 1, 5 + MAX_DEPTH)
+    assert "níveis" in str(fails("a." * 1_000_000 + "a = 1", "toml"))
+    assert "níveis" in str(fails(f"[{'a.' * 60}a]\n{'b.' * 60}b = 1", "toml"))
+    assert "200.000 valores" in str(fails("a = [" + "1," * MAX_NODES + "1]", "toml"))
+    assert "dígitos" in fails_at("a = " + "9" * (MAX_DIGITS + 1), "toml", 1, 5)
+    assert "dígitos" in str(fails("a = 0x" + "f" * (MAX_DIGITS - 10), "toml"))
+    assert value("", "toml") == {}
