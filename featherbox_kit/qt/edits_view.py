@@ -6,9 +6,9 @@ Uso típico na tela::
     self.edits.changed.connect(self._compose)   # refaz o texto com self.edits.accepted()
     self.edits.set_rows([EditRow("houveram", "houve", "Concordância")])
 
-A lista só guarda a escolha: quem monta o texto é a ferramenta. Mudança com ``risky=True`` aparece com
-a palavra "Confira" e começa fora do texto. "Aceitar todas" não a inclui: ela entra marcada uma a uma,
-ou pelo botão que diz quantas são.
+A lista só guarda a escolha: quem monta o texto é a ferramenta. Mudança com ``risky=True`` aparece
+com a palavra "Confira" e começa fora do texto. "Aceitar todas" não a inclui: ela entra marcada uma
+a uma, ou pelo botão que diz quantas são.
 """
 
 from __future__ import annotations
