@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib.util
 import logging
 import math
 import threading
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QSignalBlocker, QTime, QTimer
+from PySide6.QtGui import QHideEvent
 from PySide6.QtWidgets import QComboBox, QLabel, QProgressBar, QTimeEdit
 
 from featherbox_kit.download import ModelError, downloaded_bytes
@@ -31,6 +33,7 @@ from featherbox_kit.qt.widgets import (
 )
 
 from . import audio, catalog, logic
+from .engine import RATE
 
 _log = logging.getLogger(__name__)
 SAMPLE_SECONDS = 20
@@ -38,6 +41,28 @@ _EXTENSIONS = (
     *("mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "wma", "aiff", "aif"),
     *("mp4", "m4v", "mov", "mkv", "webm", "avi"),
 )
+
+
+_SOUNDS = {"musica": "música", "voz": "voz", "instrumental": "instrumental"}  # audio.SOUNDS
+
+
+def _can_play() -> bool:
+    return importlib.util.find_spec("winsound") is not None
+
+
+def _play(path: Path) -> None:
+    """Começa a tocar e volta na hora. RuntimeError se o Windows recusar."""
+    import winsound
+
+    winsound.PlaySound(
+        str(path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT
+    )
+
+
+def _stop_playing() -> None:
+    import winsound
+
+    winsound.PlaySound(None, 0)
 
 
 def _explain(error: Exception) -> str:
@@ -136,6 +161,8 @@ class SeparationPage(ToolPage):
         self._reading: threading.Event | None = None  # cancela a leitura em andamento
         self.job: _Job | None = None  # só o atual; os abandonados terminam sozinhos
         self.result: _Result | None = None
+        self._request: object | None = None  # pedido de som atual, desde o clique
+        self._playing: Path | None = None
         self._estimates: dict[int, float] = {}  # por faixa já testada: segundos da música inteira
 
         self._build_model()
@@ -145,6 +172,9 @@ class SeparationPage(ToolPage):
         self._timer = QTimer(self)
         self._timer.setInterval(200)
         self._timer.timeout.connect(self._tick)
+        self._sound_end = QTimer(self)
+        self._sound_end.setSingleShot(True)
+        self._sound_end.timeout.connect(self.stop_sound)
         self._update()
 
     # -- montagem -------------------------------------------------------------
@@ -222,6 +252,14 @@ class SeparationPage(ToolPage):
         card = Card("Resultado")
         self.result_label = muted("")
         card.body.addWidget(self.result_label)
+        self.listen_buttons = {name: button(f"Ouvir {text}") for name, text in _SOUNDS.items()}
+        for name, control in self.listen_buttons.items():
+            control.clicked.connect(lambda _checked=False, name=name: self.listen(name))
+        self.stop_button = button("Parar som", icon="stop")
+        self.stop_button.clicked.connect(self.stop_sound)
+        card.body.addLayout(row(*self.listen_buttons.values(), self.stop_button))
+        self.sound_message = StatusLabel()
+        card.body.addWidget(self.sound_message)
         card.body.addWidget(
             muted(
                 "A música e as faixas ficam numa pasta temporária, apagada ao trocar de arquivo ou "
@@ -334,6 +372,67 @@ class SeparationPage(ToolPage):
 
         self._begin(job, work(), done, discard=lambda result: result.close())
 
+    # -- som ------------------------------------------------------------------
+    def listen(self, which: str) -> None:
+        """Toca o mesmo trecho na versão ``which`` de ``audio.SOUNDS``; o som anterior para."""
+        result = self._current()
+        if result is None or not _can_play():
+            return
+        self.stop_sound()
+        request = self._request = object()
+        start = float(self._start()) if result.start is None else 0.0  # o trecho já começa nele
+
+        async def prepare() -> Path:
+            with result.in_use():
+                return await _in_thread(
+                    threading.Event(),
+                    logic.sample,
+                    result.separated,
+                    which,
+                    start=start,
+                    seconds=float(SAMPLE_SECONDS),
+                )
+
+        def ready(path: Path) -> None:
+            if self._request is not request:
+                _delete(path)
+                return
+            try:
+                _play(path)
+            except RuntimeError:
+                _delete(path)
+                self.stop_sound()
+                self.sound_message.show_message("O Windows não conseguiu tocar o som.", "error")
+                return
+            self._playing = path
+            left = result.separated.song.samples / RATE - start
+            self._sound_end.start(math.ceil(min(SAMPLE_SECONDS, left) * 1000))
+            self.sound_message.show_message(f"Tocando: {_SOUNDS[which]}.", "busy")
+
+        def failed(error: Exception) -> None:
+            if self._request is request:
+                self.stop_sound()
+                self.sound_message.show_message(_explain(error), "error")
+
+        self.ctx.run_async(prepare(), ready, failed)
+        self._update()
+
+    def stop_sound(self) -> None:
+        self._sound_end.stop()
+        if self._playing is not None:
+            _stop_playing()
+            _delete(self._playing)
+            self._playing = None
+        self.sound_message.clear()
+        if self._request is not None:
+            self._request = None
+            self._update()
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        super().hideEvent(event)
+        if not event.spontaneous():  # outra ferramenta foi aberta; minimizar não conta
+            self.stop_sound()
+
     # -- trabalho -------------------------------------------------------------
     def _begin(
         self,
@@ -373,7 +472,7 @@ class SeparationPage(ToolPage):
         job.progress.show_busy(False)
         self._update()
         if focused:
-            choices = (self.whole_button, self.test_button)
+            choices = (self.listen_buttons["musica"], self.whole_button, self.test_button)
             next((choice for choice in choices if choice.isEnabled()), self.drop).setFocus()
 
     def cancel(self) -> None:
@@ -414,6 +513,7 @@ class SeparationPage(ToolPage):
         return result if result.start in (None, self._start()) else None
 
     def _choice_changed(self) -> None:
+        self.stop_sound()
         self.separation.message.clear()  # falava da escolha anterior
         self._update()
 
@@ -459,6 +559,11 @@ class SeparationPage(ToolPage):
             )
         self.hint.setText(hint)
         self.result_label.setText(self._describe(current))
+        for control in self.listen_buttons.values():
+            control.setVisible(_can_play())
+            control.setEnabled(current is not None)
+        self.stop_button.setVisible(_can_play())
+        self.stop_button.setEnabled(self._request is not None)
         if self.model_card is not None:
             self.model_card.remove_button.setEnabled(free)
         if free:
@@ -469,9 +574,10 @@ class SeparationPage(ToolPage):
     def _describe(self, current: _Result | None) -> str:
         if current is None:
             return "Nada separado ainda."
+        text = f"Trecho separado, a partir de {_clock(self._start())}."
         if current.start is None:
-            return "Música inteira separada."
-        return f"Trecho separado, a partir de {_clock(current.start)}."
+            text = f"Música inteira separada. O som começa em {_clock(self._start())}."
+        return text if _can_play() else f"{text} Ouvir pela tela só funciona no Windows."
 
     def on_show(self) -> None:
         if self.model_card is not None:
@@ -489,6 +595,7 @@ class SeparationPage(ToolPage):
             self._end()
 
     def _drop_result(self) -> None:
+        self.stop_sound()  # antes: o arquivo que toca está na pasta
         if self.result is not None:
             self.result.close()
             self.result = None
@@ -498,3 +605,8 @@ class SeparationPage(ToolPage):
         self._drop_result()
         if self.model_card is not None:
             self.model_card.shutdown()
+
+
+def _delete(path: Path) -> None:
+    with contextlib.suppress(OSError):  # ainda aberto: sai junto com a pasta
+        path.unlink(missing_ok=True)

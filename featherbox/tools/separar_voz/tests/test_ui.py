@@ -11,8 +11,11 @@ import sys
 import tempfile
 import threading
 import time
+import wave
 from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from PySide6.QtCore import QTime
 from PySide6.QtWidgets import QApplication, QLabel
@@ -47,6 +50,21 @@ def isolated(monkeypatch, tmp_path):
         monkeypatch.setenv(name, str(tmp_path / "dados"))
     (tmp_path / "temporaria").mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "temporaria"))
+
+
+@pytest.fixture(autouse=True)
+def heard(monkeypatch):
+    """O que seria tocado: as amostras de cada som, e None a cada parada."""
+    sounds = []
+
+    def play(path):
+        with wave.open(str(path)) as file:
+            sounds.append(np.frombuffer(file.readframes(file.getnframes()), "<i2").astype(int))
+
+    monkeypatch.setattr(ui, "_can_play", lambda: True)
+    monkeypatch.setattr(ui, "_play", play)
+    monkeypatch.setattr(ui, "_stop_playing", lambda: sounds.append(None))
+    return sounds
 
 
 @pytest.fixture
@@ -427,3 +445,95 @@ def test_failure_is_explained_and_leaves_nothing(loaded, loop, work, monkeypatch
     assert fail(logic.SeparationError("Faltou memória.")) == "Faltou memória."
     assert "espaço em disco" in fail(OSError(28, "cheio", "C:/Canção.wav"))
     assert "OSError" in caplog.text and "Canção" not in caplog.text
+
+
+# -- som -----------------------------------------------------------------------
+def play(loop, page, which):
+    page.listen_buttons[which].click()
+    wait(loop, lambda: page._playing is not None)
+
+
+def test_the_three_sounds_are_the_same_moment(loaded, loop, heard, work):
+    assert not any(control.isEnabled() for control in loaded.listen_buttons.values())
+    try_excerpt(loop, loaded)
+    for which in audio.SOUNDS:
+        play(loop, loaded, which)
+    music, stop, voice, stop_again, rest = heard  # um para o outro
+    assert stop is None and stop_again is None
+    assert np.abs(music - voice - rest).max() <= 2 and np.abs(music - 2 * voice).max() <= 2
+    assert loaded.sound_message.text() == "Tocando: instrumental."
+    loaded.stop_button.click()
+    assert heard[-1] is None and not loaded.stop_button.isEnabled()
+    assert not list(work.glob("*/ouvir-*"))
+
+
+def test_the_whole_song_plays_from_the_chosen_point(loaded, loop, heard, monkeypatch):
+    calls, sample = [], logic.sample
+
+    def recorded(result, which, *, start, seconds):
+        calls.append((start, seconds))
+        return sample(result, which, start=0.0, seconds=seconds)
+
+    monkeypatch.setattr(logic, "sample", recorded)
+    loaded.start.setTime(QTime(0, 0, 40))
+    try_excerpt(loop, loaded)
+    play(loop, loaded, "voz")
+    loaded.whole_button.click()
+    finish(loop, loaded)
+    play(loop, loaded, "voz")
+    assert calls == [(0.0, 20.0), (40.0, 20.0)]
+    loaded.start.setTime(QTime(0, 0, 41))
+    assert heard[-1] is None and loaded._playing is None
+
+
+def test_sound_ends_by_itself(loaded, loop):
+    try_excerpt(loop, loaded)
+    play(loop, loaded, "musica")
+    assert 0 < loaded._sound_end.remainingTime() <= 1000  # a música de teste tem 1 s
+    loaded._sound_end.start(0)
+    wait(loop, lambda: loaded._playing is None)
+    assert loaded.sound_message.isHidden()
+
+
+def test_leaving_the_tool_stops_the_sound(loaded, loop, heard):
+    try_excerpt(loop, loaded)
+    loaded.show()  # plataforma offscreen: nada aparece
+    play(loop, loaded, "voz")
+    loaded.hide()
+    assert heard[-1] is None and loaded._playing is None
+    loaded.show()
+    loaded.listen("voz")
+    loaded.hide()  # antes de o som ficar pronto
+    loop.run_until_complete(asyncio.sleep(0.2))
+    assert len(heard) == 2 and loaded._playing is None
+
+
+def test_sound_failure_is_explained(loaded, loop, monkeypatch):
+    def refuse(_path):
+        raise RuntimeError("Failed to play sound")
+
+    try_excerpt(loop, loaded)
+    monkeypatch.setattr(ui, "_play", refuse)
+    loaded.listen("voz")
+    wait(loop, lambda: loaded._request is None)
+    assert "não conseguiu tocar" in loaded.sound_message.text()
+
+
+def test_without_winsound_the_buttons_disappear(loaded, loop, monkeypatch):
+    monkeypatch.setattr(ui, "_can_play", lambda: False)
+    try_excerpt(loop, loaded)
+    assert all(control.isHidden() for control in loaded.listen_buttons.values())
+    assert loaded.stop_button.isHidden() and "só funciona no Windows" in loaded.result_label.text()
+    assert loaded.whole_button.isEnabled()
+
+
+def test_windows_plays_without_blocking(monkeypatch):
+    monkeypatch.undo()
+    calls = []
+    fake = SimpleNamespace(
+        SND_FILENAME=1, SND_ASYNC=2, SND_NODEFAULT=4, PlaySound=lambda *call: calls.append(call)
+    )
+    monkeypatch.setitem(sys.modules, "winsound", fake)
+    ui._play(Path("a.wav"))
+    ui._stop_playing()
+    assert calls == [("a.wav", 7), (None, 0)]
