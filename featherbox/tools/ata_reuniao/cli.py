@@ -87,6 +87,7 @@ def _parser() -> argparse.ArgumentParser:
         "--formato", choices=("md", "txt"), default="md", help="formato da ata (padrão: md)"
     )
     cli_ai.add_preview(parser)
+    cli_ai.add_confirmation(parser)
     cli_ai.add_ai(parser, "para fazer a ata, os textos da transcrição")
     cli.add_output(parser)
     return parser
@@ -183,6 +184,7 @@ def _write_minutes(args: argparse.Namespace, source: Path, client: AIClient | No
 
     if request.pending:
         client = cli_ai.client_or_env(client)
+        cli_ai.confirm_sending(minutes.preview(request), yes=args.sim)
         if args.andamento is not None:  # se não der para gravar, é melhor saber antes de pagar
             _save_progress(args.andamento, request)
         _show(
@@ -289,8 +291,10 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
     if args.revisado is not None and (args.arquivo is None or _is_text(args.arquivo)):
         parser.error("--revisado acompanha uma gravação; se já tem o texto, informe só ele")
     making = args.arquivo is not None and (args.revisado or _is_text(args.arquivo))
-    if args.ver_envio and (args.so_transcricao or not making):
-        parser.error("--ver-envio precisa da transcrição em texto; ainda não há o que enviar")
+    if (args.ver_envio or args.sim) and (args.so_transcricao or not making):
+        parser.error(
+            "--ver-envio e --sim precisam da transcrição em texto; ainda não há o que enviar"
+        )
     return cli.run(
         lambda: _run(args, client),
         audio.AudioError,

@@ -18,7 +18,8 @@ quando você pede.
 **Para fazer a ata, a transcrição sai do computador:** ela é enviada à DeepSeek, só quando você manda.
 E-mails, CPFs, telefones, senhas e outros formatos reconhecidos vão como marcadores e voltam na ata;
 nomes, endereços por extenso e o assunto da conversa vão como estão. A tela mostra o texto exato
-antes, e só o botão "Enviar agora" envia; na linha de comando, use `--ver-envio`.
+antes, e só o botão "Enviar agora" envia; na linha de comando, só a sua
+resposta à pergunta, feita depois de mostrar o mesmo texto.
 
 O **resumo único** é outro pedido, com prévia própria, só com os itens que têm trecho.
 
@@ -163,7 +164,13 @@ python -m ata_reuniao.cli reuniao.mp4 --revisado reuniao.txt --saida ata.md
 ```
 
 De uma gravação, a ata só é feita com `--revisado`, que aponta o texto já conferido por você; sem
-isso, o comando transcreve, explica e não envia nada. A chave é lida de `DEEPSEEK_API_KEY`.
+isso, o comando transcreve, explica e não envia nada.
+
+Antes de enviar, o comando mostra no terminal as instruções e o texto exatos, já mascarados, e só envia se
+você responder `s`. Sem ninguém no terminal, como num script, nada sai sem `--sim`, que dispensa a prévia e
+a pergunta. `--ver-envio` só mostra.
+
+A chave é lida de `DEEPSEEK_API_KEY`.
 
 `--andamento` guarda cada resposta assim que chega: se o comando parar, repeti-lo só pede o que falta.
 O arquivo contém o que foi dito, sem máscara nem cifra; apague-o depois. Ele só serve enquanto a

@@ -1,5 +1,6 @@
 """Linha de comando, sem modelo de verdade, sem rede e sem as pastas do usuário."""
 
+import io
 import json
 import subprocess
 import sys
@@ -8,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from featherbox_kit import media
+from featherbox_kit import cli_ai, media
 from featherbox_kit.ai import AIConnectionError, ChatResult, Usage
 
 from .. import audio, cli, transcript
@@ -216,6 +217,8 @@ def test_wrong_use(machine):
         ["a.txt", "--revisado", "b.txt"],
         [machine, "--ver-envio"],
         ["a.txt", ONLY, "--ver-envio"],
+        [machine, "--sim"],
+        ["a.txt", ONLY, "--sim"],
     )
     for args in wrong:
         with pytest.raises(SystemExit) as stop:
@@ -249,6 +252,11 @@ class FakeAI:
         return ChatResult(text, "deepseek-flash", "stop", Usage(100, 10, 110))
 
 
+def ai_run(args, client):
+    """Como num script, com --sim. A pergunta antes do envio tem um teste próprio, no fim."""
+    return cli.main([*args, "--sim"], client)
+
+
 @pytest.fixture
 def talk(tmp_path, monkeypatch):
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
@@ -267,12 +275,12 @@ def long_talk(talk):
 
 def test_minutes_from_text(talk, capsys):
     client = FakeAI(ANSWER)
-    assert cli.main([str(talk), "--uso"], client) == 0
+    assert ai_run([str(talk), "--uso"], client) == 0
     out, err = capsys.readouterr()
     assert "\\[00:00:05\\] Fechar com a Acme" in out and "“vamos fechar com a Acme”" in out
     assert "à DeepSeek" in err and "O áudio não é enviado" in err and "Tokens: entrada 100" in err
     assert len(client.sent) == 1 and MAIL not in str(client.sent)
-    assert cli.main([str(talk), "--formato", "txt"], client) == 0
+    assert ai_run([str(talk), "--formato", "txt"], client) == 0
     assert "[00:00:05] Fechar com a Acme" in capsys.readouterr().out
 
 
@@ -300,7 +308,7 @@ def test_recording_is_only_sent_after_review(machine, talk, monkeypatch, capsys)
     out, err = capsys.readouterr()
     assert out == EDITABLE and "--revisado" in err and client.sent == []
     monkeypatch.setattr(cli.audio, "transcribe", lambda *a, **k: pytest.fail("transcreveu de novo"))
-    assert cli.main([machine, "--revisado", str(talk)], client) == 0
+    assert ai_run([machine, "--revisado", str(talk)], client) == 0
     assert len(client.sent) == 1 and "Fechar com a Acme" in capsys.readouterr().out
 
 
@@ -308,32 +316,30 @@ def test_interrupted_minutes_are_marked_and_resumed(long_talk, tmp_path, capsys)
     target, progress = tmp_path / "ata.md", tmp_path / "andamento.json"
     args = [str(long_talk), "--saida", str(target), "--andamento", str(progress)]
     first = FakeAI(ANSWER, AIConnectionError("Sem rede."))
-    assert cli.main(args, first) == 1
+    assert ai_run(args, first) == 1
     assert "ATA INCOMPLETA: 1 de" in target.read_text("utf-8")
     assert "Sem rede." in capsys.readouterr().err
     second = FakeAI(ANSWER)
-    assert cli.main([*args, "--substituir"], second) == 0
+    assert ai_run([*args, "--substituir"], second) == 0
     paid = [m[-1]["content"].count("#") for m in (*first.sent[:1], *second.sent)]
     assert "INCOMPLETA" not in target.read_text("utf-8")
     third = FakeAI(ANSWER)
-    assert cli.main([*args, "--substituir"], third) == 0  # nem precisa de chave
+    assert ai_run([*args, "--substituir"], third) == 0  # nem precisa de chave
     assert third.sent == [] and len(paid) >= 3
     assert not list(tmp_path.glob("*.part*"))
 
 
 def test_ctrl_c_delivers_what_was_paid(long_talk, capsys):
-    assert cli.main([str(long_talk)], FakeAI(ANSWER, KeyboardInterrupt())) == 1
+    assert ai_run([str(long_talk)], FakeAI(ANSWER, KeyboardInterrupt())) == 1
     out, err = capsys.readouterr()
     assert "ATA INCOMPLETA: 1 de" in out and "Cancelado" in err
-    assert cli.main([str(long_talk)], FakeAI(KeyboardInterrupt())) == 1
+    assert ai_run([str(long_talk)], FakeAI(KeyboardInterrupt())) == 1
     assert capsys.readouterr().out == ""
 
 
 def test_nothing_received_writes_no_minutes(talk, tmp_path, capsys):
     target = tmp_path / "ata.md"
-    assert (
-        cli.main([str(talk), "--saida", str(target)], FakeAI(AIConnectionError("Sem rede."))) == 1
-    )
+    assert ai_run([str(talk), "--saida", str(target)], FakeAI(AIConnectionError("Sem rede."))) == 1
     assert not target.exists() and "Sem rede." in capsys.readouterr().err
 
 
@@ -346,10 +352,10 @@ def test_conflicting_paths_stop_before_paying(talk, tmp_path, capsys):
         ["--saida", other, "--andamento", other],
         ["--andamento", tmp_path / "nada" / "a.json"],
     ):
-        assert cli.main([str(talk), *map(str, extra)], client) == 1
+        assert ai_run([str(talk), *map(str, extra)], client) == 1
     other.write_text("meu", "utf-8")
-    assert cli.main([str(talk), "--saida", str(other)], client) == 1
-    assert cli.main([str(talk), "--andamento", str(other)], client) == 1
+    assert ai_run([str(talk), "--saida", str(other)], client) == 1
+    assert ai_run([str(talk), "--andamento", str(other)], client) == 1
     assert client.sent == [] and other.read_text("utf-8") == "meu"
     assert talk.read_text("utf-8") == TALK
 
@@ -358,10 +364,10 @@ def test_people_are_only_named_with_confirmation(talk, capsys):
     talk.write_text("Ana: eu mando o contrato amanhã.\nBia: ok.\nAna: certo.\nBia: sim.\n", "utf-8")
     raw = {"tipo": "tarefa", "texto": "Mandar", "responsavel": "Ana", "fala": 1}
     client = FakeAI({"resumo": "x", "itens": [raw | {"trecho": "eu mando o contrato amanhã"}]})
-    assert cli.main([str(talk), "--formato", "txt"], client) == 0
+    assert ai_run([str(talk), "--formato", "txt"], client) == 0
     out, err = capsys.readouterr()
     assert "Responsável: não identificado" in out and "--confirmar-pessoas" in err
-    assert cli.main([str(talk), "--formato", "txt", "--confirmar-pessoas"], client) == 0
+    assert ai_run([str(talk), "--formato", "txt", "--confirmar-pessoas"], client) == 0
     assert "Responsável: Ana" in capsys.readouterr().out
 
 
@@ -369,9 +375,25 @@ def test_minutes_of_a_cut_transcript_say_so(tmp_path, capsys):
     cut_file = tmp_path / "cortada.txt"
     cut_file.write_text(f"# Aviso: Transcrição incompleta: vai só até 00:12:05.\n\n{TALK}", "utf-8")
     ai = FakeAI({"resumo": "Contrato.", "itens": []})
-    assert cli.main([str(cut_file)], client=ai) == 0
+    assert ai_run([str(cut_file)], ai) == 0
     out, err = capsys.readouterr()
     assert "Transcrição incompleta" in out.replace("\\", "") and "incompleta" in err
     assert "Transcrição incompleta" not in json.dumps(ai.sent[0], ensure_ascii=False)
     assert cli.main([str(cut_file), ONLY]) == 0  # e continua no texto entregue
     assert capsys.readouterr().out.startswith("# Aviso: Transcrição incompleta")
+
+
+@pytest.mark.parametrize("typed,sent", [("s\n", True), ("\n", False), (None, False)])
+def test_nothing_leaves_without_a_yes(long_talk, tmp_path, monkeypatch, capsys, typed, sent):
+    """``None``: ninguém no terminal, como num script sem --sim."""
+    monkeypatch.setattr(cli_ai, "someone_is_there", lambda: typed is not None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(typed or "s\n"))
+    client, progress = FakeAI(ANSWER), tmp_path / "andamento.json"
+    args = [str(long_talk), "--andamento", str(progress)]
+    assert cli.main(args, client) == (0 if sent else 1)
+    out, err = capsys.readouterr()
+    assert bool(client.sent) == bool(out) == progress.exists() == sent
+    assert ("[s/N]" in err) == (typed is not None) and ("nada foi enviado" in err) != sent
+    if sent:  # o que foi mostrado é o que saiu, em todas as partes
+        assert len(client.sent) > 1
+        assert all(message["content"] in err for request in client.sent for message in request)
