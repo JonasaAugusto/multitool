@@ -80,6 +80,112 @@ def test_without_ffmpeg_the_voice_separation_is_not_tested(tmp_path, started, wi
     assert "ffmpeg" in result["detalhe"] and started == []
 
 
+# -- com modelo ----------------------------------------------------------------
+WITH_MODEL = {
+    "ampliar_imagem": "featherbox.tools.ampliar_imagem.worker.run",
+    "reduzir_ruido": "featherbox.tools.reduzir_ruido.worker.run",
+    "image_batch": "featherbox.tools.image_batch.background.worker",
+}
+
+
+@pytest.mark.parametrize("tool_id", WITH_MODEL)
+def test_proof_with_the_real_model(tmp_path, started, tool_id):
+    if not os.environ.get(processos.MODELS_VARIABLE):
+        pytest.skip(f"sem {processos.MODELS_VARIABLE}")
+    result = prove(tool_id, tmp_path)
+    if not result["testado"]:
+        pytest.skip(result["detalhe"])
+    assert result["ok"], result["detalhe"]
+    assert started == [WITH_MODEL[tool_id]]
+
+
+@pytest.mark.parametrize("tool_id", WITH_MODEL)
+def test_without_the_model_nothing_is_approved(tmp_path, monkeypatch, started, tool_id):
+    monkeypatch.delenv(processos.MODELS_VARIABLE, raising=False)
+    for name, models in (("sem", None), ("vazia", tmp_path)):
+        result = prove(tool_id, tmp_path / name, models)
+        assert (result["ok"], result["testado"]) == (False, False)
+        assert "modelo" in result["detalhe"]
+    assert started == []
+
+
+# Sem o modelo, o que dá para provar aqui é a conferência: ela aceita o certo e recusa o errado.
+@pytest.mark.parametrize(("size", "ok"), [((128, 128), True), ((64, 64), False)])
+def test_enlarged_image_is_checked(tmp_path, monkeypatch, size, ok):
+    from PIL import Image
+
+    from featherbox.tools.ampliar_imagem import logic, model
+
+    def enlarge(source, partial, options, models_dir):
+        assert (options.factor, options.quality, models_dir) == (4, "rapido", tmp_path)
+        with Image.open(source) as image:
+            image.resize(size).save(partial)
+
+    monkeypatch.setattr(model, "locate", lambda *_: tmp_path)
+    monkeypatch.setattr(logic, "memory_problem", lambda: "")
+    monkeypatch.setattr(logic, "enlarge", enlarge)
+    result = prove("ampliar_imagem", tmp_path, tmp_path)
+    assert (result["ok"], result["testado"]) == (ok, True), result["detalhe"]
+
+
+def test_lack_of_memory_is_not_a_failure(tmp_path, monkeypatch):
+    from featherbox.tools.ampliar_imagem import logic, model
+
+    monkeypatch.setattr(model, "locate", lambda *_: tmp_path)
+    monkeypatch.setattr(logic, "memory_problem", lambda: "Há só 1 GB livre.")
+    result = prove("ampliar_imagem", tmp_path, tmp_path)
+    assert result["detalhe"] == "Há só 1 GB livre." and not result["testado"]
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        (lambda sound: sound * 0.5, ""),
+        (lambda sound: sound, "sem tratamento"),
+        (lambda sound: sound[:-4800], "2.90 s"),
+        (lambda sound: sound * float("nan"), "inválidos"),
+    ],
+)
+def test_treated_sound_is_checked(tmp_path, monkeypatch, change, problem):
+    import numpy as np
+
+    from featherbox.tools.reduzir_ruido import logic, model
+
+    try:
+        media.find_tools()
+    except media.MediaError as error:
+        pytest.skip(str(error))
+
+    def clean(audio, folder, *, models_dir):
+        assert models_dir == tmp_path
+        file = folder / "tratado.f32"
+        change(np.fromfile(audio.path, "<f4")).tofile(file)
+        return file
+
+    monkeypatch.setattr(model, "locate", lambda *_: tmp_path)
+    monkeypatch.setattr(logic, "clean", clean)
+    result = prove("reduzir_ruido", tmp_path, tmp_path)
+    assert result["testado"] and result["ok"] == (not problem)
+    assert problem in result["detalhe"]
+
+
+@pytest.mark.parametrize(
+    ("data", "ok"),
+    [(bytes([0, 0, 0, 0, 255, 0, 0, 0, 0]), True), (bytes([255] * 9), False), (None, False)],
+)
+def test_mask_is_checked(tmp_path, monkeypatch, data, ok):
+    from featherbox.tools.image_batch import background
+
+    def masks(paths, chosen, models_dir):
+        assert (chosen.id, models_dir) == ("rapido", tmp_path)
+        return {path: background.Mask(3, 3, data) if data else "não abriu" for path in paths}
+
+    monkeypatch.setattr(background, "locate", lambda *_: tmp_path)
+    monkeypatch.setattr(background, "masks", masks)
+    result = prove("image_batch", tmp_path, tmp_path)
+    assert (result["ok"], result["testado"]) == (ok, True), result["detalhe"]
+
+
 # -- resultado -----------------------------------------------------------------
 def test_failure_and_missing_piece_do_not_stop_the_others(tmp_path):
     def fails(_work, _models):

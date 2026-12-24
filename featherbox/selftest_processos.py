@@ -236,10 +236,81 @@ def _voice_separation(work: Path, _models: Path | None) -> str:
     return "motor falso; modelo ainda não escolhido; duas faixas de 2 s somam a música"
 
 
+# -- com modelo ----------------------------------------------------------------
+def _need_models(models: Path | None) -> Path:
+    if models is None:
+        raise NotTested(f"sem modelos: {MODELS_VARIABLE} não foi definida")
+    return models
+
+
+def _need_file(file: Path | None, name: str) -> None:
+    if file is None:
+        raise NotTested(f"o modelo {name} não está na pasta de modelos")
+
+
+def _enlarge(work: Path, models: Path | None) -> str:
+    from PIL import Image
+
+    from featherbox.tools.ampliar_imagem import logic, model
+
+    models = _need_models(models)
+    _need_file(model.locate(models, "rapido"), model.MODELS["rapido"].file.name)
+    if problem := logic.memory_problem():
+        raise NotTested(problem)
+    source, large = work / "pequena.png", work / "ampliada.png"
+    Image.radial_gradient("L").resize((32, 32)).convert("RGB").save(source)
+    logic.enlarge(source, large, logic.Options(factor=4, quality="rapido"), models)
+    with Image.open(large) as image:
+        assert image.size == (128, 128), f"saiu com {image.size}"
+        low, high = image.convert("L").getextrema()
+    assert high - low > 50, "a imagem ampliada saiu lisa"
+    return "imagem de 32x32 ampliada para 128x128"
+
+
+def _noise(work: Path, models: Path | None) -> str:
+    import numpy as np
+
+    from featherbox.tools.reduzir_ruido import dsp, logic, model
+
+    models = _need_models(models)
+    _need_file(model.locate(models), model.FILE.name)
+    _media_tools()
+    source = _sound(work / "ruidoso.wav", 3, dsp.RATE, 1, noise=0.05)
+    audio = logic.extract(source, work)
+    treated = np.fromfile(logic.clean(audio, work, models_dir=models), "<f4")
+    assert treated.size == 3 * dsp.RATE, f"saiu com {treated.size / dsp.RATE:.2f} s"
+    assert np.isfinite(treated).all(), "o som tratado tem valores inválidos"
+    change = np.abs(treated - np.fromfile(audio.path, "<f4")).max()
+    assert change > 1e-3, "o som voltou sem tratamento"
+    return "som sintético de 3 s tratado, com a mesma duração"
+
+
+def _background(work: Path, models: Path | None) -> str:
+    from PIL import Image, ImageDraw
+
+    from featherbox.tools.image_batch import background
+
+    models, chosen = _need_models(models), background.MODELS["rapido"]
+    _need_file(background.locate(models, chosen), chosen.file.name)
+    source = work / "forma.png"
+    image = Image.new("RGB", (320, 320), (235, 235, 230))
+    ImageDraw.Draw(image).ellipse((90, 70, 230, 250), fill=(170, 40, 30))
+    image.save(source)
+    mask = background.masks([source], chosen, models)[source]
+    assert isinstance(mask, background.Mask), mask
+    full = mask.image(image.size)
+    center, corner = full.getpixel((160, 160)), full.getpixel((5, 5))
+    assert center > 128 > corner, f"centro {center} e canto {corner}, de 0 a 255"
+    return f"a máscara cobre a forma ({center} de 255) e não o canto ({corner})"
+
+
 PROOFS: dict[str, Proof] = {
     "conversor_dados": _data_converter,
     "limpa_metadados": _metadata_cleaner,
     "pdf_summary": _pdf_summary,
     "regex_sql_review": _regex,
     "separar_voz": _voice_separation,
+    "ampliar_imagem": _enlarge,
+    "reduzir_ruido": _noise,
+    "image_batch": _background,
 }
