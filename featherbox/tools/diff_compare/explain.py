@@ -9,8 +9,9 @@ from __future__ import annotations
 import re
 import unicodedata
 from bisect import bisect_right
+from collections import Counter
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from featherbox_kit.ai import AIClient, AIResponseError, Usage, parse_json, run_batch
@@ -25,6 +26,8 @@ PART_SIZE = 20_000  # um diff maior que isto vai em mais de um pedido, dividido 
 MAX_TITLE = 72
 MAX_POINTS = 12
 _MIN_SECRET_LINE = 8
+
+_UNANSWERED = "O envio parou antes da resposta: ela pode ter saído, e ser cobrada."
 
 _SYSTEM = """\
 Você explica mudanças entre dois textos, A (original) e B (novo), para quem vai revisá-las.
@@ -59,6 +62,16 @@ class Part:
     last: int
 
 
+@dataclass
+class Received:
+    """O que já voltou, por posição da parte. Fica no pedido para não ser pago de novo."""
+
+    answers: dict[int, dict[str, Any]] = field(default_factory=dict)
+    errors: dict[int, str] = field(default_factory=dict)
+    usage: Usage = Usage()  # inclui as respostas recusadas, que também são cobradas
+    model: str = ""
+
+
 @dataclass(frozen=True)
 class Request:
     """Os pedidos prontos. ``messages`` tem uma conversa por parte do diff."""
@@ -68,9 +81,23 @@ class Request:
     parts: tuple[Part, ...]
     warnings: tuple[str, ...]  # segredos encontrados, para mostrar antes do envio
     isolation: Isolation = field(repr=False)
+    received: Received = field(default_factory=Received, compare=False, repr=False)
+
+    @property
+    def pending(self) -> tuple[int, ...]:
+        """Posições das partes ainda sem resposta aproveitável."""
+        return tuple(i for i in range(len(self.parts)) if i not in self.received.answers)
 
     def sending(self) -> Sending:
-        return sending(self.messages, [self.outgoing])
+        """O que será enviado agora: só as partes que faltam."""
+        pending = self.pending
+        if len(pending) == len(self.parts):
+            return sending(self.messages, [self.outgoing])
+        text = "".join(self.parts[index].text for index in pending)
+        marks = _MARKER.finditer(text)
+        kinds = [mark[1] for mark in marks if self.outgoing.restore(mark[0]) != mark[0]]
+        shown = sending([self.messages[index] for index in pending])
+        return replace(shown, masked=dict(Counter(kinds)))
 
 
 @dataclass(frozen=True)
@@ -82,6 +109,7 @@ class Explanation:
     usage: Usage
     model: str = ""
     complete: bool = True  # False: a explicação não cobre o diff inteiro
+    left_out: tuple[str, ...] = ()  # as partes que faltam, para dizer no próprio texto
 
 
 # -- pedido -----------------------------------------------------------------
@@ -188,41 +216,57 @@ async def explain(
     """Envia só as conversas de ``request``, uma vez cada, e confere o que a IA citou.
 
     Uma parte sem resposta aproveitável não é pedida de novo: ela aparece em ``warnings`` e
-    ``complete`` fica falso. Sem nenhuma resposta, levanta ``AIResponseError``.
+    ``complete`` fica falso. Sem nenhuma resposta, levanta ``AIResponseError``. As respostas ficam
+    em ``request``: depois de cancelar, ``assemble`` monta o parcial, e outra chamada só envia o
+    que falta.
     """
     total = len(request.parts)
-    used_model = ""
+    received, numbers = request.received, request.pending
+    for index in numbers:
+        received.errors.pop(index, None)
 
     def job(index: int):
-        async def ask() -> tuple[tuple[int, dict[str, Any]], Usage]:
-            nonlocal used_model
+        async def ask() -> tuple[None, Usage]:
             if on_part:
                 on_part(index + 1, total)
-            result = await client.chat(request.messages[index], model=model, json_mode=True)
-            used_model = result.model or used_model
+            received.errors[index] = _UNANSWERED  # vale se cancelarem durante a espera
+            try:
+                result = await client.chat(request.messages[index], model=model, json_mode=True)
+            except AIResponseError as error:
+                received.usage += error.usage
+                raise
+            received.usage += result.usage
+            received.model = result.model or received.model
             data = parse_json(result)
             if not isinstance(data, dict) or not (
                 as_text(data.get("resumo")) or _points(data, request, index)
             ):
                 raise AIResponseError("A IA respondeu fora do formato pedido.", usage=result.usage)
-            return (index, data), result.usage
+            received.answers[index] = data
+            del received.errors[index]
+            return None, result.usage
 
         return ask
 
-    run = await run_batch([job(index) for index in range(total)])
-    if not run.results:
+    run = await run_batch([job(index) for index in numbers])
+    received.errors.update({numbers[index]: text for index, text in run.errors.items()})
+    if not received.answers:
         raise AIResponseError(next(iter(run.errors.values())), usage=run.usage)
+    return assemble(request)
 
-    answers: dict[int, dict[str, Any]] = dict(run.results)
-    warnings = list(request.warnings)
-    missing = [index for index in range(total) if index not in answers]
+
+def assemble(request: Request) -> Explanation:
+    """A explicação com o que já voltou. Com parte faltando, diz quais e não sugere commit."""
+    total, received = len(request.parts), request.received
+    answers = dict(sorted(received.answers.items()))  # na retomada, chegam fora de ordem
+    warnings, left_out = list(request.warnings), []
+    missing = request.pending
     for index in missing:
         part = request.parts[index]
-        reason = run.errors.get(index, "Não foi enviada, porque o envio parou antes.")
-        warnings.append(
-            f"Ficou de fora a parte {index + 1} de {total} (linhas {part.first} a {part.last} do "
-            f"diff enviado). {reason}"
-        )
+        reason = received.errors.get(index, "Não foi enviada, porque o envio parou antes.")
+        lines = f"{index + 1} de {total} (linhas {part.first} a {part.last} do diff enviado)"
+        warnings.append(f"Ficou de fora a parte {lines}. {reason}")
+        left_out.append(f"parte {lines}")
     summaries, points = [], []
     for index, data in answers.items():
         if summary := _shown(data.get("resumo"), request):
@@ -248,9 +292,10 @@ async def explain(
         points=tuple(points),
         commit=commit,
         warnings=tuple(warnings),
-        usage=run.usage,
-        model=used_model,
+        usage=received.usage,
+        model=received.model,
         complete=not missing,
+        left_out=tuple(left_out),
     )
 
 
@@ -335,7 +380,10 @@ def _unknown_files(text: str, request: Request) -> list[str]:
 
 def render(result: Explanation) -> str:
     """Relatório em texto puro, com o que não foi conferido apontado e sem aspas."""
-    blocks = [] if result.complete else ["EXPLICAÇÃO INCOMPLETA: veja os avisos."]
+    blocks = []
+    if not result.complete:
+        missing = "\n".join(f"- {part}" for part in result.left_out)
+        blocks.append(f"EXPLICAÇÃO INCOMPLETA. Ficou de fora:\n{missing}")
     if result.summary:
         blocks.append(f"RESUMO\n{result.summary}")
     if result.points:

@@ -30,7 +30,10 @@ __all__ = ["deepseek_client", "main"]  # a tela avulsa (ui.py) usa o mesmo clien
 EQUAL, DIFFERENT, ERROR = 0, 1, 2
 _CODES = "Código de saída, como no diff: 0 se iguais, 1 se diferentes e 2 em caso de erro."
 
-_AI_CODES = "Código de saída: 0 se deu certo, 1 em caso de falha e 2 se o uso estiver errado."
+_AI_CODES = (
+    "Código de saída: 0 se deu certo, 1 em caso de falha ou de explicação incompleta e 2 se o uso "
+    "estiver errado."
+)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -112,8 +115,10 @@ def _image(args: argparse.Namespace, a: Path, b: Path) -> tuple[bool, bytes]:
     return result.equal, result.diff_png
 
 
-def _explain(args: argparse.Namespace, a: Path, b: Path, client: AIClient | None) -> str | None:
-    """Relatório ou mensagem de commit; ``None`` se foi só a prévia."""
+def _explain(
+    args: argparse.Namespace, a: Path, b: Path, client: AIClient | None
+) -> tuple[str | None, int]:
+    """(relatório ou mensagem de commit, código). ``None`` se foi só a prévia; 1 se incompleto."""
     left, right = logic.read_text(a), logic.read_text(b)
     request = explain.prepare(
         logic.unified(left, right), personal=not args.sem_mascara, sources=(left, right)
@@ -121,16 +126,24 @@ def _explain(args: argparse.Namespace, a: Path, b: Path, client: AIClient | None
     if args.ver_envio:
         _warn(request.warnings)
         show_sending(request.sending())
-        return None
-    result = asyncio.run(explain.explain(client_or_env(client), args.modelo, request))
+        return None, 0
+    try:
+        result = asyncio.run(explain.explain(client_or_env(client), args.modelo, request))
+    except KeyboardInterrupt:
+        if not request.received.answers:
+            raise
+        print("Cancelado: sai só o que já tinha chegado.", file=sys.stderr)
+        result = explain.assemble(request)
     _warn(result.warnings)
     if args.uso:
         show_usage(result.usage, result.model)
     if not args.so_commit:
-        return explain.render(result) + "\n"
+        if result.complete:
+            return explain.render(result) + "\n", 0
+        return explain.render(result) + "\n", cli.fail("explicação incompleta.")
     if not result.commit:
         raise logic.DiffError("Não há mensagem de commit para escrever: veja os avisos.")
-    return result.commit + "\n"
+    return result.commit + "\n", 0
 
 
 def _warn(warnings: tuple[str, ...]) -> None:
@@ -152,8 +165,9 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
     equal = True
     explaining = args.modo == "explicar"
 
-    def action() -> None:
+    def action() -> int:
         nonlocal equal
+        code = 0
         if not (explaining and args.ver_envio):
             cli.check_output(args)  # antes do envio, para não pagar por algo que não se grava
         with tempfile.TemporaryDirectory(prefix="diff_compare-") as folder:
@@ -163,11 +177,12 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
                 piped.write_bytes(cli.read_bytes("-"))
             a, b = (piped if name == "-" else Path(name) for name in (args.a, args.b))
             if explaining:
-                report = _explain(args, a, b, client)
+                report, code = _explain(args, a, b, client)
             else:
                 equal, report = _MODES[args.modo](args, a, b)
         if report is not None:
             cli.write_output(args, report)
+        return code
 
     if failed := cli.run(action, logic.DiffError, AIError):
         return failed if explaining else ERROR

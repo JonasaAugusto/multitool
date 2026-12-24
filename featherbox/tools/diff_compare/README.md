@@ -28,6 +28,10 @@ Compara dois textos, dois documentos JSON ou duas imagens. **A comparação é l
 - Um diff com mais de 60 mil caracteres é recusado. Acima de 20 mil, ele vai em mais de um pedido,
   dividido entre linhas e sem perder nada; a prévia mostra todos. Se uma parte ficar sem resposta, a
   explicação sai marcada como incompleta, diz quais linhas faltaram e não sugere commit.
+- Cancelar guarda as partes que já chegaram e mostra a explicação como incompleta: o próprio texto, que
+  é o que se copia, começa com o que ficou de fora. "Pedir o que falta" envia só o resto, com a própria
+  prévia. As respostas ficam na memória: pedir outra explicação ou fechar a tela as perde. Na linha de
+  comando, Ctrl+C no meio escreve o que chegou, com a mesma marca.
 - O trecho e o arquivo (A ou B) que a IA cita são procurados no diff; o que não está lá aparece como
   "não conferido". A explicação em si não pode ser conferida: revise.
 - A ferramenta não faz commit, não executa comandos e não altera arquivos. Crases e linhas de comando
@@ -96,7 +100,7 @@ python -m diff_compare.cli explicar antigo.py novo.py --so-commit
 ```
 
 O **código de saída** é o do `diff`: 0 se iguais, 1 se diferentes e 2 em caso de erro. Só `explicar`
-foge disso: 0 se deu certo, 1 em caso de falha e 2 se o uso estiver errado. Ele usa a chave da variável
+foge disso: 0 se deu certo, 1 em caso de falha ou de explicação incompleta e 2 se o uso estiver errado. Ele usa a chave da variável
 `DEEPSEEK_API_KEY`, e `--ver-envio` mostra o pedido sem enviar nem exigir chave. Na linha de
 comando, CRLF e LF contam como diferença, a menos que `--ignorar-espacos` esteja ligado. O resultado
 é gerado mesmo quando não há diferença: texto vazio, lista `[]` ou a imagem sem marcas. `-` no lugar

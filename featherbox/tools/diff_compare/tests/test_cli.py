@@ -285,3 +285,19 @@ def test_comparing_never_calls_the_ai(pair):
     assert cli.main(["texto", *map(str, pair("um\n", "dois\n"))], client=client) == 1
     assert cli.main(["json", *map(str, pair("1", "1"))], client=client) == 0
     assert client.requests == []
+
+
+def test_ctrl_c_writes_what_was_paid_as_incomplete(pair, tmp_path, monkeypatch, capsys):
+    class Stops(FakeAI):
+        async def chat(self, messages, **options):
+            if self.requests:
+                raise KeyboardInterrupt
+            return await super().chat(messages, **options)
+
+    paths = pair("um\n", "linha nova\n" * 4000)
+    target = tmp_path / "saida.txt"
+    assert explain_run(Stops(), *paths, "--saida", target) == 1
+    assert target.read_text("utf-8").startswith("EXPLICAÇÃO INCOMPLETA. Ficou de fora:")
+    assert "Cancelado" in capsys.readouterr().err
+    assert explain_run(Stops(), *paths, "--so-commit") == 1
+    assert capsys.readouterr().out == ""

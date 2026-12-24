@@ -250,3 +250,76 @@ def test_preview_and_answer_do_not_overlap(ai_page, loop, width):
     _send(loop, page)
     check(page.ai_alerts, page.explanation, page.commit_text, page.commit_copy)
     area.takeWidget()  # a página é do qtbot
+
+
+@pytest.fixture
+def cancelled(ai_page, loop, monkeypatch):
+    """Explicação de três partes cancelada depois da primeira."""
+    page, client = ai_page
+    _compare(loop, page, right="linha nova\n" * 4000)
+    _preview(loop, page)
+    answer = client.chat
+    waiting = [True]
+
+    async def chat(messages, **options):
+        if waiting[0] and client.requests:
+            await asyncio.Event().wait()
+        return await answer(messages, **options)
+
+    client.chat = chat
+    page.ai.send_now()
+    loop.run_until_complete(asyncio.sleep(0.05))
+    assert len(client.requests) == 1
+    page.ai.cancel_button.click()
+    loop.run_until_complete(asyncio.sleep(0.05))
+    waiting[0] = False
+    client.requests.clear()
+    return page, client
+
+
+def test_cancelling_shows_what_arrived_as_incomplete(cancelled):
+    page, _ = cancelled
+    text = page.explanation.toPlainText()  # é o texto que se copia
+    assert text.startswith("EXPLICAÇÃO INCOMPLETA. Ficou de fora:\n- parte 2 de 3")
+    assert "- parte 3 de 3" in text and "Parte 1:" in text
+    assert "incompleta" in page.ai.status.text() and page.ai.status.property("level") == "warn"
+    alerts = page.ai_alerts.text()
+    assert "parte 2 de 3" in alerts and "pode ter saído" in alerts and "Não foi enviada" in alerts
+    assert page.commit_box.isHidden() and page.commit_text.toPlainText() == ""
+    assert not page.ai_retry.isHidden() and page.ai_retry.isEnabled()
+
+
+@pytest.mark.parametrize("again", ["ai_retry", "run_button"])
+def test_only_the_rest_is_asked_with_its_own_preview(cancelled, loop, again):
+    page, client = cancelled
+    (page.ai_retry if again == "ai_retry" else page.ai.run_button).click()
+    shown = page.ai.preview.toPlainText()
+    assert client.requests == [] and not page.ai_retry.isEnabled()
+    assert "2 pedidos" in page.ai.summary.text() and "1 de 3 partes" in page.ai.summary.text()
+    page.ai.back_button.click()
+    assert page.ai_retry.isEnabled() and "INCOMPLETA" in page.explanation.toPlainText()
+    page.ai_retry.click()
+    _send(loop, page)
+    sent = [user["content"] for _, user in client.requests]
+    assert len(sent) == 2 and all(text in shown for text in sent)
+    assert "INCOMPLETA" not in page.explanation.toPlainText() and page.ai_retry.isHidden()
+    assert page.commit_text.toPlainText() and "ficou" not in page.ai_alerts.text().lower()
+
+
+def test_the_rest_of_another_comparison_is_not_asked(cancelled, loop):
+    page, client = cancelled
+    page.ai_retry.click()
+    page.text_inputs.editors[1].setPlainText("outro")
+    assert page.ai.preview_box.isHidden() and not page.ai_retry.isEnabled()
+    page.explain_rest()
+    _compare(loop, page)
+    assert page.ai_retry.isHidden()
+    page.explain_rest()
+    assert page.ai.preview_box.isHidden() and client.requests == []
+
+
+def test_changing_the_mask_says_how_the_rest_goes(cancelled):
+    page, _ = cancelled
+    page.ai.mask_box.setChecked(False)
+    page.ai_retry.click()
+    assert "vão mascarados" in page.ai.summary.text()

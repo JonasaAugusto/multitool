@@ -293,8 +293,11 @@ class DiffPage(ToolPage):
         layout.setContentsMargins(0, 0, 0, 0)
         self.ai = AIPanel(self.ctx, PRIVACY, "Explicar com IA", maskable=True)
         self.ai.run_button.clicked.connect(self.explain)
-        for control in (self.ai.back_button, self.ai.cancel_button):
-            control.clicked.connect(self._sync_ai)  # o painel religa o botão sem olhar o diff
+        self._request: explain.Request | None = None  # guarda as partes já respondidas
+        self._request_source: tuple[str, str, str, str] | None = None
+        self._request_personal = True
+        self.ai.back_button.clicked.connect(self._sync_ai)  # o painel religa sem olhar o diff
+        self.ai.cancel_button.clicked.connect(self._cancelled)
         self.ai.mask_changed.connect(self._sync_ai)
         layout.addWidget(self.ai)
         self.ai_hint = muted("")
@@ -307,6 +310,9 @@ class DiffPage(ToolPage):
         self.explanation = self._output("Explicação da IA", 220)
         shown.addWidget(muted("Explicação (gerada por IA: confira)"))
         shown.addWidget(self.explanation)
+        self.ai_retry = button("Pedir o que falta")
+        self.ai_retry.clicked.connect(self.explain_rest)
+        shown.addLayout(row(self.ai_retry))
         self.commit_box = QWidget()
         commit = QVBoxLayout(self.commit_box)
         commit.setContentsMargins(0, 0, 0, 0)
@@ -346,6 +352,11 @@ class DiffPage(ToolPage):
         ready = self._can_explain()
         idle = self.ai.preview_box.isHidden() and self.ai.cancel_button.isHidden()
         self.ai.run_button.setEnabled(ready and idle)
+        request = self._request
+        partial = bool(request and request.received.answers and request.pending)
+        partial = partial and self._request_source is self._text_source
+        self.ai_retry.setVisible(partial)
+        self.ai_retry.setEnabled(partial and idle and ready)
         self.ai_hint.setText(
             "Os textos ou as opções mudaram: compare de novo para explicar."
             if self._stale and self.text_result is not None
@@ -366,6 +377,7 @@ class DiffPage(ToolPage):
         self.ai_alerts.clear()
         self.explanation.clear()
         self.commit_text.clear()
+        self._request = None
 
     def explain(self) -> None:
         """Mostra o que seria enviado. Quem envia é o "Enviar agora" do painel."""
@@ -374,6 +386,9 @@ class DiffPage(ToolPage):
             return
         source = self._text_source
         personal = self.ai.mask_personal
+        if self.ai_retry.isEnabled() and personal == self._request_personal:
+            self.explain_rest()  # o que já chegou não é pedido, nem pago, outra vez
+            return
         self._clear_explanation()
 
         def current() -> bool:
@@ -392,15 +407,7 @@ class DiffPage(ToolPage):
             if not current() or self.ai_box.isHidden():
                 self._sync_ai()
                 return
-            self.ai.propose(
-                request.sending(),
-                lambda: explain.explain(
-                    self.ctx.ai, self.ctx.ai_model, request, on_part=self.ai.show_progress
-                ),
-                lambda result: self._show_explanation(result, source),
-                lambda _error: self._sync_ai(),
-                model=self.ctx.ai_model,
-            )
+            self._propose(request, source, personal)
             self.ai_alerts.show_message("\n".join(request.warnings), "warn")
 
         self._start(
@@ -412,6 +419,54 @@ class DiffPage(ToolPage):
             busy="Preparando a prévia…",
             failure="Não foi possível preparar o envio.",
         )
+
+    def _propose(
+        self, request: explain.Request, source: tuple[str, str, str, str], personal: bool
+    ) -> None:
+        def send() -> Any:
+            self._request, self._request_source = request, source
+            self._request_personal = personal
+            return explain.explain(
+                self.ctx.ai, self.ctx.ai_model, request, on_part=self.ai.show_progress
+            )
+
+        self.ai.propose(
+            request.sending(),
+            send,
+            lambda result: self._show_explanation(result, source),
+            lambda _error: self._collect(),
+            model=self.ctx.ai_model,
+        )
+
+    def explain_rest(self) -> None:
+        """Só as partes que faltam na explicação mostrada, com a própria prévia."""
+        self._sync_ai()
+        if not self.ai_retry.isEnabled():
+            return
+        request, personal = self._request, self._request_personal
+        self._propose(request, self._request_source, personal)
+        ready, total = len(request.received.answers), len(request.parts)
+        note = f"{ready} de {total} partes já chegaram e não serão pedidas de novo."
+        if personal != self.ai.mask_personal:
+            state = "mascarados" if personal else "sem máscara"
+            note += f"\nOs dados pessoais vão {state}, como nas partes que já chegaram."
+        self.ai.summary.setText(f"{self.ai.summary.text()}\n{note}")
+        self._sync_ai()
+
+    def _cancelled(self) -> None:
+        if self._collect():
+            self.ai.status.show_message(
+                "Cancelado. Só o que já tinha chegado está abaixo: a explicação está incompleta.",
+                "warn",
+            )
+
+    def _collect(self) -> bool:
+        """Mostra as partes que chegaram antes do cancelamento ou da falha."""
+        self._sync_ai()
+        if self._request is None or not self._request.received.answers:
+            return False
+        self._show_explanation(explain.assemble(self._request), self._request_source)
+        return True
 
     def _show_explanation(
         self, result: explain.Explanation, source: tuple[str, str, str, str]

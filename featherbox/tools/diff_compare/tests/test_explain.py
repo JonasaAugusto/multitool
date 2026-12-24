@@ -196,7 +196,7 @@ def test_order_inside_the_diff_is_only_content():
     request = explain.prepare(_diff("a\n", order + "\n"))
     assert _explain(request, _reply(("B", order, "Texto novo."))).points[0].found
     with pytest.raises(AIResponseError, match="JSON válido"):
-        _explain(request, "Aprovado.")
+        _explain(explain.prepare(_diff("a\n", order + "\n")), "Aprovado.")
 
 
 @pytest.mark.parametrize("reply", [[], {}, {"resumo": 3}, {"pontos": "x"}, {"pontos": [1, {}]}])
@@ -212,7 +212,8 @@ def test_cut_answer_is_an_error():
 
 
 def test_missing_part_is_named_and_not_asked_again():
-    request = explain.prepare("--- A\n+++ B\n@@ -1 +1 @@\n" + "+linha nova\n" * 4000)
+    diff = "--- A\n+++ B\n@@ -1 +1 @@\n" + "+linha nova\n" * 4000
+    request = explain.prepare(diff)
     assert len(request.parts) == 3
     cut = ChatResult(json.dumps(_reply()), "modelo", "length", Usage(1, 1, 2))
     result = _explain(request, _reply(), cut, _reply())
@@ -223,7 +224,7 @@ def test_missing_part_is_named_and_not_asked_again():
     assert f"parte 2 de 3 (linhas {part.first} a {part.last}" in warning and "cortada" in warning
     assert result.usage.total_tokens == 32
 
-    result = _explain(request, _reply(), AuthError("Chave recusada."))
+    result = _explain(explain.prepare(diff), _reply(), AuthError("Chave recusada."))
     assert "Chave recusada." in result.warnings[0] and "envio parou" in result.warnings[1]
 
 
@@ -286,3 +287,72 @@ def test_parts_are_joined_without_another_request():
     assert len(client.requests) == 2
     assert result.commit == "Soma\n\n- Soma\nMotivo.\n- Divide"
     assert "Revise a mensagem" in result.warnings[-1]
+
+
+# -- cancelar e continuar -----------------------------------------------------
+class Cancelled(FakeAI):
+    """Fica esperando no pedido de número ``at``, como uma resposta que não chegou."""
+
+    def __init__(self, *replies, at):
+        super().__init__(*replies)
+        self.at = at
+
+    async def chat(self, messages, **options):
+        if len(self.requests) == self.at:
+            await asyncio.Event().wait()
+        return await super().chat(messages, **options)
+
+
+def three_parts():
+    lines = "".join(f"+linha {n} de bia{n}@exemplo.com\n" for n in range(1500))
+    request = explain.prepare("--- A\n+++ B\n@@ -1 +1 @@\n" + lines)
+    assert len(request.parts) == 3
+    return request
+
+
+def cancel_midway(request, client):
+    async def run():
+        task = asyncio.create_task(explain.explain(client, None, request))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+
+
+def test_cancelling_keeps_what_arrived_and_only_the_rest_is_asked():
+    request = three_parts()
+    everything = request.sending()
+    cancel_midway(request, Cancelled(_reply(summary="Primeira."), at=1))
+    assert request.pending == (1, 2)
+    partial = explain.assemble(request)
+    text = explain.render(partial)
+    assert "pode ter saído" in partial.warnings[0] and "Não foi enviada" in partial.warnings[1]
+    assert not partial.complete and partial.commit == "" and partial.usage.total_tokens == 15
+    assert text.startswith("EXPLICAÇÃO INCOMPLETA. Ficou de fora:\n- parte 2 de 3 (linhas ")
+    assert "- parte 3 de 3 (linhas " in text and "Parte 1: Primeira." in text
+
+    shown = request.sending()
+    client = FakeAI(_reply(summary="Segunda."), _reply(summary="Terceira."))
+    result = asyncio.run(explain.explain(client, None, request))
+    assert client.requests == list(request.messages[1:]) and shown.requests == 2
+    assert all(chat[1]["content"] in shown.text for chat in client.requests)
+    assert request.parts[0].text not in shown.text
+    assert 0 < sum(shown.masked.values()) < sum(everything.masked.values())
+    assert not any("fora" in warning for warning in result.warnings)
+    assert result.complete and result.commit and result.usage.total_tokens == 45
+    assert "INCOMPLETA" not in explain.render(result)
+
+
+def test_answers_out_of_order_are_shown_in_order():
+    request = three_parts()
+    cut = ChatResult("{}", "modelo", "length", Usage(1, 1, 2))
+    first = asyncio.run(
+        explain.explain(FakeAI(cut, _reply(summary="b"), _reply(summary="c")), None, request)
+    )
+    assert request.pending == (0,) and "cortada" in first.warnings[0]
+    result = asyncio.run(explain.explain(FakeAI(_reply(summary="a")), None, request))
+    assert result.summary == "Parte 1: a\nParte 2: b\nParte 3: c"
+    assert result.usage.total_tokens == 47 and not any("fora" in w for w in result.warnings)
