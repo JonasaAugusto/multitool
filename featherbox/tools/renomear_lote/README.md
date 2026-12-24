@@ -20,8 +20,8 @@ Dá nomes novos a muitos arquivos de uma vez, com prévia, conflitos apontados a
 
 ## Limites
 
-- **Arquivo em uso** por outro programa impede o lote, até ser fechado. Durante a troca, que costuma
-  levar menos de um segundo, os outros programas não conseguem abrir os arquivos do lote.
+- **Arquivo em uso** por outro programa impede o lote, até ser fechado. Durante a troca (17 segundos
+  no teste com 5.000 arquivos), os outros programas não conseguem abrir os arquivos do lote.
 - **Arquivo movido de pasta ou apagado** depois não é procurado: consta como não encontrado.
 - **OneDrive e outras nuvens:** a mudança de nome chega à nuvem e aos outros computadores. Não renomeie
   a mesma pasta em dois computadores ao mesmo tempo: um não sabe do outro.
