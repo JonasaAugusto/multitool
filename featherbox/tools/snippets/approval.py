@@ -62,7 +62,15 @@ class ApprovalDialog(QDialog):
             self.details = read_only_text(text)
             self.details.setMaximumHeight(130)
             layout.addWidget(self.details)
-        layout.addWidget(muted("As duas verificações podem errar. A decisão é sua."))
+        if outcome.withheld:
+            hidden = "; ".join(outcome.withheld)
+            layout.addWidget(muted(f"A IA não viu os segredos do comando: {hidden}."))
+        layout.addWidget(
+            muted(
+                "A verificação local e a IA podem errar e não garantem que o comando é seguro. "
+                "A decisão é sua."
+            )
+        )
 
         layout.addWidget(subtitle("Comando exato que será executado"))
         lines = plan.command.count("\n") + 1
@@ -102,3 +110,9 @@ class ApprovalDialog(QDialog):
             self.acknowledge.toggled.connect(self.approve.setEnabled)
         layout.addLayout(row(self.deny, self.approve))
         self.deny.setFocus()
+
+    def showEvent(self, event) -> None:
+        # Os avisos quebram linha: sem isto, a caixa do comando ficaria coberta pelo texto abaixo.
+        needed = self.layout().minimumHeightForWidth(self.width())
+        self.resize(self.width(), max(self.height(), needed))
+        super().showEvent(event)

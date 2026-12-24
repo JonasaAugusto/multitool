@@ -7,13 +7,16 @@ import sys
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QLabel
 
 from featherbox.ui.api import dialogs
 from featherbox_kit.data import JsonData
 from featherbox_kit.qt.host import StandaloneContext
 
 from .. import logic, runner
+from ..approval import ApprovalDialog
 from ..ui import SnippetsPage
+from .test_logic import GITHUB
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="executa PowerShell/cmd")
 
@@ -251,6 +254,21 @@ def test_local_alerts_appear_even_without_a_review(qtbot, make_page, started):
     assert "Risco ALTO" in dialog.local_check.toPlainText()
     dialog.reject()
     assert started == []
+
+
+def test_the_modal_says_what_the_ai_did_not_see(qtbot):
+    plan = runner.build_plan("cmd", f"echo {GITHUB}")
+    review = logic.Review("baixo", "Mostra um texto.")
+    outcome = logic.ReviewOutcome(review, withheld=logic.find_secrets(plan.command))
+    dialog = ApprovalDialog("Exemplo", plan, outcome)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    labels = dialog.findChildren(QLabel)
+    text = " ".join(label.text() for label in labels)
+    assert "linha 1: token do GitHub" in text and GITHUB not in text
+    assert "não garantem que o comando é seguro" in text
+    # Nenhum texto fica por cima da caixa do comando.
+    assert not any(label.geometry().intersects(dialog.command.geometry()) for label in labels)
 
 
 def test_denied_after_review(qtbot, make_page, fake_deepseek, started):
