@@ -269,7 +269,7 @@ Sem `replace=True`, um arquivo existente levanta `FileExistsError`. Nos demais c
 Nenhuma ferramenta altera, move, renomeia ou apaga o arquivo original: o resultado é sempre um
 arquivo novo.
 
-**A única exceção é a futura ferramenta de renomear em lote**, porque renomear uma cópia não
+**A única exceção é a ferramenta Renomear em lote (`renomear_lote`)**, porque renomear uma cópia não
 resolveria o problema. Ela, e só ela, pode mexer nos arquivos no lugar, e apenas se:
 
 - a tela mostrar antes a prévia completa, com o nome atual e o novo de cada arquivo;
@@ -298,7 +298,7 @@ Outra ferramenta que precise disso exige mudar este contrato antes do código.
 | `download` | `fetch`: modelos com revisão fixa, retomada, espaço em disco e SHA-256 |
 | `files` | `FileError`, `saving_to` (não deixa arquivo pela metade), `check_destination`, `same_file`, `exclusive` (trava entre programas) |
 | `cli` | entrada, saída, erros e andamento da linha de comando |
-| `cli_ai` | `--modelo`, `--uso`, `--ver-envio`, `--sim`, confirmação do envio, aviso de privacidade e cliente com a chave do ambiente |
+| `cli_ai` | `--modelo`, `--uso`, `--ver-envio`, `--sim`, confirmação do envio (`confirm_sending`), aviso de privacidade e cliente com a chave do ambiente |
 | `data` | `DataStore`, `MemoryData` e `JsonData`: dados salvos |
 | `service` | `ToolService`: serviço em segundo plano |
 | `events` | `Event`: observador sem Qt, para o serviço avisar a tela |
@@ -307,14 +307,17 @@ Outra ferramenta que precise disso exige mudar este contrato antes do código.
 | `prompts` | `Isolation`, `as_text` e `as_texts`: texto não confiável e resposta da IA |
 | `chunks` | `split_text`: divide sem perder nada e sem cortar bloco de código |
 | `textdiff` | `diff` e `apply`: mudanças para aceitar uma a uma, até 100 mil caracteres e 5 mil linhas |
+| `quotes` | `find_quote`, `count_quote` e `unsupported_numbers`: a citação da IA está mesmo no texto? E o número da frase, está no trecho? |
 | `sensitive` | `find_sensitive`: aponta segredos antes do envio; é aviso, não garantia |
 | `passwords` | `generate` (sorteio seguro) e `check_new` (regra para senha nova); sem Qt |
 | `ocr` | texto de imagens, sem internet, em processo separado |
-| `transcription` | motor Whisper em processo separado (`runner`, `model`, `audio`, `system`, `cuda`) |
-| `qt.widgets`, `qt.dialogs`, `qt.icons`, `qt.theme` | peças de tela; só em `ui.py` |
+| `transcription` | motor Whisper em processo separado (`runner`, `model`, `audio`, `system`, `cuda`); `model.shared_dir` acha a pasta do modelo comum às ferramentas, para não baixar 2,9 GB de novo |
+| `qt.widgets`, `qt.icons`, `qt.theme` | peças de tela; só em `ui.py` |
+| `qt.dialogs` | avisos, confirmação e escolha de arquivo. `offer_to_save` pergunta antes de perder uma resposta paga e não salva; `save_content` pede o destino e grava |
 | `qt.password_field` | `PasswordField`: campo com botão de mostrar; `take()` lê e esvazia, `wipe()` só esvazia |
 | `qt.clipboard` | `SecretClipboard`: copia um segredo fora do histórico do Windows e o apaga no fim do prazo |
 | `qt.ai_panel` | `AIPanel`: privacidade, prévia, enviar, cancelar, andamento, tokens e custo |
+| `qt.model_card` | `ModelCard`: tamanho, licença, origem, baixar, cancelar e remover um modelo. `shared=True` avisa que outras ferramentas usam o mesmo arquivo; sem `remove`, o botão de remover não aparece |
 | `qt.edits_view` | `EditsView`: lista de mudanças para aceitar ou recusar uma a uma |
 | `qt.host` | `StandaloneContext` e `run_page`: a tela fora do app |
 
@@ -330,7 +333,8 @@ Modelo pronto: `proofreader`. Vale para a tela e para a linha de comando.
   restaurar backup nunca enviam. Mudou a entrada, chame `withdraw`.
 - **Na linha de comando também.** `add_preview` e `add_confirmation` criam `--ver-envio`, `--sem-mascara`
   e `--sim`. Depois de `client_or_env` e antes de cada envio, `confirm_sending(prévia, yes=args.sim)`
-  mostra o texto e pergunta; sem ninguém no terminal e sem `--sim`, nada sai.
+  mostra o texto e pergunta; sem ninguém no terminal e sem `--sim`, nada sai. `note` acrescenta um
+  aviso logo antes da pergunta, como o custo máximo.
 - **Máscara.** `protect` no texto inteiro, antes de dividir. Ela reconhece formatos, não significados:
   nomes e endereços passam, e por isso a prévia é obrigatória.
 - **Texto do usuário é dado.** Vai isolado por `Isolation`, em mensagem `user`. Isso reduz a injeção, não
@@ -341,8 +345,36 @@ Modelo pronto: `proofreader`. Vale para a tela e para a linha de comando.
   já confere.
 - **Nada de refazer sozinho.** Todo pedido é pago: guarde o que chegou, inclusive ao cancelar, e ofereça
   um botão para pedir só o que falta, com a própria prévia.
+- **Pago não se perde calado.** Ao fechar ou trocar a entrada com uma resposta não salva, pergunte com
+  `dialogs.offer_to_save`. O Windows encerrando a sessão não espera: ali não há pergunta.
 - **Custo é teto.** O valor é estimado pelo preço de pico, e a resposta é cobrada à parte.
 - **Log.** Em erro inesperado, só o tipo. Texto do usuário, pedido e resposta não são registrados.
+
+### Citação conferida
+
+Quando a resposta diz de onde tirou algo, peça à IA o trecho copiado e confira com `quotes.find_quote`,
+só no texto da página, da fala ou da resposta indicada. Exemplos: `pdf_summary/proof.py` e
+`ata_reuniao/verify.py`.
+
+- **O que prova:** aquelas palavras estão naquele lugar do original.
+- **O que não prova:** que a conclusão da IA está certa, que nada ficou de fora ou que o próprio texto diz a
+  verdade. Um trecho verdadeiro pode acompanhar uma interpretação errada; por isso, mostre os dois.
+- Trecho curto demais, só parecido ou ausente é "não conferido": mostre assim, sem corrigir nem esconder.
+- `unsupported_numbers` aponta o número da frase que não está no trecho. É um aviso, não um veredito.
+
+### Microfone
+
+Só `interview_simulator` usa. Ferramenta que grava som segue as mesmas regras:
+
+- **Só por clique.** Abrir a tela, `apply_params`, baixar modelo e restaurar backup nunca ligam o aparelho.
+- **Sinal antes do som.** A faixa na tela e `ctx.set_signal` aparecem antes de abrir o aparelho e só somem
+  depois que ele desliga. Se o Windows não confirmar o desligamento, diga isso em vez de apagar o sinal.
+- **Desliga sozinho** ao terminar, ao dar erro, no limite de tempo e quando ninguém vê a faixa: outra
+  ferramenta, janela minimizada ou fechada.
+- **Áudio temporário e só na memória,** nunca em arquivo nem no log. Apague-o quando virar texto e diga na
+  tela por quanto tempo ele fica se a transcrição falhar. O som não sai do computador.
+- **Nos testes, sempre falso.** Troque a classe do aparelho; `tests/test_ia_fase7.py` falha se ela for aberta
+  sem clique.
 
 ## Memória e travamentos
 
