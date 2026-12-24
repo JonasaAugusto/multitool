@@ -74,7 +74,7 @@ def button(text: str, role: str = "", icon: str = "") -> QPushButton:
     if icon:
         palette = theme.current()
         color = palette.accent_text if role == "primary" else palette.text
-        result.setIcon(icons.icon(icon, color))
+        result.setIcon(icons.icon(icon, color, disabled=palette.muted))
     return result
 
 
@@ -219,7 +219,8 @@ class SaveButton(QPushButton):
         self.ctx = ctx
         self.artifact: Any | None = None
         self.setProperty("role", "primary")
-        self.setIcon(icons.icon("save", theme.current().accent_text))
+        palette = theme.current()
+        self.setIcon(icons.icon("save", palette.accent_text, disabled=palette.muted))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setEnabled(False)
         self.clicked.connect(self.save)

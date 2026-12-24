@@ -1,9 +1,9 @@
-"""Contraste, medido nos pixels, das caixas de seleção e dos botões de opção em todos os temas."""
+"""Contraste, medido nos pixels, de caixas, botões de opção e ícones em todos os temas."""
 
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QDir, QPoint, QRect, Qt
+from PySide6.QtCore import QDir, QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import (
     QApplication,
@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from featherbox_kit.qt import theme
-from featherbox_kit.qt.widgets import Card
+from featherbox_kit.qt.widgets import Card, SaveButton, button
 
 STATES = {
     "desmarcada": Qt.CheckState.Unchecked,
@@ -186,3 +186,21 @@ def test_radio_button(themed, qtbot, checked, mode, card):
     seen = max(contrast(middle, image.pixelColor(point)) for point in inside)
     # O ponto distingue a escolhida; no Material escuro com foco, sobre o halo, chega só a 2,8.
     assert seen >= 2.8 if checked else seen < 1.1
+
+
+@pytest.mark.parametrize("enabled", [True, False], ids=["ligado", "desligado"])
+@pytest.mark.parametrize("kind", ["primary", "", "danger", "salvar"])
+def test_icon_of_a_button(themed, qtbot, kind, enabled):
+    widget = SaveButton(None, "") if kind == "salvar" else button("", kind, "stop")
+    other = QCheckBox("Outra")
+    page = window(qtbot, widget, other, card=True)
+    other.setFocus()
+    widget.setEnabled(enabled)
+    QApplication.processEvents()
+    image = page.grab().toImage()
+    area = QRect(widget.mapTo(page, widget.rect().center()) - QPoint(12, 12), QSize(24, 24))
+    ground = image.pixelColor(area.left() - 6, area.center().y())
+    points = (
+        (x, y) for x in range(area.left(), area.right()) for y in range(area.top(), area.bottom())
+    )
+    assert max(contrast(image.pixelColor(*point), ground) for point in points) >= MINIMUM

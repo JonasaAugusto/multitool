@@ -75,8 +75,16 @@ def pixmap(name: str, color: str | QColor, size: int = 24, folder: Path | None =
     return render(_svg(name, color), size)
 
 
-def icon(name: str, color: str | QColor, folder: Path | None = None) -> QIcon:
+def icon(
+    name: str,
+    color: str | QColor,
+    folder: Path | None = None,
+    disabled: str | QColor | None = None,
+) -> QIcon:
+    """``disabled`` é a cor com o botão desligado; sem ela, o Qt clareia ``color``."""
     result = QIcon()
     for size in (20, 24, 40, 48):
         result.addPixmap(pixmap(name, color, size, folder))
+        if disabled is not None:
+            result.addPixmap(pixmap(name, disabled, size, folder), QIcon.Mode.Disabled)
     return result

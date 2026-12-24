@@ -263,6 +263,9 @@ def _material_extra_qss(p: Palette) -> str:
     return f"""
     {selected}
     QPushButton[role="primary"] {{ background: {p.accent}; color: {p.accent_text}; }}
+    QPushButton[role="primary"]:disabled {{
+        background: {p.card}; color: {p.muted}; border-color: {p.border};
+    }}
     QPushButton[role="danger"] {{ color: {p.danger}; border-color: {p.danger}; }}
     QLineEdit, QSpinBox, QComboBox {{ color: {p.text}; }}
     QPlainTextEdit, QTextEdit {{ color: {p.text}; }}
