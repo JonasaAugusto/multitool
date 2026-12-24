@@ -7,20 +7,25 @@ arquivos, nunca. ``scan`` já tira os segredos, o que é ignorado pelo Git e os 
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Iterable
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import Any
 
+from featherbox_kit.ai import AIClient, Usage
 from featherbox_kit.outgoing import Outgoing, protect
 from featherbox_kit.prompts import Isolation
 
 from . import logic
-from .logic import DiagramError, Request, amount
+from .logic import DiagramError, Graph, Request, amount
 from .scan import ScanResult, scan
 
 MAX_NAMES = 500
+MAX_LISTED, MAX_PER_NODE = 200, 20  # nomes por lista e por componente no relatório
 FILES_PER_FOLDER = 40
+ASSUMED = " (suposição)"
 # Além dos que ``scan`` já esconde: aqui o nome sairia do computador.
 _SECRET_NAMES = (
     ".envrc",
@@ -191,3 +196,104 @@ def prepare(listing: Listing, *, personal: bool = True) -> NamesRequest:
         {"role": "user", "content": isolation.wrap("nomes", text)},
     )
     return NamesRequest(messages, protected, listing.names, listing.warnings)
+
+
+# -- conferência ---------------------------------------------------------------
+@dataclass(frozen=True)
+class Arranged:
+    graph: Graph
+    groups: Mapping[str, tuple[str, ...]]  # id do nó -> nomes que existem na lista
+    unplaced: tuple[str, ...] = ()  # nomes que nenhum nó cobre
+    invented: tuple[str, ...] = ()  # nomes que a IA citou e não existem na lista
+    usage: Usage = Usage()
+    warnings: tuple[str, ...] = ()
+    model: str = ""
+
+
+def _claimed(item: Mapping[str, Any]) -> list[str]:
+    value = item.get("nomes")
+    values = value if isinstance(value, list) else [value]
+    return [name for name in map(logic.clean, values) if name]
+
+
+async def arrange(
+    client: AIClient, model: str | None, request: NamesRequest, direction: str = ""
+) -> Arranged:
+    """Um pedido, com cada nome da resposta conferido na lista enviada."""
+    parsed, answer = await logic.ask(client, model, request, direction)
+    known = {name.rstrip("/"): name for name in request.names}
+    groups: dict[str, tuple[str, ...]] = {}
+    invented: dict[str, None] = {}
+    nodes = []
+    for node, item in zip(answer.graph.nodes, parsed.items, strict=True):
+        found: dict[str, None] = {}
+        for name in _claimed(item):
+            real = known.get(name.removeprefix("./").rstrip("/"))
+            if real:
+                found[real] = None
+            else:
+                invented[name[:200]] = None
+        groups[node.id] = tuple(found)
+        nodes.append(node if found else replace(node, label=node.label + ASSUMED))
+
+    uses = Counter(name for names in groups.values() for name in names)
+    placed = {name.rstrip("/") for name in uses}
+    # A pasta de um arquivo que está no desenho também está representada.
+    parents = {
+        "/".join(parts[:size])
+        for parts in (name.split("/") for name in placed)
+        for size in range(1, len(parts))
+    }
+    unplaced = tuple(
+        name
+        for name in request.names
+        if name.rstrip("/") not in parents and not _within(name.rstrip("/"), placed)
+    )
+
+    warnings = [*request.notes, *answer.warnings]
+    assumed = sum(not names for names in groups.values())
+    repeated = sum(count > 1 for count in uses.values())
+    for count, one, many, rest in (
+        (assumed, "componente é", "componentes são", "suposição, sem nome da pasta que confirme"),
+        (
+            len(invented),
+            "nome citado pela IA não existe",
+            "nomes citados pela IA não existem",
+            "na lista enviada",
+        ),
+        (len(unplaced), "nome ficou", "nomes ficaram", "sem lugar no diagrama"),
+        (repeated, "nome aparece", "nomes aparecem", "em mais de um componente"),
+    ):
+        if count:
+            warnings.append(f"{amount(count, one, many)} {rest}.")
+    return Arranged(
+        replace(answer.graph, nodes=nodes),
+        groups,
+        unplaced,
+        tuple(invented),
+        answer.usage,
+        tuple(warnings),
+        answer.model,
+    )
+
+
+def _section(title: str, names: Collection[str]) -> list[str]:
+    if not names:
+        return []
+    lines = [f"  {name}" for name in list(names)[:MAX_LISTED]]
+    if len(names) > MAX_LISTED:
+        lines.append(f"  ... e mais {len(names) - MAX_LISTED}")
+    return ["", f"{title} ({len(names)}):", *lines]
+
+
+def report(result: Arranged) -> str:
+    """Texto puro com o que cada componente representa e o que ficou de fora."""
+    lines = ["O que cada componente representa:"]
+    for node in result.graph.nodes:
+        names = result.groups[node.id]
+        shown = ", ".join(names[:MAX_PER_NODE]) or "nenhum nome da pasta"
+        more = f" e mais {len(names) - MAX_PER_NODE}" if len(names) > MAX_PER_NODE else ""
+        lines.append(f"  {node.label}: {shown}{more}")
+    lines += _section("Sem lugar no diagrama", result.unplaced)
+    lines += _section("Inventados pela IA, fora do diagrama", result.invented)
+    return "\n".join(lines) + "\n"

@@ -1,10 +1,14 @@
+import asyncio
 import json
 import subprocess
 import sys
 
 import pytest
 
+from featherbox_kit.ai import IncompleteError, Usage
+
 from .. import arrange, logic, scan
+from .test_logic import ChatOnly
 from .test_scan import _project
 
 
@@ -22,6 +26,18 @@ def _tree(root, *paths):
 def _sent(request):
     """Os nomes como a IA os recebe, tirados da própria mensagem."""
     return json.loads("\n".join(request.messages[1]["content"].splitlines()[1:-1]))
+
+
+def _reply(nodes, edges=()):
+    return json.dumps({"nodes": nodes, "edges": list(edges)})
+
+
+def _run(request, reply, **options):
+    client = ChatOnly(reply, Usage(10, 5, 15), **options)
+    result = asyncio.run(arrange.arrange(client, None, request))
+    assert len(client.calls) == 1  # nenhum pedido a mais
+    assert client.calls[0][0] == list(request.messages)
+    return result
 
 
 def _graph(paths):
@@ -132,3 +148,112 @@ def test_a_name_with_orders_is_only_a_name():
     assert user.splitlines()[0] in system
     quoted = arrange.prepare(arrange.Listing((hostile[1],)))
     assert _sent(quoted) == [hostile[1]]
+
+
+def test_preview_is_what_is_sent_and_masked_names_come_back():
+    names = ("ana@exemplo.com/", "ana@exemplo.com/nota 529.982.247-25.pdf", "api/")
+    request = arrange.prepare(arrange.Listing(names))
+    preview = request.sending()
+    assert preview.text == request.messages[1]["content"] and preview.requests == 1
+    assert "ana@" not in preview.text and "529.982" not in preview.text
+    assert dict(preview.masked) == {"EMAIL": 2, "CPF": 1}
+    sent = _sent(request)
+    result = _run(request, _reply([{"id": "a", "label": "Notas", "nomes": sent[:2]}]))
+    assert result.groups == {"n0": names[:2]} and result.unplaced == ("api/",)
+    assert not result.invented
+    assert "ana@" in arrange.prepare(arrange.Listing(names), personal=False).sending().text
+
+
+def test_a_mask_that_crosses_names_falls_back_to_one_by_one(monkeypatch):
+    real, calls = arrange.protect, []
+
+    def crossing(text, **options):
+        calls.append(text)
+        if len(calls) > 1:
+            return real(text, **options)
+        return real(text, extra=[arrange_span(text)], **options)
+
+    def arrange_span(text):
+        from featherbox_kit.outgoing import Span
+
+        return Span(text.index("a.py"), text.index("b.py"), "X")
+
+    monkeypatch.setattr(arrange, "protect", crossing)
+    names = ("a.py", "b.py", "ana@exemplo.com")
+    request = arrange.prepare(arrange.Listing(names))
+    assert _sent(request)[:2] == ["a.py", "b.py"] and dict(request.sending().masked) == {"EMAIL": 1}
+    result = _run(request, _reply([{"id": "a", "nomes": _sent(request)}]))
+    assert result.groups["n0"] == names
+
+
+# -- conferência ---------------------------------------------------------------
+def test_each_name_is_checked_one_by_one():
+    names = ("api/", "db/", "docs/", "web/", "api/main.py", "db/schema.sql", "docs/a.md")
+    request = arrange.prepare(arrange.Listing(names, warnings=("Aviso da lista.",)))
+    result = _run(
+        request,
+        _reply(
+            [
+                {"id": "api", "label": "API", "nomes": ["api", "pagamentos/"]},
+                {"id": "web", "label": "Site", "nomes": ["./web/"]},
+                {"id": "bd", "label": "Banco", "shape": "db", "nomes": ["db/schema.sql", "api/"]},
+                {"id": "fila", "label": "Fila", "nomes": ["rabbit.conf"]},
+                {"id": "x", "label": "Cache"},
+            ],
+            [{"from": "api", "to": "bd"}, {"from": "api", "to": "nada"}],
+        ),
+    )
+    assert result.groups == {
+        "n0": ("api/",),
+        "n1": ("web/",),
+        "n2": ("db/schema.sql", "api/"),
+        "n3": (),
+        "n4": (),
+    }
+    assert result.invented == ("pagamentos/", "rabbit.conf")
+    assert result.unplaced == ("docs/", "docs/a.md")
+    labels = [node.label for node in result.graph.nodes]
+    assert labels == ["API", "Site", "Banco", "Fila (suposição)", "Cache (suposição)"]
+    assert result.warnings == (
+        "Aviso da lista.",
+        "1 ligação apontava para componente que não existe na resposta.",
+        "2 componentes são suposição, sem nome da pasta que confirme.",
+        "2 nomes citados pela IA não existem na lista enviada.",
+        "2 nomes ficaram sem lugar no diagrama.",
+        "1 nome aparece em mais de um componente.",
+    )
+    assert result.usage == Usage(10, 5, 15)
+    text = arrange.report(result)
+    assert "Banco: db/schema.sql, api/" in text and "Fila (suposição): nenhum nome" in text
+    assert "Sem lugar no diagrama (2):\n  docs/\n  docs/a.md" in text
+    assert "Inventados pela IA, fora do diagrama (2):\n  pagamentos/" in text
+
+
+@pytest.mark.parametrize("names", [None, 3, "fantasma", ["", None, {}], {"a": 1}])
+def test_strange_names_never_confirm_a_component(names):
+    request = arrange.prepare(arrange.Listing(("api/",)))
+    result = _run(request, _reply([{"id": "a", "label": "API", "nomes": names}]))
+    assert result.groups == {"n0": ()} and result.unplaced == ("api/",)
+    assert result.graph.nodes[0].label == "API (suposição)"
+
+
+def test_nodes_over_the_limit_leave_their_names_without_a_place():
+    names = tuple(f"m{i}/" for i in range(101))
+    request = arrange.prepare(arrange.Listing(names))
+    result = _run(request, _reply([{"id": name, "nomes": [name]} for name in names]))
+    assert len(result.graph.nodes) == 80 and result.unplaced == names[80:]
+    assert "21 componentes ficaram fora do limite de 80." in result.warnings
+
+
+def test_interrupted_answer_is_not_shown_as_complete():
+    request = arrange.prepare(arrange.Listing(("api/",)))
+    with pytest.raises(IncompleteError):
+        _run(request, _reply([{"id": "a", "nomes": ["api/"]}]), finish_reason="length")
+
+
+def test_report_has_a_limit():
+    names = tuple(f"{i}.py" for i in range(450))
+    request = arrange.prepare(arrange.Listing(names))
+    result = _run(request, _reply([{"id": "a", "nomes": list(names[:30])}]))
+    text = arrange.report(result)
+    assert " e mais 10\n" in text and "... e mais 220" in text and len(result.unplaced) == 420
