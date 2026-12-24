@@ -1,6 +1,7 @@
 """Tela dentro do app, com vídeos gerados na hora; sem o ffmpeg, esses casos são pulados."""
 
 import asyncio
+import hashlib
 import logging
 import subprocess
 import threading
@@ -71,6 +72,18 @@ async def choose(page, path, start="", end=""):
         page.start.setText(start)
         page.end.setText(end)
     await until(lambda: ready(page))
+
+
+def answer(monkeypatch, path):
+    asked = []
+    monkeypatch.setattr(
+        ui.dialogs, "ask_save_path", lambda _, name: asked.append(name) or str(path or "")
+    )
+    return asked
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def fake_source(**changes):
@@ -277,3 +290,109 @@ def test_timeline_joins_marks_that_do_not_fit(timeline):
         100 < len(marks) < 140 and min(b - a for a, b in zip(marks, marks[1:], strict=False)) >= 3
     )
     timeline.grab()
+
+
+# -- corte --
+@needs_ffmpeg
+def test_cut_saves_the_plan_on_the_screen(page, context, video, tmp_path, monkeypatch):
+    folder = tmp_path / "saida"
+    folder.mkdir()
+    target, before = folder / "trecho.mp4", digest(video)
+    asked = answer(monkeypatch, target)
+    used = []
+    real = logic.cut
+    monkeypatch.setattr(logic, "cut", lambda s, p, *a, **k: used.append(p) or real(s, p, *a, **k))
+
+    async def scenario():
+        await choose(page, video, "7", "12")
+        shown = page.plan
+        page.cut_button.click()
+        assert not page.cut_button.isEnabled() and not page.cancel_button.isHidden()
+        await until(lambda: not page.task)
+        assert used == [shown] and used[0] is shown
+
+    asyncio.run(scenario())
+    assert asked == ["aula (00-00-05 a 00-00-12).mp4"]
+    text = page.status.text()
+    assert str(target) in text and "Começa em 00:00:05,000 do original e dura 00:00:0" in text
+    assert media.probe(TOOLS, target).duration == pytest.approx(7, abs=0.15)
+    assert [p.name for p in folder.iterdir()] == ["trecho.mp4"]
+    assert digest(video) == before and context.files.pending() == []
+
+
+@needs_ffmpeg
+def test_original_and_closed_dialog(page, video, monkeypatch):
+    before = digest(video)
+
+    async def scenario():
+        await choose(page, video)
+        answer(monkeypatch, None)
+        page.cut_button.click()
+        assert page.task is None and page.status.isHidden()
+        answer(monkeypatch, video)
+        page.cut_button.click()
+        assert page.task is None and "nunca é alterado" in page.status.text()
+
+    asyncio.run(scenario())
+    assert digest(video) == before
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("closing", [False, True])
+def test_stop_an_exact_cut(page, context, video, tmp_path, monkeypatch, closing):
+    folder = tmp_path / "saida"
+    folder.mkdir()
+    answer(monkeypatch, folder / "trecho.mp4")
+    real, running = media.run, []
+
+    def slow(tools, arguments, **options):
+        # Em tempo real, para dar tempo de cancelar com o ffmpeg trabalhando.
+        running.append(True)
+        try:
+            return real(tools, ["-re", *arguments], **options)
+        finally:
+            running.pop()
+
+    async def scenario():
+        await choose(page, video, "1", "14")
+        page.options["exato"].click()
+        await until(lambda: ready(page))
+        monkeypatch.setattr(logic.media, "run", slow)
+        page.cut_button.click()
+        await until(lambda: list(folder.iterdir()))  # o parcial já existe
+        started = time.monotonic()
+        if closing:
+            page.shutdown()
+        else:
+            page.cancel_button.click()
+        await until(lambda: not running and not list(folder.iterdir()))
+        assert time.monotonic() - started < 5
+        await until(lambda: not page.task)
+
+    asyncio.run(scenario())
+    assert not list(folder.iterdir()) and context.files.pending() == []
+    assert "cancelado" in page.status.text()
+
+
+@needs_ffmpeg
+def test_screen_answers_during_the_cut(page, video, tmp_path, monkeypatch):
+    """O laço da tela não pode parar enquanto o trabalho corre."""
+    answer(monkeypatch, tmp_path / "trecho.mp4")
+    gaps = []
+
+    async def watch():
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(0.01)
+            gaps.append(time.monotonic() - last)
+            last = time.monotonic()
+
+    async def scenario():
+        watcher = asyncio.create_task(watch())
+        await choose(page, video, "7", "12")
+        page.cut_button.click()
+        await until(lambda: not page.task)
+        watcher.cancel()
+
+    asyncio.run(scenario())
+    assert max(gaps) < 0.5

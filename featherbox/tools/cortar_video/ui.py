@@ -23,7 +23,8 @@ from PySide6.QtWidgets import (
 )
 
 from featherbox_kit import media
-from featherbox_kit.files import FileError
+from featherbox_kit.files import FileError, same_file
+from featherbox_kit.qt import dialogs
 from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
@@ -99,6 +100,7 @@ class CutPage(ToolPage):
         self._reading: threading.Event | None = None
         self._looking = threading.Event()
         self._cutting = threading.Event()
+        self._status = logic.Status()
         self._started = 0.0
         self._seen = False  # o primeiro quadro do plano atual está na tela
         self._requested: dict[str, str] = {}
@@ -194,7 +196,9 @@ class CutPage(ToolPage):
     def _build_cut(self) -> None:
         self.cut_card = card = Card("Salvar")
         self.cut_button = button("Cortar e salvar…", "primary", "save")
+        self.cut_button.clicked.connect(self.start_cut)
         self.cancel_button = button("Cancelar corte", icon="stop")
+        self.cancel_button.clicked.connect(self.cancel_cut)
         card.body.addLayout(row(self.cut_button, self.cancel_button))
         self.bar = QProgressBar()
         self.bar.setAccessibleName("Andamento do corte")
@@ -429,11 +433,96 @@ class CutPage(ToolPage):
         self.drop.setEnabled(not busy)
         self.range_card.setEnabled(not busy)
 
+    def start_cut(self) -> None:
+        source, plan = self.source, self.plan
+        if source is None or plan is None or not self._seen or self._busy():
+            return
+        chosen = dialogs.ask_save_path(self, logic.suggested_name(source, plan))
+        if not chosen:
+            return
+        target = Path(chosen)
+        if same_file(target, source.info.path):
+            self.status.show_message(
+                "O arquivo original nunca é alterado. Escolha outro destino.", "error"
+            )
+            return
+        self._cutting = threading.Event()
+        self._status = logic.Status("Cortando")
+        self._started = time.monotonic()
+        self.bar.setRange(0, 0)
+        self.bar.show()
+        self.ctx.set_signal("busy", "Cortando vídeo")
+        self.task = self.ctx.run_async(
+            asyncio.to_thread(self._cut, source, plan, target, self._status, self._cutting),
+            lambda result: self._cut_done(target, plan, result),
+            self._cut_failed,
+        )
+        self._clock.start()
+        self._tick()
+        self._update_buttons()
+
+    def _cut(
+        self,
+        source: logic.Source,
+        plan: logic.Plan,
+        target: Path,
+        status: logic.Status,
+        cancel: threading.Event,
+    ) -> logic.Result:
+        # A gravação inteira fica na thread: se a tela fechar, é ela que apaga o parcial.
+        with self.ctx.files.saving_to(target, replace=True) as partial:  # o diálogo já perguntou
+            result = logic.cut(source, plan, partial, status=status, cancel=cancel)
+            if cancel.is_set():
+                raise logic.Cancelled("Operação cancelada.")
+            return result
+
+    def cancel_cut(self) -> None:
+        if self._busy():
+            self._cutting.set()
+            self.status.show_message("Cancelando…", "busy")
+
+    def _end_cut(self) -> None:
+        self.task = None
+        self.bar.hide()
+        self.ctx.clear_signal()
+        self._update_buttons()
+
+    def _cut_done(self, target: Path, plan: logic.Plan, result: logic.Result) -> None:
+        self._end_cut()
+        extra = result.notes[len(plan.notes) :]
+        self.status.show_message(
+            "\n".join(
+                [
+                    f"Salvo em {target}",
+                    f"Começa em {media.format_time(result.start)} do original e dura "
+                    f"{media.format_time(result.duration)}.",
+                    *extra,
+                ]
+            ),
+            "ok",
+        )
+        self.ctx.notify("Cortar vídeo", "O trecho foi salvo.")
+
+    def _cut_failed(self, error: Exception) -> None:
+        self._end_cut()
+        if isinstance(error, logic.Cancelled):
+            self.status.show_message("Corte cancelado. Nada foi salvo.")
+        else:
+            self.status.show_message(_explain(error), "error")
+
     def _tick(self) -> None:
-        """Andamento da leitura; sem porcentagem, mostra o tempo decorrido."""
+        """Andamento da leitura ou do corte; sem porcentagem, mostra o tempo decorrido."""
         elapsed = f"{int(time.monotonic() - self._started)} s"
         if self._reading is not None:
             self.read_status.show_message(f"Lendo o vídeo inteiro… {elapsed}", "busy")
+        elif self._busy():
+            if self._cutting.is_set():
+                return
+            stage, fraction = self._status.stage, self._status.fraction
+            self.bar.setRange(0, 1000 if fraction else 0)
+            self.bar.setValue(int(fraction * 1000))
+            done = f" {fraction:.0%}" if fraction else ""
+            self.status.show_message(f"{stage}…{done} ({elapsed})", "busy")
         else:
             self._clock.stop()
 
