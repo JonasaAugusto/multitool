@@ -125,6 +125,23 @@ def test_troca_de_vocabulario_e_cache(models_dir, monkeypatch):
     assert logic._loaded[0][0].parent.name == "deepseek"
 
 
+def test_varios_modelos_leem_o_texto_uma_vez_por_vocabulario(models_dir, monkeypatch):
+    calls = []
+    tokens = logic._tokens
+    monkeypatch.setattr(logic, "_tokens", lambda *args: calls.append(args[2]) or tokens(*args))
+    models = [
+        "deepseek-flash",
+        "gpt-4o",
+        "claude-opus-5-6",
+        "gemini-helium",
+        "deepseek-v4-pro",
+        "x",
+    ]
+    found = logic.count_many("abc", models, models_dir)
+    assert calls == ["deepseek", "o200k"] and list(found) == models
+    assert found == {model: logic.count("abc", model, models_dir) for model in models}
+
+
 def test_limites_do_texto(monkeypatch):
     monkeypatch.setattr(logic, "MAX_CHARS", 3)
     with pytest.raises(logic.TokenError, match="limite de 3"):

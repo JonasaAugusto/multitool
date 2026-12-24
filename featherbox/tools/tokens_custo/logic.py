@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -121,6 +121,11 @@ def _load(models_dir: Path, vocabulary_id: str) -> Tokenizer:
 
 def count(text: str, model: str, models_dir: Path | None) -> Count:
     """Conta sem usar a internet. Sem o vocabulário baixado, devolve uma estimativa grosseira."""
+    return count_many(text, [model], models_dir)[model]
+
+
+def count_many(text: str, models: Iterable[str], models_dir: Path | None) -> dict[str, Count]:
+    """O mesmo para vários modelos, lendo o texto uma vez só por vocabulário."""
     if len(text) > MAX_CHARS:
         limit = f"{MAX_CHARS:,}".replace(",", ".")
         raise TokenError(f"Texto longo demais (limite de {limit} caracteres).")
@@ -129,18 +134,38 @@ def count(text: str, model: str, models_dir: Path | None) -> Count:
     except UnicodeEncodeError:  # sem "from": a exceção original carrega o texto inteiro
         raise TokenError("O texto tem um caractere inválido e não pode ser contado.") from None
 
-    known = vocabulary_for(model)
+    totals: dict[str, int | None] = {}  # None: vocabulário que não foi baixado
+    found = {}
+    for model in models:
+        known = vocabulary_for(model)
+        if known and (name := known[0]) not in totals:
+            ready = models_dir and vocab.vocabulary_path(models_dir, name).is_file()
+            totals[name] = _tokens(text, models_dir, name) if ready else None
+        found[model] = _describe(model, known, size, totals)
+    return found
+
+
+def _tokens(text: str, models_dir: Path, vocabulary_id: str) -> int:
+    # Só as versões "batch" soltam o GIL: com encode(), um texto grande congelaria a tela, mesmo
+    # contado em outra thread.
+    tokenizer = _load(models_dir, vocabulary_id)
+    return len(tokenizer.encode_batch_fast([text], add_special_tokens=False)[0])
+
+
+def _describe(
+    model: str, known: tuple[str, bool] | None, size: int, totals: dict[str, int | None]
+) -> Count:
     if known is None:
         return _rough(size, "o modelo não é conhecido por esta ferramenta")
     vocabulary_id, exact = known
     label = vocab.VOCABULARIES[vocabulary_id].label
-    if models_dir is None or not vocab.vocabulary_path(models_dir, vocabulary_id).is_file():
+    tokens = totals[vocabulary_id]
+    if tokens is None:
         reason = f"o vocabulário {label} não foi baixado"
         if not exact:
             reason += f"; mesmo com ele seria estimativa, porque {_inexact_reason(model)}"
         return _rough(size, reason)
 
-    tokens = len(_load(models_dir, vocabulary_id).encode(text, add_special_tokens=False).ids)
     method = f"vocabulário {label}"
     if exact:
         return Count(
