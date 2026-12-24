@@ -153,6 +153,8 @@ class ImproveCard(Card):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        # Linhas altas o bastante: em tela estreita, a situação não pode ficar cortada.
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         layout.addWidget(self.table)
         self.fields_format = QComboBox()
         self.fields_format.setAccessibleName("Formato dos campos")

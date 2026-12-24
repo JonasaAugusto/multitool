@@ -341,6 +341,9 @@ def test_fields_say_what_is_in_the_text_and_can_be_saved(ai_page, tmp_path, monk
     assert cells[1][1] == "<b>99</b>" and cells[1][2].startswith("Não encontrado no texto")
     assert cells[2][1] == "" and cells[2][2].startswith("Vazio")
     assert "1 de 3" in card.status.text() and card.status.property("level") == "warn"
+    ai_page.resize(480, 1600)
+    ai_page.show()
+    assert card.table.rowHeight(1) > card.table.fontMetrics().height() * 2  # quebra, não corta
     assert ai_page.text.toPlainText() == original
     before = ctx.app.trash.count_pending()
     for index, name in enumerate(("nota.csv", "nota.json")):
