@@ -5,7 +5,7 @@ category = "Produtividade"
 icon = "qrcode"
 entry = "ui:QrBatchPage"
 order = 170
-keywords = ["qr", "qrcode", "wifi", "wi-fi", "vcard", "contato", "pix", "br code", "copia e cola", "lote", "csv", "planilha"]
+keywords = ["qr", "qrcode", "wifi", "wi-fi", "vcard", "contato", "pix", "br code", "copia e cola", "lote", "csv", "planilha", "código", "rede", "visita", "cartão de visita"]
 output_types = ["arquivo:png", "arquivo:svg", "arquivo:zip", "arquivo:csv", "texto"]
 
 [params]
