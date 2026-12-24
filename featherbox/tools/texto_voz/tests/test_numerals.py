@@ -1,6 +1,6 @@
 import pytest
 
-from ..numerals import cardinal, digits
+from ..numerals import cardinal, decimal, digits, ordinal, roman
 
 
 @pytest.mark.parametrize(
@@ -70,3 +70,65 @@ def test_digits():
     for text in ("", "1a", "٣"):
         with pytest.raises(ValueError):
             digits(text)
+
+
+@pytest.mark.parametrize(
+    ("value", "feminine", "expected"),
+    [
+        (1, False, "primeiro"),
+        (10, False, "décimo"),
+        (21, True, "vigésima primeira"),
+        (100, False, "centésimo"),
+        (999, False, "noningentésimo nonagésimo nono"),
+    ],
+)
+def test_ordinal(value, feminine, expected):
+    assert ordinal(value, feminine=feminine) == expected
+
+
+@pytest.mark.parametrize("value", [-1, 0, 1000])
+def test_ordinal_limits(value):
+    with pytest.raises(ValueError):
+        ordinal(value)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("12", "doze"),
+        ("12,5", "doze vírgula cinco"),
+        ("0,05", "zero vírgula zero cinco"),
+        ("3,14", "três vírgula catorze"),
+        ("3,999", "três vírgula novecentos e noventa e nove"),
+        ("3,1415", "três vírgula um quatro um cinco"),
+        ("2,0", "dois vírgula zero"),
+        ("-0,5", "menos zero vírgula cinco"),
+        ("1.250,5", "mil duzentos e cinquenta vírgula cinco"),
+        ("1" * 16, " ".join(["um"] * 16)),
+    ],
+)
+def test_decimal(text, expected):
+    assert decimal(text) == expected
+
+
+def test_decimal_feminine():
+    assert decimal("2,5", feminine=True) == "duas vírgula cinco"
+
+
+@pytest.mark.parametrize("text", ["", ",5", "1,", "1.25", "1.2505", "0.500", "1,2,3", "dez"])
+def test_decimal_invalid(text):
+    with pytest.raises(ValueError):
+        decimal(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [("XXI", 21), ("IV", 4), ("MCMXCIX", 1999), ("MMMCMXCIX", 3999), ("I", 1)],
+)
+def test_roman(text, expected):
+    assert roman(text) == expected
+
+
+@pytest.mark.parametrize("text", ["", "IIII", "VX", "IC", "MMMM", "xxi", "MIL", "A"])
+def test_roman_invalid(text):
+    assert roman(text) is None
