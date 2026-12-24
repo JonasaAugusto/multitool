@@ -44,6 +44,7 @@ dev = [
 ]
 # >>> extras gerados por scripts/sync_extras.py a partir de featherbox/tools/*/requirements.txt
 ampliar_imagem = ["numpy==2.5.4", "pillow==13.0.0", "onnxruntime==1.31.1", "httpx==0.28.1"]
+ata_reuniao = ["ctranslate2==4.9.0", "tokenizers==0.23.3", "numpy==2.5.4", "httpx==0.28.1"]
 captura_tela = ["pillow==13.0.0"]
 cofre_senhas = ["cryptography==50.0.2"]
 color_palette = ["pillow==13.0.0"]
