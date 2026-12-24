@@ -50,7 +50,7 @@ não tira tudo nem muda o que aparece na foto.
 | Queimar legenda no vídeo | grava SRT, VTT, ASS ou SSA na imagem, com prévia | ffmpeg com libass |
 | Reduzir ruído | diminui o ruído de fundo de uma fala, em áudio ou vídeo; pode alterar a voz, por isso dá para ouvir um trecho antes | ffmpeg; modelo de 10 MB, opcional, baixado por botão |
 | Aumentar resolução | imagem 2 ou 4 vezes maior; a IA inventa os detalhes que faltam | modelo de 5 ou 64 MB baixado por botão |
-| Baixar do YouTube | vídeo (MP4) ou só o áudio (MP3) a partir do link | internet; ffmpeg; Deno ou Node.js |
+| Baixar do YouTube | vídeo (MP4) ou só o áudio (MP3) a partir do link; com um clique, manda o som para a transcrição, feita neste computador | internet; ffmpeg; Deno ou Node.js; para transcrever, o modelo da transcrição |
 | Extrator de texto (OCR) | texto de fotos, prints e digitalizações, sem internet; a pedido, corrige erros de leitura ou separa em campos, com cada mudança para aceitar | nada; DeepSeek só para corrigir e separar |
 | Print com anotações | captura a tela e anota com setas, textos e formas; a tarja apaga os pixels cobertos na imagem salva | nada |
 | Extrator de metadados | EXIF de fotos, metadados de PDF e áudio | nada |
@@ -135,6 +135,8 @@ avaliação de quem ouve e vê o resultado, arquivos de horas e o executável.
 No resumidor, no OCR, no diagrama, na entrevista, na ata e nas sugestões de nomes, também não: respostas da
 IA real. Entrevista com microfone e voz reais, ata de uma reunião gravada, PDF digitalizado de verdade, fundo
 tirado de fotos reais e renomear numa pasta do OneDrive só foram testados com simulação ou arquivos gerados.
+No envio do som do YouTube para a transcrição, também não: um vídeo real do site e o modelo real. O caminho
+entre as duas telas foi testado com um servidor local e uma transcrição simulada.
 
 ## Limitações
 
