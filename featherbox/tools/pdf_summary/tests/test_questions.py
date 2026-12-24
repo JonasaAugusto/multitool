@@ -51,6 +51,7 @@ def test_rare_words_weigh_more_than_common_ones():
     document = contract()
     chosen = questions.pick_pages(document, "multa no pagamento do contrato e entrega", limit=3)
     assert 143 in chosen
+    assert questions.pick_pages(document, "multa do contrato") == (142, 143, 144)
 
 
 def test_no_page_is_chosen_at_random():

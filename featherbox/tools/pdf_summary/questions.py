@@ -19,13 +19,14 @@ from featherbox_kit.outgoing import Outgoing, Sending, sending
 from .blocks import Frame, Piece, mask, sections
 from .logic import SummaryError
 from .pages import Document
-from .proof import Point, check_point, place, read_points, reading_warnings
+from .proof import Point, Sent, check_point, place, read_points, reading_warnings
 
 MAX_QUESTION = 1_000
 MAX_PAGES = 12
 PICK_CHARS = 120_000  # páginas enormes: a escolha automática para aqui
 MAX_CHARS = 1_000_000  # por pedido; mais que isso não cabe no contexto da IA
 MAX_POINTS = 40
+_WORTH = 0.3  # parte da melhor nota que uma página precisa ter para entrar
 _TOKEN = re.compile(r"[^\W_]+")
 _COMMON = frozenset(
     """a ao aos aquela aquele aqui as ate cada com como da das de dela dele deles do documento dos e
@@ -97,8 +98,10 @@ def pick_pages(document: Document, question: str, limit: int = MAX_PAGES) -> tup
         number: sum(w * (1 + math.log(count[word])) for word, w in weights.items() if count[word])
         for number, count in counts.items()
     }
-    ranked = sorted((n for n, score in scores.items() if score > 0), key=lambda n: (-scores[n], n))
-    # As melhores entram antes das vizinhas; as vizinhas, antes das que só têm palavras comuns.
+    # Página que só tem as palavras comuns do documento não vai: custa e não responde.
+    enough = max(scores.values(), default=0) * _WORTH
+    ranked = [n for n, score in scores.items() if score > 0 and score >= enough]
+    ranked.sort(key=lambda n: (-scores[n], n))
     best = ranked[: max(1, limit // 3)]
     near = [n for page in best for n in (page + 1, page - 1) if n in pages]
     chosen: list[int] = []
@@ -206,7 +209,8 @@ async def answer(client: AIClient, model: str | None, request: QuestionRequest) 
     if not isinstance(raw, list) and said is not False:
         raise AIResponseError("A resposta da IA não veio no formato esperado.", usage=result.usage)
     items = read_points(raw, request.outgoing, request.frame)
-    checked = [check_point(item, request.document, request.pages) for item in items[:MAX_POINTS]]
+    sent = Sent(request.document, request.pages)
+    checked = [check_point(item, sent) for item in items[:MAX_POINTS]]
     points = tuple(point for point in checked if point is not None)
     found = said is not False and bool(points)
     notes = list(reading_warnings(request.document))
