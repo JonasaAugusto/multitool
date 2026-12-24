@@ -20,12 +20,11 @@ Projeto pessoal e de portfólio, sob licença MIT.
 - Configurações guardadas no DuckDB; temas Fluent e Material, claro e escuro.
 - Backup cifrado no Google Drive ou em arquivo.
 
-### Ferramentas (37)
+### Ferramentas (41)
 
 "Precisa de" lista o que não vem com o app. **DeepSeek** significa chave própria, internet e envio
 do conteúdo à DeepSeek, sempre por clique. Cada pasta em `featherbox/tools/` tem o seu README com
-formatos, limites e privacidade. Três ainda não estão nas tabelas: captura de tela, espaço em disco e
-leitor de JWT.
+formatos, limites e privacidade. Duas ainda não estão nas tabelas: cortar vídeo e queimar legenda.
 
 #### Segurança
 
@@ -49,6 +48,7 @@ não tira tudo nem muda o que aparece na foto.
 | Conversor e compactador | áudio, vídeo, imagens e documentos | ffmpeg (só áudio e vídeo) |
 | Baixar do YouTube | vídeo (MP4) ou só o áudio (MP3) a partir do link | internet; ffmpeg; Deno ou Node.js |
 | Extrator de texto (OCR) | texto de fotos, prints e digitalizações, sem internet | nada |
+| Print com anotações | captura a tela e anota com setas, textos e formas; a tarja apaga os pixels cobertos na imagem salva | nada |
 | Extrator de metadados | EXIF de fotos, metadados de PDF e áudio | nada |
 | Paleta de cores | cores principais de uma imagem, em hexadecimal | nada |
 | Imagens em lote | recorte, tamanho, marca d'água e formato | nada |
@@ -62,6 +62,9 @@ não tira tudo nem muda o que aparece na foto.
 | Painel de status | situação dos seus projetos num só lugar | internet |
 | Snippets | comandos e trechos com busca e terminal embutido; execução só após revisão e clique | DeepSeek para a revisão (sem ela, exige confirmação extra) |
 | Comparador de diff | texto, JSON e imagens lado a lado | nada |
+| Conversor de dados | JSON, YAML, TOML, CSV e XML entre si; mostra antes de salvar o que se perde | nada |
+| Leitor de JWT | mostra o que está escrito no token e, à parte, confere a assinatura com a sua chave: ler não prova que é verdadeiro | nada |
+| Tokens e custo de IA | conta os tokens de um texto e estima o custo em dólar por modelo, com fonte e data do preço | nada para estimar; vocabulário de 6 a 10 MB, opcional, para a contagem exata; internet só para baixá-lo ou atualizar preços, por clique |
 | Diagrama de projeto | Mermaid a partir de pastas ou de uma descrição | DeepSeek só no modo descrição |
 | Paleta de um site | cores e fontes do HTML/CSS de uma página pública | internet |
 | Dados fake via chat | dados fictícios em JSON e CSV | DeepSeek |
@@ -74,6 +77,7 @@ não tira tudo nem muda o que aparece na foto.
 |---|---|---|
 | Gerador de QR Code | links e textos em PNG ou SVG | nada |
 | QR de Wi-Fi, vCard e PIX | um a um ou em lote por CSV (PIX estático) | nada |
+| Espaço em disco | mostra as pastas e os arquivos que mais ocupam; não apaga nem altera nada | nada |
 | Dividir e juntar PDF | separa páginas e junta arquivos | nada |
 | Resumidor de PDF ou link | resumo estruturado | DeepSeek |
 | Tradutor técnico PT↔EN | preserva termos e código | DeepSeek |
@@ -111,6 +115,8 @@ rede com antivírus que inspeciona HTTPS (a correção está testada, mas não n
 reais, manuscritos e áudios longos; execução do CI no GitHub.
 Nas ferramentas de segurança, também não: histórico (Win+V) e nuvem da área de transferência, bloqueio e
 suspensão reais do Windows, cópias limpas abertas no Office e no Adobe, mídia de celular e `.eml` reais.
+No print com anotações, também não: monitores reais, com escala de 100% e 150%. No espaço em disco:
+pastas do OneDrive e o Explorer. No conversor de dados: abrir os arquivos CSV no Excel.
 
 ## Limitações
 
@@ -166,7 +172,7 @@ A pasta criada funciona sem o Featherbox: traz a ferramenta, só as partes usada
 `featherbox_kit`, os requisitos, as licenças e um README com exemplo. A lógica e a linha de comando
 dispensam o PySide6, a tela é opcional e, nas ferramentas com IA, dá para usar outro fornecedor.
 
-Vale para as 37; o nome é o da pasta em `featherbox/tools/`. Na pasta exportada, com o
+Vale para as 41; o nome é o da pasta em `featherbox/tools/`. Na pasta exportada, com o
 `requirements.txt` instalado (e o `requirements-tela.txt`, para a tela):
 
 ```powershell
