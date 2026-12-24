@@ -363,20 +363,20 @@ def test_whole_path_with_hard_names(page, context, files, folder, monkeypatch):
     video, text = files
     before = digest(video), digest(text)
     target = folder / "saída, d'água [2].mkv"
-    asked, used, real, gaps = save_as(monkeypatch, target), [], logic.burn, []
+    asked, used, real = save_as(monkeypatch, target), [], logic.burn
     monkeypatch.setattr(
         logic, "burn", lambda *a, **k: used.append((a[1:3], k["quality"])) or real(*a, **k)
     )
 
-    async def watch():
-        last = time.monotonic()
-        while True:
-            await asyncio.sleep(0.01)
-            gaps.append(time.monotonic() - last)
-            last = time.monotonic()
+    threads, run_program = [], media.run_program
+
+    def watched(*args, **options):
+        threads.append(threading.current_thread())
+        return run_program(*args, **options)
+
+    monkeypatch.setattr(media, "run_program", watched)
 
     async def scenario():
-        watcher = asyncio.create_task(watch())
         assert not page.burn_button.isEnabled()
         page.size_box.setValue(8)
         await choose(page, *files)
@@ -387,9 +387,9 @@ def test_whole_path_with_hard_names(page, context, files, folder, monkeypatch):
         assert not page.cancel_button.isHidden()
         assert not page.drop.isEnabled() and not page.style_card.isEnabled()
         await until(lambda: not page.task)
-        watcher.cancel()
 
     asyncio.run(scenario())
+    assert threads and threading.main_thread() not in threads  # a tela nunca espera o ffmpeg
     assert asked == ["aula, d'água [1] ção (com legenda).mkv"]
     assert used == [((page.subtitle, logic.Style(size=8)), "baixa")]
     assert str(target) in page.status.text() and page.bar.isHidden()
@@ -397,7 +397,6 @@ def test_whole_path_with_hard_names(page, context, files, folder, monkeypatch):
     assert abs(info.duration - 5) < 0.2 and [s.codec for s in info.streams] == ["h264", "aac"]
     assert sorted(folder.iterdir()) == sorted([video, text, target])
     assert (digest(video), digest(text)) == before and leftovers(context) == []
-    assert max(gaps) < 0.5  # a tela respondeu o tempo todo
 
 
 @needs_ffmpeg
