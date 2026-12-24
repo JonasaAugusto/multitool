@@ -82,7 +82,35 @@ def test_large_outputs_do_not_block():
     result = run_program(python(code), timeout=60)
     assert result.returncode == 0
     assert result.stdout == bytes(range(256)) * 256 * 64
-    assert result.stderr.count("\n") == 640 * 64
+    # Das mensagens, fica o final, com linhas inteiras.
+    assert 1024 * 1024 - 100 <= len(result.stderr) < 1024 * 1024 + 2 * 64 * 1024
+    assert set(result.stderr.splitlines()) == {"x" * 99}
+
+
+def test_endless_messages_keep_the_end_and_every_line_is_delivered():
+    code = (
+        "import sys\n"
+        "for number in range(60_000):\n"
+        "    sys.stderr.write(f'aviso {number:06} ' + 'é' * 40 + '\\n')\n"
+        "sys.stderr.write('No space left on device\\n'); sys.exit(1)\n"
+    )
+    program = [sys.executable, "-X", "utf8", "-c", code]
+    seen = []
+    result = run_program(program, on_line=seen.append, timeout=60)
+    lines = result.stderr.splitlines()
+    assert result.returncode == 1 and lines[-1] == "No space left on device"
+    assert len(result.stderr.encode()) < 1024 * 1024 + 2 * 64 * 1024
+    assert len(seen) == 60_001 and lines == seen[-len(lines) :]
+
+
+@pytest.mark.parametrize("end", ["", "\n"])
+def test_a_single_huge_line_does_not_grow_forever_nor_get_lost(end):
+    code = f"import sys; sys.stderr.write('x' * 3_000_000 + 'fim' + {end!r})"
+    seen = []
+    result = run_program(python(code), on_line=seen.append, timeout=60)
+    assert result.stderr.strip().endswith("xfim")
+    assert len(result.stderr) < 1024 * 1024 + 2 * 64 * 1024
+    assert len(seen) == 1 and seen[0].endswith("xfim") and len(seen[0]) <= 1024 * 1024 + 64 * 1024
 
 
 def test_large_output_can_be_handed_over_instead_of_kept():

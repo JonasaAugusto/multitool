@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import collections
 import contextlib
 import ctypes
 import functools
@@ -22,6 +23,7 @@ from typing import Any
 NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _WINDOWS = os.name == "nt"
 _CHUNK = 64 * 1024
+_MESSAGES = 1024 * 1024  # do stderr, guarda só o último megabyte: é nele que está o erro final
 _POLL = 0.05  # intervalo, em segundos, entre as verificações de cancelamento
 
 
@@ -86,6 +88,8 @@ def run_program(
     chamou. Código de saída diferente de zero não é erro aqui: confira ``returncode``.
     ``on_output`` recebe cada bloco do stdout, na thread de leitura, e o ``stdout`` do resultado
     fica vazio: serve à saída grande, que guardada aqui ocuparia a memória duas vezes.
+    Do stderr, o resultado traz só o final, cerca de 1 MB, a partir de um começo de linha: quem
+    precisa de todas as mensagens as recebe em ``on_line``. Linha maior que isso perde o começo.
     Nomes de arquivo vindos do usuário devem ser caminhos absolutos, para que um nome iniciado
     por "-" não seja lido como opção.
 
@@ -121,7 +125,7 @@ def run_program(
 
     deadline = None if timeout is None else time.monotonic() + timeout
     stdout: list[bytes] = []
-    stderr: list[bytes] = []
+    stderr = _Tail()
     lines: queue.SimpleQueue[str] = queue.SimpleQueue()
     readers = [
         threading.Thread(
@@ -158,8 +162,7 @@ def run_program(
             reader.join(timeout=1)
             if not reader.is_alive():  # fechar durante uma leitura poderia travar
                 stream.close()
-    text = b"".join(stderr).decode("utf-8", "replace").replace("\r\n", "\n")
-    return ProgramResult(process.returncode, b"".join(stdout), text)
+    return ProgramResult(process.returncode, b"".join(stdout), stderr.text())
 
 
 def _resolve(program: str) -> str:
@@ -181,15 +184,39 @@ def _read(stream, add: Callable[[bytes], None]) -> None:
         add(block)
 
 
-def _read_lines(stream, blocks: list[bytes], lines: queue.SimpleQueue[str]) -> None:
+class _Tail:
+    """O final de uma saída: um programa que não para de avisar não enche a memória."""
+
+    def __init__(self) -> None:
+        self._blocks: collections.deque[bytes] = collections.deque()
+        self._size = 0
+        self._cut = False
+
+    def add(self, block: bytes) -> None:
+        self._blocks.append(block)
+        self._size += len(block)
+        while self._size - len(self._blocks[0]) >= _MESSAGES:
+            self._size -= len(self._blocks.popleft())
+            self._cut = True
+
+    def text(self) -> str:
+        text = b"".join(self._blocks).decode("utf-8", "replace").replace("\r\n", "\n")
+        if self._cut:  # o corte cai no meio de uma linha, que só fica se for a única
+            whole = re.split(r"[\r\n]", text, maxsplit=1)[-1]
+            text = whole if whole.strip() else text
+        return text
+
+
+def _read_lines(stream, tail: _Tail, lines: queue.SimpleQueue[str]) -> None:
     """Separa por quebra de linha e por retorno de carro (progresso do ffmpeg)."""
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     rest = ""
 
     def split(block: bytes) -> None:
         nonlocal rest
-        blocks.append(block)
+        tail.add(block)
         *complete, rest = re.split(r"[\r\n]", rest + decoder.decode(block))
+        rest = rest[-_MESSAGES:]
         for line in filter(str.strip, complete):
             lines.put(line)
 
