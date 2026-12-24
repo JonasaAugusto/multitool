@@ -124,8 +124,30 @@ def _pdf_summary(work: Path, _models: Path | None) -> str:
     return f"texto de {len(found)} páginas lido, cada um na sua"
 
 
+def _regex(_work: Path, _models: Path | None) -> str:
+    from featherbox.tools.regex_sql_review import tester
+
+    started = time.perf_counter()
+    found = tester.try_regex(r"\d{2}/\d{4}", "vence em 08/2031, sem falta").matches
+    opening = time.perf_counter() - started
+    assert [match.text for match in found] == ["08/2031"], found
+
+    started = time.perf_counter()
+    try:
+        tester.try_regex("(a+)+$", "a" * 40 + "b")
+    except tester.RegexTimeout as error:
+        stopping = time.perf_counter() - started
+        # Sem posição, quem demorou foi o processo a abrir, e não a regex a casar.
+        assert error.index == 0, f"o processo não chegou a começar: {error}"
+    else:
+        raise AssertionError("a regex sem fim terminou")
+    assert not multiprocessing.active_children(), "o processo da regex continuou vivo"
+    return f"trecho achado em {opening:.1f} s; regex sem fim encerrada em {stopping:.1f} s"
+
+
 PROOFS: dict[str, Proof] = {
     "conversor_dados": _data_converter,
     "limpa_metadados": _metadata_cleaner,
     "pdf_summary": _pdf_summary,
+    "regex_sql_review": _regex,
 }

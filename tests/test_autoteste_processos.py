@@ -46,6 +46,7 @@ def prove(tool_id: str, folder: Path, models: Path | None = None) -> dict:
         ("conversor_dados", ["featherbox.tools.conversor_dados.worker.run"] * 2),
         ("limpa_metadados", ["featherbox.tools.limpa_metadados.pdf._work"]),
         ("pdf_summary", ["featherbox.tools.pdf_summary.pages._work"]),
+        ("regex_sql_review", ["featherbox.tools.regex_sql_review.tester._worker"] * 2),
     ],
 )
 def test_proof_passes_in_the_real_process(tmp_path, started, tool_id, targets):
