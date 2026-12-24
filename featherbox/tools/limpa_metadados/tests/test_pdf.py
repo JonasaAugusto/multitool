@@ -64,7 +64,7 @@ def document(pages=2):
         page[name("/Resources")] = dictionary(Font=dictionary(F1=font))
         text = b"BT /F1 12 Tf 20 100 Td (Pagina %d) Tj ET" % number
         page[name("/Contents")] = writer._add_object(stream(text, compress=True))
-    writer.add_outline_item("Capítulo", pages - 1)
+    writer.add_outline_item(title="Capítulo", page_number=pages - 1)
     writer.add_annotation(0, Link(rect=(0, 0, 50, 50), url="https://exemplo.invalid/"))
     writer.add_annotation(
         0, Link(rect=(0, 60, 50, 90), target_page_index=pages - 1, fit=Fit("/Fit"))
@@ -77,7 +77,7 @@ def dirty(writer):
     """Põe dados pessoais em todos os lugares de metadado."""
     xmp = {"Type": name("/Metadata"), "Subtype": name("/XML")}
     writer.add_metadata({"/Author": "SEGREDO Fulana", "/Company": "SEGREDO Ltda"})
-    writer._ID = ArrayObject([ByteStringObject(b"SEGREDO-id"), ByteStringObject(b"SEGREDO-id")])
+    writer._file_identifiers = ArrayObject([ByteStringObject(b"SEGREDO-id")] * 2)
     root, page = writer.root_object, writer.pages[0]
     root[name("/Metadata")] = writer._add_object(stream(XMP, **xmp))
     page[name("/Metadata")] = writer._add_object(stream(XMP, compress=True, **xmp))

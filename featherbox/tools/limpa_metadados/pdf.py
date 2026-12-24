@@ -3,10 +3,10 @@
 O PDF guarda versões antigas e objetos soltos. Por isso a cópia nasce do que se alcança a partir do
 catálogo, já sem os metadados; o resto não é gravado. Depois ela é relida e comparada.
 
-O pypdf 7.0.1 pode gastar muita memória com um PDF malicioso (CVE-2026-150312, nas tabelas de
-caracteres das fontes). Daí duas defesas: a limpeza roda num processo separado, com teto de memória
-e de tempo, e a conferência compara as páginas pelos dados delas, sem extrair o texto, que é o que
-abriria essas tabelas.
+O pypdf 7.0.1 gastava memória demais com PDF malicioso (CVE-2026-150312, nas tabelas de caracteres
+das fontes; corrigida na 7.2.0). Contra falhas assim há duas defesas: a limpeza roda num processo
+separado, com teto de memória e de tempo, e a conferência compara as páginas pelos dados delas, sem
+extrair o texto, que é o que abriria essas tabelas.
 """
 
 from __future__ import annotations
@@ -244,7 +244,7 @@ def _rewrite(source: Path, partial: Path, accept_loss: bool) -> Report:
             draft.removed.append(Finding("Versões anteriores ou índice em partes"))
         writer = PdfWriter(clone_from=reader)
         writer.metadata = None
-        writer._ID = None  # ``metadata = None`` não tira o identificador
+        writer._file_identifiers = None  # ``metadata = None`` não tira o identificador
         _strip(writer, draft, accept_loss)
         swapped = _clean_amount(writer, draft)
         original = _digest(list(reader.pages), pages, swapped)
