@@ -377,3 +377,53 @@ def test_order_warning_names_what_moved_and_ignores_what_was_lost():
     assert "“`a`”, “`b`”" in warning and "`c`" not in warning
     assert not order_warnings("Copie `a` para `b` e `c`.", "Copy `a` to `c`.")
     assert not order_warnings("Rode `a` 3 vezes.", "3 times, run `a`.")
+
+
+def numbered(text, number):
+    """No primeiro envio, o bloco 2 perde um trecho e o 3 perde um número."""
+    if number == 2:
+        return swap(protect.MARK.sub("", text, count=1))
+    return swap(re.sub(r"\d+", "", text, count=1) if number == 3 else text)
+
+
+def test_only_blocks_with_a_warning_are_redone():
+    job = logic.prepare(long_text(), "pt-en")
+    received = {}
+
+    def keep(index, block, usage):
+        received[index] = block
+
+    client = Translator(numbered)
+    go(client, job, on_block=keep)
+    again = logic.doubtful(received)
+    assert again == [1, 2] and not job.pending(received)
+    shown = logic.preview(job, received, again=again)
+    other = Translator(swap)
+    result = go(other, job, received, again=again)
+    assert other.sent == [client.sent[1], client.sent[2]] and shown.requests == 2
+    assert result.warnings == () and result.blocks[0] == received[0]
+    assert result.usage == Usage(20, 10, 30)
+
+
+def test_redone_block_is_replaced_only_when_the_new_one_arrives_whole():
+    job = logic.prepare(long_text(), "pt-en")
+    received = {}
+    go(Translator(numbered), job, on_block=lambda i, b, u: received.setdefault(i, b))
+    result = go(Translator(swap, {1: "length"}), job, received, again=[1, 2])
+    assert result.blocks[1].text == received[1].text and result.blocks[2].warnings == ()
+    assert any("tradução anterior ficou" in w and "cortada" in w for w in result.warnings)
+    assert not result.truncated
+    offline = Translator(lambda *_: AIConnectionError("Sem conexão."))
+    result = go(offline, job, received, again=[1, 2])
+    assert [b.text for b in result.blocks] == [received[i].text for i in range(len(job.parts))]
+    assert "Sem conexão." in result.blocks[1].warnings[0]
+    assert "não chegou a ser enviado" in result.blocks[2].warnings[0] and len(offline.sent) == 1
+
+
+@pytest.mark.parametrize(
+    "source,reply,terms",
+    [("As filas cheias.", "The full lines.", [FILA]), ("De 5 para 8 itens.", "To 8 from 5.", [])],
+)
+def test_glossary_and_order_do_not_offer_a_new_paid_request(source, reply, terms):
+    result = once(source, reply, terms=terms)
+    assert result.warnings and not result.blocks[0].doubtful
