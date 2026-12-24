@@ -9,6 +9,7 @@ from featherbox_kit.ai import AIConnectionError
 
 from .. import cli, logic
 from .test_logic import FINAL, FIRST, NEXT, Script
+from .test_scores import ANSWER, notes
 
 PACKAGE = cli.__name__.rpartition(".")[0]
 ROOT = Path(__file__).parents[PACKAGE.count(".") + 2]
@@ -39,6 +40,9 @@ def test_conversation_in_the_terminal(typed, capsys, ending):
     assert out.startswith(
         "Entrevistador:\nFale sobre você.\n\n"
         "Feedback:\nSeja mais concreto.\n\n"
+        "Notas:\nClareza: sem nota\nConteúdo: sem nota\nExemplos: sem nota\n"
+        "Objetividade: sem nota\nMédia: sem nota (0 de 4 critérios)\n"
+        f"{logic.OPINION}\n\n"
         "Entrevistador:\nCite um projeto.\n\n"
         "Avaliação final:\nBom começo.\n\nPontos fortes:\n• clareza\n\n"
         "O que melhorar:\n• exemplos\n\nNotas:\n"
@@ -158,3 +162,22 @@ def test_help_warns_about_sending(capsys):
     assert stop.value.code == 0
     text = " ".join(capsys.readouterr().out.split())
     assert "enviados à DeepSeek" in text and "/fim" in text
+
+
+def test_scores_after_each_answer_and_at_the_end(typed, capsys):
+    typed(f"{ANSWER}\n/fim\n")
+    invented = notes(clareza={"quote": "Fui eleito o melhor do ano"}, exemplos={"value": 12})
+    client = Script(FIRST, {**NEXT, "notas": invented}, {**FINAL, "notas": notes()})
+    assert cli.main(["Vaga"], client) == 0
+    out, err = capsys.readouterr()
+    assert f"Média: 7,0 (3 de 4 critérios)\n{logic.OPINION}" in out
+    assert f"Média: 7,0 (4 de 4 critérios)\n{logic.OPINION}" in out
+    assert "Trecho não conferido: “Fui eleito o melhor do ano”" in out
+    assert "Aviso: Clareza: a IA citou algo que você não disse" in err
+    assert "Aviso: Exemplos: sem nota." in err and "Aviso" not in out
+
+
+def test_refused_reply_counts_in_the_usage(typed, capsys):
+    typed("resposta\n\n/fim\n")
+    assert cli.main(["Vaga", "--uso"], Script(FIRST, {"pergunta": ""}, NEXT, FINAL)) == 0
+    assert "total 60" in capsys.readouterr().err

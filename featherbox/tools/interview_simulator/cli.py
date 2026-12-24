@@ -9,7 +9,7 @@ from collections.abc import Coroutine
 from typing import Any
 
 from featherbox_kit import cli
-from featherbox_kit.ai import AIClient, AIError, Usage
+from featherbox_kit.ai import AIClient, AIError, AIResponseError, Usage
 from featherbox_kit.cli_ai import add_ai, client_or_env, deepseek_client, show_usage
 
 from . import logic
@@ -60,13 +60,14 @@ class _Session:
         print(self.blocks[-1], file=self.stream, flush=True)
 
     def _ask(self, runner: asyncio.Runner, call: Coroutine[Any, Any, Any]) -> Any:
-        result = runner.run(call)
-        old, new = self.usage, result.usage
-        self.usage = Usage(
-            old.input_tokens + new.input_tokens,
-            old.output_tokens + new.output_tokens,
-            old.total_tokens + new.total_tokens,
-        )
+        try:
+            result = runner.run(call)
+        except AIResponseError as error:
+            self.usage += error.usage  # a resposta recusada também é cobrada
+            raise
+        self.usage += result.usage
+        for warning in result.warnings:
+            _note(f"Aviso: {warning}")
         return result
 
     def run(self) -> None:
@@ -107,6 +108,7 @@ class _Session:
         self.pending = ""
         self.blocks.append(f"Você:\n{text}\n")  # no terminal, já apareceu ao ser digitada
         self.say("Feedback", turn.feedback)
+        self.say("Notas", logic.render_scores(turn.scores))
         self.say("Entrevistador", turn.question)
 
     def _finish(self, runner: asyncio.Runner) -> None:
