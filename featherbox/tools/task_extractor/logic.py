@@ -3,24 +3,36 @@
 from __future__ import annotations
 
 import csv
+import functools
 import io
 import json
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 from typing import Any
 
-from featherbox_kit.ai import AIClient, AIResponseError, ChatResult, Usage, parse_json
+from featherbox_kit.ai import (
+    AIClient,
+    AIError,
+    AIResponseError,
+    ChatResult,
+    Usage,
+    parse_json,
+    run_batch,
+)
 from featherbox_kit.outgoing import Outgoing, Sending, protect, sending
 from featherbox_kit.prompts import Isolation
 
-MAX_TEXT_CHARS = 30_000
+MAX_TEXT_CHARS = 120_000
+PART_CHARS = 12_000  # por pedido: a resposta de um texto maior poderia ser cortada
+SHARED_CHARS = 1_500  # o fim de uma parte volta no começo da seguinte, para nada cair na divisa
 MAX_TASKS = 1000
 NO_TITLE = "(sem título)"
 NOT_FOUND = "trecho não encontrado na mensagem"
 BAD_REPLY = "A resposta da IA não veio no formato esperado. Tente de novo."
+REPEATED = "pode repetir outra tarefa: estava na divisa entre duas partes do texto"
 _ALTERED = "marcador alterado"  # chave que só este módulo escreve
 NO_SOURCE = "trecho de origem não informado pela IA"
 PRIORITIES = ("alta", "média", "baixa")
@@ -87,19 +99,36 @@ class Extraction:
     usage: Usage = Usage()
     warnings: tuple[str, ...] = ()
     model: str = ""  # o informado pelo serviço, para o custo
+    missing: tuple[int, ...] = ()  # partes do texto sem resposta; as tarefas delas não estão aqui
+
+
+@dataclass(frozen=True)
+class Part:
+    messages: list[dict[str, str]]
+    text: str  # o trecho original correspondente, que não é enviado
+    start: int  # onde ele começa na mensagem
+
+
+@dataclass(frozen=True)
+class Reply:
+    data: Any
+    usage: Usage = Usage()
+    model: str = ""
 
 
 @dataclass(frozen=True)
 class Request:
     """O pedido pronto: ``extract`` envia estas mensagens, as mesmas que ``sending`` mostra."""
 
-    messages: list[dict[str, str]]
-    text: str  # a mensagem original, que não é enviada
+    parts: tuple[Part, ...]
+    text: str
     today: date
     protected: Outgoing
 
-    def sending(self) -> Sending:
-        return sending([self.messages], [self.protected])
+    def sending(self, skip: Collection[int] = ()) -> Sending:
+        """O que será enviado, sem as partes em ``skip``, que já têm resposta."""
+        parts = [part.messages for index, part in enumerate(self.parts) if index not in skip]
+        return sending(parts, [self.protected])
 
 
 def prepare(text: str, today: date | None = None, *, personal: bool = True) -> Request:
@@ -110,17 +139,43 @@ def prepare(text: str, today: date | None = None, *, personal: bool = True) -> R
         raise TaskError(f"Texto longo demais (máximo de {MAX_TEXT_CHARS} caracteres).")
     today = today or date.today()
     protected = protect(text, personal=personal)
-    isolation = Isolation()
-    when = f"Hoje é {today.isoformat()} ({_WEEKDAYS[today.weekday()]})."
-    messages = [
-        {"role": "system", "content": _SYSTEM.format(tag=isolation.nonce)},
-        {
-            "role": "user",
-            "content": f"{when} Extraia as tarefas.\n\n"
-            + isolation.wrap("mensagem", protected.text),
-        },
-    ]
-    return Request(messages, text, today, protected)
+    windows = _windows(protected)
+    parts = []
+    for number, (sent, start, end) in enumerate(windows, 1):
+        isolation = Isolation()
+        note = f"Hoje é {today.isoformat()} ({_WEEKDAYS[today.weekday()]}). Extraia as tarefas."
+        if len(windows) > 1:
+            note += (
+                f" Esta é a parte {number} de {len(windows)} de uma mensagem maior, e as partes "
+                "repetem um pouco do texto vizinho: traga todas as tarefas desta, mesmo repetidas."
+            )
+        messages = [
+            {"role": "system", "content": _SYSTEM.format(tag=isolation.nonce)},
+            {"role": "user", "content": f"{note}\n\n{isolation.wrap('mensagem', sent)}"},
+        ]
+        parts.append(Part(messages, text[start:end], start))
+    return Request(tuple(parts), text, today, protected)
+
+
+def _windows(protected: Outgoing) -> list[tuple[str, int, int]]:
+    """Partes a enviar, com o início e o fim de cada uma no texto original."""
+    if len(protected.text) <= PART_CHARS:
+        return [(protected.text, 0, len(protected.restore(protected.text)))]
+    pieces = protected.parts(SHARED_CHARS)
+    starts = [0]
+    for piece in pieces:
+        starts.append(starts[-1] + len(piece.restore(piece.text)))
+    windows = []
+    first = last = 0
+    while last < len(pieces):
+        size = 0
+        while last < len(pieces) and size + len(pieces[last].text) <= PART_CHARS:
+            size += len(pieces[last].text)
+            last += 1
+        sent = "".join(piece.text for piece in pieces[first:last])
+        windows.append((sent, starts[first], starts[last]))
+        first = last = last - 1 if last < len(pieces) else last
+    return windows
 
 
 def _clean(value: Any) -> str:
@@ -289,9 +344,25 @@ def parse_extraction(data: Any, text: str, today: date | None = None) -> Extract
 
     Nenhuma tarefa some calada: a que tem problema fica marcada, e a que não coube é contada.
     """
+    return _limited(_parse(data, text, today or date.today()))
+
+
+def _limited(extraction: Extraction) -> Extraction:
+    extra = len(extraction.tasks) - MAX_TASKS
+    if extra <= 0:
+        return extraction
+    count = _counted(extra, "tarefa ficou", "tarefas ficaram")
+    warning = f"A lista mostra as {MAX_TASKS} primeiras; {count} de fora."
+    return replace(
+        extraction,
+        tasks=extraction.tasks[:MAX_TASKS],
+        warnings=(*extraction.warnings, warning),
+    )
+
+
+def _parse(data: Any, text: str, today: date, start: int = 0) -> Extraction:
     if not isinstance(data, dict) or not isinstance(data.get("tarefas"), list):
         raise TaskError(BAD_REPLY)
-    today = today or date.today()
     items = data["tarefas"]
     finder = _Finder(text)
     tasks = []
@@ -303,7 +374,10 @@ def parse_extraction(data: Any, text: str, today: date | None = None) -> Extract
         span = finder.find(quote, used.get((task.title, quote), 0)) or finder.find(quote)
         if span:
             used[task.title, quote] = span[1]
-        tasks.append(_with_computed_due(_with_source(task, quote, span, text), today))
+        task = _with_computed_due(_with_source(task, quote, span, text), today)
+        if span:
+            task = replace(task, span=(span[0] + start, span[1] + start))
+        tasks.append(task)
     warnings = []
     if unread := [_clean(item)[:80] for item in items if not isinstance(item, dict)]:
         count = _counted(len(unread), "item da resposta veio", "itens da resposta vieram")
@@ -311,12 +385,101 @@ def parse_extraction(data: Any, text: str, today: date | None = None) -> Extract
         warnings.append(
             f"{count} fora do formato, sem entrar na lista" + (f": {shown}" if shown else ".")
         )
-    if len(tasks) > MAX_TASKS:
-        count = _counted(len(tasks) - MAX_TASKS, "tarefa ficou", "tarefas ficaram")
-        warnings.append(f"A lista mostra as {MAX_TASKS} primeiras; {count} de fora.")
     raw = data.get("duvidas")
     questions = [q for q in map(_clean, raw if isinstance(raw, list) else [raw]) if q]
-    return Extraction(tasks[:MAX_TASKS], questions, warnings=tuple(warnings))
+    return Extraction(tasks, questions, warnings=tuple(warnings))
+
+
+# -- tarefas na divisa entre duas partes ----------------------------------------
+def _words(title: str) -> set[str]:
+    return set(re.findall(r"\w+", _fold(title)[0]))
+
+
+def _likeness(one: Task, other: Task) -> float:
+    """De 0 a 1. Título contido no outro conta como igual: a frase estava cortada na divisa."""
+    first, second = _words(one.title), _words(other.title)
+    common = len(first & second)
+    if not common:
+        return 0.0
+    return 1.0 if common == min(len(first), len(second)) else common / len(first | second)
+
+
+def _crosses(one: Task, other: Task) -> bool:
+    return bool(
+        one.span and other.span and one.span[0] < other.span[1] and other.span[0] < one.span[1]
+    )
+
+
+def _same(one: Task, other: Task) -> bool:
+    """Só junta com certeza: mesmo lugar, título parecido e nada que se contradiga."""
+    return (
+        _crosses(one, other)
+        and _likeness(one, other) >= 0.6
+        and (not one.due or not other.due or one.due == other.due)
+        and (not one.owner or not other.owner or _fold(one.owner)[0] == _fold(other.owner)[0])
+    )
+
+
+def _joined(one: Task, other: Task) -> Task:
+    """Fica a mais completa, com o que só a outra tinha."""
+
+    def size(task: Task) -> tuple[int, int]:
+        return len(_words(task.title)), task.span[1] - task.span[0]
+
+    best, rest = (one, other) if size(one) >= size(other) else (other, one)
+    details = best.details
+    if rest.details not in details:
+        details = "; ".join(filter(None, (details, rest.details)))
+    due_from = best if best.due or not rest.due else rest
+    issues = [i for i in best.issues if not _is_about(i, "due")]
+    issues += [i for i in due_from.issues if _is_about(i, "due")]
+    return replace(
+        best,
+        priority=min(one.priority, other.priority, key=PRIORITIES.index),
+        due=due_from.due,
+        owner=best.owner or rest.owner,
+        details=details,
+        issues=tuple(issues),
+    )
+
+
+_ABOUT = {"title": "tarefa sem título", "priority": "prioridade ", "due": ("prazo ", "data ")}
+
+
+def _is_about(issue: str, name: str) -> bool:
+    return name in _ABOUT and issue.startswith(_ABOUT[name])
+
+
+def _merge(lists: Sequence[Sequence[Task]]) -> list[Task]:
+    """Junta as tarefas de partes seguidas. Na dúvida, ficam as duas, com aviso."""
+    result: list[Task] = []
+    previous: range = range(0)
+    for tasks in lists:
+        pairs = sorted(
+            (-_likeness(result[old], task), old, new)
+            for new, task in enumerate(tasks)
+            for old in previous
+            if _same(result[old], task)
+        )
+        places: dict[int, int] = {}  # posição nesta parte -> posição no resultado
+        for _, old, new in pairs:
+            if new not in places and old not in places.values():
+                places[new] = old
+                result[old] = _joined(result[old], tasks[new])
+        alone = [old for old in previous if old not in places.values()]
+        first = len(result)
+        for new, task in enumerate(tasks):
+            if new in places:
+                continue
+            for old in alone:
+                unsure = not (task.span and result[old].span) and _likeness(result[old], task) > 0.6
+                if unsure or _crosses(result[old], task):
+                    task = replace(task, issues=(*task.issues, REPEATED))
+                    break
+            result.append(task)
+        # As juntadas podem alcançar só a parte vizinha, que já passou: as próximas são estas.
+        previous = range(first, len(result))
+    return result
 
 
 def to_markdown(tasks: Sequence[Task]) -> str:
@@ -378,21 +541,85 @@ def export(tasks: Sequence[Task], fmt: str) -> bytes:
     raise TaskError("Formato inválido.")
 
 
-def _read_reply(request: Request, reply: ChatResult) -> Any:
+def _read_reply(request: Request, reply: ChatResult) -> Reply:
     """O JSON da resposta com os valores originais no lugar dos marcadores."""
     data = request.protected.restore_data(parse_json(reply))
     if not isinstance(data, dict) or not isinstance(data.get("tarefas"), list):
         raise ReplyError(BAD_REPLY, usage=reply.usage)
-    for item in data["tarefas"]:
-        if isinstance(item, dict):
-            changed = request.protected.check("\n".join(map(_clean, item.values()))).unknown
-            item[_ALTERED] = bool(changed)
-    return data
+    items = [item for item in data["tarefas"] if isinstance(item, dict)]
+    texts = ["\n".join(map(_clean, item.values())) for item in items]
+    if request.protected.check("\n".join(texts)).unknown:  # raro; só então confere uma a uma
+        for item, text in zip(items, texts, strict=True):
+            item[_ALTERED] = bool(request.protected.check(text).unknown)
+    return Reply(data, reply.usage, reply.model)
 
 
-async def extract(client: AIClient, model: str | None, request: Request) -> Extraction:
-    """Envia o pedido à IA. ``model`` None usa o modelo padrão do cliente."""
-    reply = await client.chat(request.messages, model=model, json_mode=True)
-    data = _read_reply(request, reply)
-    extraction = parse_extraction(data, request.text, request.today)
-    return replace(extraction, usage=reply.usage, model=reply.model)
+def collect(
+    request: Request, replies: Mapping[int, Reply], errors: Mapping[int, str] | None = None
+) -> Extraction:
+    """A lista com as partes que já têm resposta; as outras viram aviso e ``missing``."""
+    found = [
+        _parse(replies[index].data, part.text, request.today, part.start)
+        for index, part in enumerate(request.parts)
+        if index in replies
+    ]
+    missing = tuple(index for index in range(len(request.parts)) if index not in replies)
+    warnings = []
+    for index in missing:
+        reason = (errors or {}).get(index, "Não foi enviada.")
+        begin = " ".join(request.parts[index].text[:200].split())[:60]
+        warnings.append(
+            f"Lista incompleta: a parte {index + 1} de {len(request.parts)}, que começa em "
+            f"“{begin}…”, ficou sem resposta. {reason}"
+        )
+    warnings += [warning for extraction in found for warning in extraction.warnings]
+    questions = [question for extraction in found for question in extraction.questions]
+    return _limited(
+        Extraction(
+            _merge([extraction.tasks for extraction in found]),
+            list(dict.fromkeys(questions)),
+            warnings=tuple(warnings),
+            missing=missing,
+        )
+    )
+
+
+async def extract(
+    client: AIClient,
+    model: str | None,
+    request: Request,
+    *,
+    received: dict[int, Reply] | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+) -> Extraction:
+    """Envia o pedido à IA. ``model`` None usa o modelo padrão do cliente.
+
+    Texto longo vai em partes, uma por vez. Cada resposta é guardada em ``received`` assim que
+    chega: passe o mesmo dicionário de novo para pedir só o que faltou. ``usage`` é o deste envio.
+    """
+    received = {} if received is None else received
+    failures: list[AIError] = []
+    waiting = [index for index in range(len(request.parts)) if index not in received]
+
+    async def ask(index: int) -> tuple[Reply, Usage]:
+        if on_progress and len(request.parts) > 1:
+            on_progress(waiting.index(index) + 1, len(waiting))
+        try:
+            answer = await client.chat(request.parts[index].messages, model=model, json_mode=True)
+            reply = _read_reply(request, answer)
+        except AIError as error:
+            failures.append(error)
+            raise
+        received[index] = reply
+        return reply, reply.usage
+
+    jobs = [functools.partial(ask, index) for index in range(len(request.parts))]
+    run = await run_batch(jobs, skip=tuple(received))
+    if not received:
+        if isinstance(failures[0], AIResponseError):
+            failures[0].usage = run.usage
+        raise failures[0]
+    models = [reply.model for reply in received.values() if reply.model]
+    return replace(
+        collect(request, received, run.errors), usage=run.usage, model=models[0] if models else ""
+    )
