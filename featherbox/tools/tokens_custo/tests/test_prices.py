@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
@@ -115,3 +116,107 @@ def test_cache_sem_preco_e_erro_e_nao_zero(table):
 def test_uso_invalido(args):
     with pytest.raises(TokenError):
         Usage(*args)
+
+
+def reload(table):
+    """Passa pelo JSON, como acontece ao salvar."""
+    return PriceTable.load(json.loads(json.dumps(table.to_dict())))
+
+
+def rows(table):
+    return {model: table.prices(model) for model in table.models()}
+
+
+def test_sem_mudanca_nao_ha_o_que_salvar(table):
+    assert table.to_dict()["precos"] == []
+    assert rows(reload(table)) == rows(table)
+
+
+def test_editar_salvar_e_restaurar(table):
+    price = replace(table.prices("gpt-6.2-sol")[1], input=D("3.10"), cache_write=None)
+    edited = table.edited(price)
+    low, high = edited.prices("gpt-6.2-sol")
+    assert low == table.prices("gpt-6.2-sol")[0]
+    assert (high.input, str(high.input), high.cache_write) == (D("3.10"), "3.10", None)
+    assert (high.origin, high.source) == ("editado", "informado por você")
+    assert high.checked == date.today()
+    assert {row["modelo"] for row in edited.to_dict()["precos"]} == {"openai/gpt-6.2-sol"}
+
+    again = reload(edited)
+    assert rows(again) == rows(edited) and again.notices == ()
+    assert str(again.prices("gpt-6.2-sol")[1].input) == "3.10"
+    assert rows(again.restored("gpt-6.2-sol")) == rows(table)
+    assert rows(table) == rows(PriceTable.load())  # a original não muda
+
+
+def test_modelo_novo_do_usuario(table):
+    price = replace(table.prices("gpt-4o")[0], model="local/meu", label="Meu", input=D(0))
+    edited = reload(table.edited(price))
+    assert edited.prices("meu")[0].input == 0
+    assert rows(edited.restored("local/meu")) == rows(table)
+    # O mesmo nome em dois provedores deixa de ser único.
+    twice = table.edited(replace(price, model="outro/gpt-4o"))
+    assert twice.resolve("gpt-4o") is None and twice.resolve("openai/gpt-4o") == "openai/gpt-4o"
+
+
+@pytest.mark.parametrize(
+    "change", [{"band": "pico"}, {"model": "novo/modelo", "above": 10}, {"model": "deepseek/x y"}]
+)
+def test_edicao_que_deixaria_a_conta_ambigua(table, change):
+    price = table.prices("gpt-4o")[0]
+    with pytest.raises(TokenError):
+        table.edited(replace(price, **change))
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        [1],
+        "texto",
+        {"versao": 99, "precos": []},
+        {"versao": 1, "precos": "x"},
+        {"versao": 1, "precos": [None, {"modelo": 3}, {"modelo": "a\nb/c"}]},
+        {"versao": 1, "precos": [{"modelo": "openai/gpt-4o"}]},
+        {"versao": 1, "precos": [{"modelo": "openai/gpt-4o", "origem": "embutido"}]},
+    ],
+)
+def test_salvo_invalido_e_ignorado_com_aviso(table, saved):
+    loaded = PriceTable.load(saved)
+    assert rows(loaded) == rows(table) and len(loaded.notices) == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"entrada": "-1"},
+        {"entrada": "NaN"},
+        {"entrada": "abc"},
+        {"entrada": None},
+        {"entrada": [1]},
+        {"saida": "1e9"},
+        {"conferido_em": "ontem"},
+        {"faixa": []},
+        {"acima_de": 5},
+        {"acima_de": "0"},
+    ],
+)
+def test_linha_salva_invalida_nao_derruba_as_outras(table, change):
+    edited = table.edited(replace(table.prices("gpt-4o")[0], input=D(9)))
+    edited = edited.edited(replace(table.prices("claude-opus-5-6")[0], input=D(7)))
+    saved = edited.to_dict()
+    next(r for r in saved["precos"] if r["modelo"] == "openai/gpt-4o").update(change)
+    loaded = PriceTable.load(saved)
+    assert loaded.prices("gpt-4o") == table.prices("gpt-4o")
+    assert loaded.prices("claude-opus-5-6")[0].input == 7
+    assert loaded.notices == ("O preço salvo de openai/gpt-4o é inválido e foi ignorado.",)
+
+
+def test_embutido_mais_novo_vence_a_atualizacao_antiga_mas_nao_a_edicao(table):
+    low, high = table.prices("gpt-6.2-sol")
+    old = {"origin": "atualizado", "source": "models.dev", "checked": date(2026, 12, 1)}
+    mixed = PriceTable(
+        {"openai/gpt-6.2-sol": (replace(low, input=D(1), **old), replace(high, **old))}
+    ).edited(replace(high, input=D(5)))
+    loaded_low, loaded_high = reload(mixed).prices("gpt-6.2-sol")
+    assert loaded_low == low
+    assert (loaded_high.origin, loaded_high.input) == ("editado", 5)
