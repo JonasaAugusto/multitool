@@ -4,16 +4,22 @@ Janela de conversa em que você descreve um cenário e recebe dados **fictícios
 só o **esquema** (campos, tipos e quantidade); as linhas são geradas no seu computador. Por isso a
 quantidade entregue é a pedida, e repetir com a mesma semente dá o mesmo resultado.
 
-- **O que vai à IA**, só ao clicar em **Enviar**: a sua mensagem. Nos ajustes ("adicione a coluna
+- **O que vai à IA**, só ao clicar em **Enviar agora**, depois de **Revisar pedido** mostrar o texto
+  exato: a sua mensagem, com e-mails, documentos, telefones e senhas reconhecidos trocados por
+  marcadores. Nomes e endereços não são reconhecidos. Nos ajustes ("adicione a coluna
   cidade") vão também o primeiro pedido e o esquema atual: nomes e tipos dos campos, limites e
-  opções. **Os registros nunca são enviados.** Se um nome de coluna for um dado pessoal, ele vai.
-- **Entrada:** descrição em texto (até 8.000 caracteres).
+  opções. **Os registros nunca são enviados.** Um nome de pessoa usado como nome de coluna vai.
+- **Entrada:** descrição em texto (até 8.000 caracteres), quantidade e semente. A quantidade digitada
+  vale mais que a do texto; em branco, vale a que a IA entender.
+- **Esquema:** aparece na tela e pode ser salvo e aberto (até 1 MB). Abrir gera os mesmos dados, com a
+  quantidade e a semente do arquivo, sem IA, chave nem internet. Se um ajuste manteve valores que o
+  esquema sozinho não repete, a tela avisa.
 - **Saída (`output_type`):** `json`, `arquivo:json`, `arquivo:csv` (área temporária; use Salvar). A
-  conversa mostra os 20 primeiros registros; o arquivo leva todos.
+  tabela mostra os 50 primeiros registros; o arquivo leva todos.
 - **CSV:** UTF-8 com BOM, separado por vírgula; textos que pareçam fórmula recebem um apóstrofo.
 - **Persistência:** a conversa fica só na memória.
 - **Dependências:** nenhuma na lógica; o cliente da DeepSeek, que vem no kit, usa `httpx` (BSD).
-- **Parâmetros pré-configuráveis:** `cenario`, `formato` (só preenchem a tela).
+- **Parâmetros pré-configuráveis:** `cenario`, `quantidade`, `formato` (só preenchem a tela).
 
 ## Limites
 
@@ -23,8 +29,8 @@ representar, opções desconhecidas, registros ou colunas que saíram e colunas 
 aparecem como aviso.
 
 A quantidade vem do que a IA entendeu do pedido. Se o pedido traz números e nenhum é essa
-quantidade, há um aviso; número por extenso não é conferido. Na linha de comando, `--quantidade`
-não depende da IA.
+quantidade, há um aviso; número por extenso não é conferido. O campo **Quantidade** e `--quantidade`
+não dependem da IA.
 
 **Gerar de novo** não usa a IA. Com o mesmo esquema e a mesma semente, pedir mais registros mantém as
 primeiras linhas e acrescenta outras no fim. A exceção é um campo `unico` sem valores diferentes que

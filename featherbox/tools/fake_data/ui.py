@@ -187,6 +187,9 @@ class FakeDataPage(ToolPage):
         """Só preenche os campos: o envio continua dependendo do clique."""
         if isinstance(params.get("cenario"), str):
             self.prompt.setPlainText(params["cenario"])
+        count = params.get("quantidade")
+        if type(count) is int and 1 <= count <= logic.MAX_RECORDS:
+            self.count.setText(str(count))
         index = self.format.findData(params.get("formato"))
         if index >= 0:
             self.format.setCurrentIndex(index)

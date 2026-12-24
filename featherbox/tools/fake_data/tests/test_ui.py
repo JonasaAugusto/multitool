@@ -371,3 +371,13 @@ def test_adjusted_set_warns_that_the_schema_is_not_enough(loop, make_page, fake_
     page.generate_again()
     finish(loop, page)
     assert page.schema_note.isHidden()
+
+
+def test_params_only_fill_the_screen(make_page, fake_deepseek):
+    page = make_page()
+    page.apply_params({"cenario": "leads", "quantidade": 1000, "formato": "csv"})
+    assert page.count.text() == "1000" and page.format.currentData() == "csv"
+    for bad in (0, 10_001, True, "50", None):
+        page.apply_params({"quantidade": bad})
+        assert page.count.text() == "1000"
+    assert fake_deepseek.requests == [] and page.ai.preview_box.isHidden()

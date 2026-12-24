@@ -1,6 +1,6 @@
 id = "fake_data"
 name = "Dados fake via chat"
-description = "Descreva o cenário numa conversa e receba dados fictícios em JSON gerados pela DeepSeek."
+description = "Descreva o cenário: a DeepSeek desenha os campos, e o app gera as linhas fictícias aqui no computador."
 category = "Dev"
 icon = "sparkles"
 entry = "ui:FakeDataPage"
@@ -11,4 +11,5 @@ ai_model = "flash"
 
 [params]
 cenario = { type = "string", description = "Descrição dos dados desejados" }
+quantidade = { type = "integer", description = "Quantidade de registros (1 a 10000)" }
 formato = { type = "string", enum = ["json", "csv"], description = "Formato do arquivo exportado" }
