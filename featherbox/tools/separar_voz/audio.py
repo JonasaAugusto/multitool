@@ -252,7 +252,8 @@ def save(
 
     ``vocals`` é a voz crua, do tamanho da música; o instrumental é o que falta para completá-la.
     Os parciais vêm de dois ``files.saving_to``, que só devem publicá-los se esta função terminar.
-    Um arquivo que já existe é recusado. Em erro ou cancelamento, os dois são apagados.
+    Se uma delas passaria do volume máximo, as duas baixam pelo mesmo ganho e continuam somando a
+    música. Um arquivo que já existe é recusado. Em erro ou cancelamento, os dois são apagados.
 
     ``excerpt=True`` confirma que se quer gravar só um trecho: dê a ele o nome de ``names`` com a
     mesma opção.
@@ -269,14 +270,15 @@ def save(
         _check_space(song, voice.parent)
         tags = _tags(tools, song.info, cancel)
         try:
-            _subtract(song, vocals, raw, _part(on_progress, 0, 0.2), cancel)
+            peak = _subtract(song, vocals, raw, _part(on_progress, 0, 0.2), cancel)
+            gain = 1 / max(1.0, peak)
             for name, source, partial, first in (
                 ("da voz", vocals, voice, 0.2),
                 ("do instrumental", raw, rest, 0.6),
             ):
                 update = _part(on_progress, first, first + 0.4)
                 with _naming(name):
-                    _encode(tools, song, source, partial, kind, tags, update, cancel)
+                    _encode(tools, song, source, partial, kind, gain, tags, update, cancel)
         except BaseException:
             for partial in (voice, rest):
                 with contextlib.suppress(OSError):  # o erro original vale mais que este
@@ -285,7 +287,17 @@ def save(
         finally:
             with contextlib.suppress(OSError):
                 raw.unlink(missing_ok=True)
-    return ()
+    return _gain_note(gain)
+
+
+def _gain_note(gain: float) -> tuple[str, ...]:
+    if gain == 1:
+        return ()
+    lowered = -20 * math.log10(gain)
+    amount = f"{lowered:.1f}".replace(".", ",") if lowered >= 0.1 else "menos de 0,1"
+    return (
+        f"O volume das duas faixas baixou {amount} dB, por igual, para não distorcer os picos.",
+    )
 
 
 def _check_destinations(song: Song, vocals: Path, voice: Path, rest: Path, kind: Format) -> None:
@@ -359,21 +371,27 @@ def _read(path: Path, start: int, count: int) -> ndarray:
 
 def _subtract(
     song: Song, vocals: Path, destination: Path, update: Progress, cancel: threading.Event | None
-) -> None:
-    """Grava o instrumental cru, por trechos."""
+) -> float:
+    """Grava o instrumental cru, por trechos, e devolve o maior pico das duas faixas."""
     import numpy as np
 
+    peak = 0.0
     with destination.open("xb") as file:
         for start in range(0, song.samples, _BLOCK):
             _check_cancel(cancel)
             count = min(_BLOCK, song.samples - start)
-            rest = _read(song.path, start, count) - _read(vocals, start, count)
+            voice = _read(vocals, start, count)
+            rest = _read(song.path, start, count) - voice
             if not np.isfinite(rest).all():
                 raise AudioError(
                     "O som tem valores inválidos. Converta-o para WAV e separe de novo."
                 )
+            for track in (voice, rest):
+                heard = track.mean(axis=1) if song.mono else track
+                peak = max(peak, float(np.abs(heard).max()))
             file.write(rest.astype("<f4").tobytes())
             update((start + count) / song.samples)
+    return peak
 
 
 def _encode(
@@ -382,17 +400,21 @@ def _encode(
     source: Path,
     partial: Path,
     kind: Format,
+    gain: float,
     tags: list[str],
     update: Progress,
     cancel: threading.Event | None,
 ) -> None:
     channels, seconds = 1 if song.mono else 2, song.samples / RATE
     # Média dos dois lados: a voz do modelo pode não sair igual neles, e a soma continua certa.
-    filters = ("-af", "pan=mono|c0=0.5*c0+0.5*c1") if song.mono else ()
+    filters = ["pan=mono|c0=0.5*c0+0.5*c1"] if song.mono else []
+    if gain != 1:
+        filters.append(f"volume={gain:.9g}:precision=float")
     arguments = [
         # Arquivo cru desta ferramenta: a lista de formatos do kit é para a mídia do usuário.
         *("-protocol_whitelist", "file", *_RAW, "-ar", str(RATE), "-ac", "2"),
-        *("-i", str(Path(source).resolve()), "-map", "0:a:0", *filters, "-ar", str(RATE)),
+        *("-i", str(Path(source).resolve()), "-map", "0:a:0", "-ar", str(RATE)),
+        *(("-af", ",".join(filters)) if filters else ()),
         *("-map_metadata", "-1", *tags, *kind.options, str(partial)),
     ]
     media.run(tools, arguments, total=seconds, on_progress=update, cancel=cancel)

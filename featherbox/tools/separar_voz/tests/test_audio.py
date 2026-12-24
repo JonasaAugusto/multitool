@@ -549,6 +549,41 @@ def test_cancel_while_saving(tmp_path, work, out, monkeypatch, call):
     assert not list(out.iterdir()) and len(list(work.iterdir())) == 2
 
 
+# -- volume --
+@needs_ffmpeg
+@pytest.mark.parametrize("format", ["wav", "flac"])
+def test_both_tracks_are_lowered_by_the_same_gain(tmp_path, work, out, format):
+    float_wav = ("-c:a", "pcm_f32le")
+    file = generated(tmp_path / "a.wav", "1.3*sin(2000*t)", "0.2*sin(900*t)", options=float_wav)
+    song = audio.extract(file, work)
+    saved = store(song, separated(song, 0), out, format)  # sem voz: tudo é instrumental
+    music, rest = raw(song), decoded(saved.instrumental)
+    peak = np.abs(music).max()
+    assert "2,3 dB" in saved.notes[0]
+    assert np.abs(rest - music / peak).max() <= 1e-4 and not decoded(saved.vocals).any()
+    # O pico pode estar só na voz: o instrumental baixa junto.
+    saved = store(song, separated(song, 0.9), out, format, title="b")
+    voice, rest = decoded(saved.vocals), decoded(saved.instrumental)
+    assert np.abs(voice + rest - music / (0.9 * peak)).max() <= 1e-4
+    assert np.abs(rest - music * 0.1 / (0.9 * peak)).max() <= 1e-4
+
+
+@needs_ffmpeg
+def test_volume_of_mono_counts_the_saved_channel(tmp_path, work, out):
+    song = audio.extract(generated(tmp_path / "a.wav", "0.9*sin(2000*t)", seconds=1), work)
+    vocals = song.path.with_name("voz.f32")
+    # Um lado passa de 1, mas a média, que é o que se grava, não.
+    (raw(song) * np.array([1.2, 0.2], np.float32)).astype("<f4").tofile(vocals)
+    assert store(song, vocals, out).notes == ()
+
+
+@pytest.mark.parametrize(
+    ("gain", "text"), [(1 / 1.3, "2,3 dB"), (0.5, "6,0 dB"), (0.999, "menos de 0,1 dB")]
+)
+def test_note_tells_how_much(gain, text):
+    assert text in audio._gain_note(gain)[0]
+
+
 # -- nomes --
 @pytest.mark.parametrize(
     ("title", "expected"),
