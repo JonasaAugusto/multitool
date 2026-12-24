@@ -44,7 +44,12 @@ from featherbox_kit.qt.widgets import (
 from . import background, logic
 
 PREVIEW_SIDE = 420
-_CROP = (("none", "Não recortar"), ("aspect", "Proporção (centro)"), ("margins", "Cortar bordas"))
+_CROP = (
+    ("none", "Não recortar"),
+    ("aspect", "Proporção (centro)"),
+    ("margins", "Cortar bordas"),
+    ("subject", "Proporção (centrada no assunto)"),
+)
 _ASPECTS = ((1, 1), (4, 3), (3, 4), (3, 2), (2, 3), (16, 9), (9, 16), (4, 5))
 _RESIZE = (
     ("none", "Não redimensionar"),
@@ -212,8 +217,10 @@ class ImageBatchPage(ToolPage):
         card.body.addLayout(form)
         card.body.addWidget(
             muted(
-                "O assunto é separado neste computador: nenhuma imagem é enviada. Cabelo fino, "
-                "pelo, vidro e bordas podem sair imperfeitos; confira na prévia antes do lote."
+                "Serve para mudar o fundo e para o recorte centrado no assunto, escolhido em "
+                "Recorte. O assunto é separado neste computador: nenhuma imagem é enviada. "
+                "Cabelo fino, pelo, vidro e bordas podem sair imperfeitos; confira na prévia "
+                "antes do lote."
             )
         )
         self.missing = StatusLabel()
@@ -260,6 +267,9 @@ class ImageBatchPage(ToolPage):
         form.addRow("Modo", self.crop)
         form.addRow("Proporção", self.aspect)
         form.addRow("Bordas", row(*self.margins))
+        self.margin = _spin(0, 100, logic.Options().margin, " %")
+        self.margin.setToolTip("Espaço em volta do assunto, em relação ao tamanho dele")
+        form.addRow("Folga em volta", self.margin)
         card.body.addLayout(form)
         self.body.addWidget(card)
 
@@ -372,7 +382,8 @@ class ImageBatchPage(ToolPage):
 
     def _sync(self, *_: Any) -> None:
         crop, resize = self.crop.currentData(), self.resize_mode.currentData()
-        self.aspect.setEnabled(crop == "aspect")
+        self.aspect.setEnabled(crop in ("aspect", "subject"))
+        self.margin.setEnabled(crop == "subject")
         for spin in self.margins:
             spin.setEnabled(crop == "margins")
         for spin in (self.width_px, self.height_px):
@@ -500,6 +511,7 @@ class ImageBatchPage(ToolPage):
             crop=self.crop.currentData(),
             aspect=tuple(self.aspect.currentData()),
             margins=tuple(s.value() for s in self.margins),
+            margin=self.margin.value(),
             resize=self.resize_mode.currentData(),
             width=self.width_px.value(),
             height=self.height_px.value(),

@@ -371,3 +371,26 @@ def test_corrupted_model_says_how_to_fix(subject, tmp_path, monkeypatch):
     page.show_preview()
     subject.wait()
     assert "corrompido" in page.status.text() and "Remover modelo" in page.status.text()
+
+
+def test_crop_around_the_subject(subject, tmp_path):
+    page = subject.page
+    page.add_files([_image(tmp_path / "a.png"), _image(tmp_path / "ruim.png")])
+    assert not page.margin.isEnabled() and page.missing.isHidden()
+    _choose(page.crop, "subject")
+    assert page.margin.isEnabled() and page.aspect.isEnabled()
+    assert not page.model_cards["rapido"].isHidden() and page.model.isEnabled()
+    page.margin.setValue(0)
+    page.show_preview()
+    subject.wait()
+    # o assunto é a metade de cima, 400 x 100: em 1:1 ele não cabe, e a tela avisa
+    assert "200 x 200" in page.status.text() and "não cabe inteiro" in subject.problems()[0]
+    page.aspect.setCurrentIndex(1)
+    page.margin.setValue(12)
+    assert page.options() == logic.Options(
+        crop="subject", aspect=(4, 3), margin=12, resize="none", width=1920, height=1920, percent=50
+    )
+    page.process_all()
+    subject.wait()
+    assert subject.problems()[0] == "ruim.png: ilegível" and len(subject.problems()) == 2
+    assert page.save.artifact is not None and "1 com erro" in page.status.text()
