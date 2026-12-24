@@ -131,3 +131,26 @@ def test_task_with_a_problem_stays_marked_among_the_good_ones():
 def test_unknown_priority_is_reported():
     result = logic.parse_extraction({"tarefas": [{"titulo": "A", "prioridade": "urgente"}]})
     assert result.tasks[0].priority == "média" and "urgente" in result.tasks[0].issues[0]
+
+
+@pytest.mark.parametrize(
+    "due,expected",
+    [
+        ("", ""),
+        ("2026-01-05", ""),
+        ("09/01/2026", ""),
+        ("2026-02-31", "data inexistente"),
+        ("31/02/2026", "data inexistente"),
+        ("2026-00-10", "data inexistente"),
+        ("9999-12-31", "data inexistente"),
+        ("2026-01-04", "prazo no passado"),
+        ("sexta", "prazo a confirmar"),
+        ("2026-01-09 15h", "prazo a confirmar"),
+    ],
+)
+def test_deadline_is_checked(due, expected):
+    today = date(2026, 1, 5)
+    assert logic.check_due(due, today) == expected
+    task = logic.parse_extraction({"tarefas": [{"titulo": "A", "prazo": due}]}, today).tasks[0]
+    assert task.due == due and (expected in task.issues if expected else not task.issues)
+    assert (logic.due_date(due) is None) == (expected not in ("", "prazo no passado") or not due)
