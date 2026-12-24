@@ -191,6 +191,7 @@ class DataPage(ToolPage):
         )
         self.copy_button = button("Copiar resultado")
         self.copy_button.clicked.connect(self.copy)
+        self.place_note = muted("Em listas, a contagem começa em zero: [0] é o primeiro item.")
         for widget in (
             self.summary,
             self.losses,
@@ -198,6 +199,7 @@ class DataPage(ToolPage):
             self.accept,
             self.warnings,
             self.warning_note,
+            self.place_note,
         ):
             self.changes.body.addWidget(widget)
         self.changes.body.addLayout(row(self.save_button, self.copy_button))
@@ -221,6 +223,7 @@ class DataPage(ToolPage):
         for widget in (self.loss_note, self.accept):
             widget.setVisible(bool(losses))
         self.warning_note.setVisible(bool(others))
+        self.place_note.setVisible(any("[" in notice.path for notice in notices))
         self._sync_ready()
 
     @property

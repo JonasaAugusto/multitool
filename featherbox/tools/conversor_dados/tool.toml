@@ -1,0 +1,13 @@
+id = "conversor_dados"
+name = "Conversor de dados"
+description = "Converta entre JSON, YAML, TOML, CSV e XML, sem internet, vendo antes o que se perde."
+category = "Dev"
+icon = "code"
+entry = "ui:DataPage"
+order = 42
+keywords = ["json", "yaml", "toml", "csv", "xml", "converter", "configuração", "planilha", "dados"]
+output_types = ["arquivo:json", "arquivo:yaml", "arquivo:toml", "arquivo:csv", "arquivo:xml"]
+
+[params]
+de = { type = "string", enum = ["json", "yaml", "toml", "csv", "xml"], description = "Formato de origem" }
+para = { type = "string", enum = ["json", "yaml", "toml", "csv", "xml"], description = "Formato de destino" }
