@@ -20,6 +20,7 @@ from featherbox_kit.download import (
     total_size,
 )
 from featherbox_kit.files import FileError
+from featherbox_kit.handoff import FileOffer, HandoffError
 from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
@@ -59,6 +60,7 @@ class TranscriptionPage(ToolPage):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(ctx, parent)
         self.source: Path | None = None
+        self.source_name = ""
         self.result: logic.Result | None = None
         self.result_stem = "transcricao"
         self.task: asyncio.Task | None = None
@@ -173,7 +175,10 @@ class TranscriptionPage(ToolPage):
         self.save_button.saved.connect(
             lambda path: self.status.show_message(f"Salvo em {path}", "ok")
         )
-        output.body.addLayout(row(self.save_button))
+        self.save_button.saved.connect(lambda _: self._update_buttons())
+        self.discard_button = button("Descartar", icon="trash")
+        self.discard_button.clicked.connect(self.discard_result)
+        output.body.addLayout(row(self.save_button, self.discard_button))
         output.body.addWidget(muted(ctx.unsaved_note))
         self.body.addWidget(output)
         self.body.addStretch(1)
@@ -358,11 +363,37 @@ class TranscriptionPage(ToolPage):
         self.refresh_environment()
 
     # -- transcrição ----------------------------------------------------------
-    def set_source(self, path: Path) -> None:
+    def set_source(self, path: Path, name: str = "") -> None:
+        """name é o que aparece na tela e dá nome à saída; sem ele, vale o nome do arquivo."""
         self.source = Path(path)
-        self.file_label.setText(self.source.name)
+        self.source_name = name or self.source.name
+        self.file_label.setText(self.source_name)
         self.status.clear()
         self._update_buttons()
+
+    def receive_file(self, offer: FileOffer) -> None:
+        """Deixa escolhido um arquivo vindo de outra tela, que continua dona dele.
+
+        A transcrição só começa no clique. HandoffError se receber agora fosse atrapalhar um
+        trabalho em andamento ou um resultado que o usuário ainda não salvou.
+        """
+        if self._busy():
+            raise HandoffError("Já há uma transcrição em andamento. Espere terminar ou cancele.")
+        if self._has_unsaved_result():
+            raise HandoffError(
+                "Há uma transcrição ainda não salva. Salve ou descarte antes de enviar outro "
+                "arquivo."
+            )
+        if offer.path.suffix[1:].lower() not in audio.EXTENSIONS:
+            raise HandoffError("Este formato de arquivo não é aceito para transcrever.")
+        self.set_source(offer.path, offer.name)
+        if model.locate(self.ctx.models_dir):
+            self.status.show_message("Arquivo recebido. Clique em Transcrever para começar.")
+        else:
+            self.status.show_message(
+                "Arquivo recebido. Para transcrever, baixe antes o modelo, no alto desta tela.",
+                "warn",
+            )
 
     def _busy(self) -> bool:
         return self.task is not None and not self.task.done()
@@ -385,6 +416,7 @@ class TranscriptionPage(ToolPage):
         self.remove_button.setEnabled(not busy)
         self.run_button.setEnabled(bool(found) and self.source is not None and not busy)
         self.cancel_button.setVisible(busy)
+        self.discard_button.setVisible(self._has_unsaved_result())
         for widget in (self.drop, self.language, self.mode, self.device):
             widget.setEnabled(not busy)
 
@@ -395,8 +427,11 @@ class TranscriptionPage(ToolPage):
         if not found:
             self.status.show_message("Baixe o modelo antes de transcrever.", "warn")
             return
-        if self.source is None or not self.source.is_file():
+        if self.source is None:
             self.status.show_message("Escolha um arquivo de áudio ou vídeo.", "warn")
+            return
+        if not self.source.is_file():
+            self.status.show_message("O arquivo não existe mais. Escolha outro.", "warn")
             return
         ffmpeg = system.find_program("ffmpeg")
         if not ffmpeg:
@@ -423,10 +458,10 @@ class TranscriptionPage(ToolPage):
         self.bar.show()
         self.status.show_message("Preparando…", "busy")
         self.ctx.set_signal("busy", "Transcrevendo")
-        source = self.source
+        name = self.source_name
         self.task = self.ctx.run_async(
             asyncio.to_thread(self._job, options, self._status, self._cancel),
-            lambda result: self._finished(source, result),
+            lambda result: self._finished(name, result),
             self._failed,
         )
         self._timer.start()
@@ -497,10 +532,10 @@ class TranscriptionPage(ToolPage):
         else:
             self.status.show_message(str(error), "error")
 
-    def _finished(self, source: Path, result: logic.Result) -> None:
+    def _finished(self, name: str, result: logic.Result) -> None:
         self._end()
         self.result = result
-        self.result_stem = source.stem
+        self.result_stem = Path(name).stem
         if not result.segments:
             self.preview.clear()
             self.status.show_message("Nenhuma fala foi reconhecida no arquivo.", "warn")
@@ -512,7 +547,7 @@ class TranscriptionPage(ToolPage):
             f"{result.duration:.0f} s de áudio, {where}. Ainda não salvo.",
             "ok",
         )
-        self.ctx.notify("Transcrição concluída", source.name)
+        self.ctx.notify("Transcrição concluída", name)
 
     def _format_changed(self) -> None:
         if self.result and self.result.segments:
@@ -526,6 +561,27 @@ class TranscriptionPage(ToolPage):
         artifact = self.ctx.files.create(f"{self.result_stem}.{fmt}", text.encode("utf-8"))
         self.preview.setPlainText(text)
         self.save_button.set_artifact(artifact)
+        self._update_buttons()
+
+    def _has_unsaved_result(self) -> bool:
+        artifact = self.save_button.artifact
+        if artifact is None:
+            return False
+        try:
+            return self.ctx.files.get(artifact.id).is_pending
+        except FileError:
+            return False  # já removido pela Lixeira
+
+    def discard_result(self) -> None:
+        if not dialogs.confirm(
+            self, "Descartar transcrição", "Apagar este texto sem salvar?", "Descartar"
+        ):
+            return
+        self._discard_pending()
+        self.result = None
+        self.preview.clear()
+        self.status.show_message("Transcrição descartada.")
+        self._update_buttons()
 
     def _discard_pending(self) -> None:
         previous = self.save_button.artifact

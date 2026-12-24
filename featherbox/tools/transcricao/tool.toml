@@ -10,6 +10,7 @@ keywords = [
     "legenda", "legendar", "srt", "vtt", "reunião", "gravação", "entrevista", "para",
 ]
 output_types = ["texto", "arquivo:txt", "arquivo:srt", "arquivo:vtt"]
+accepts = ["audio"]
 
 [params]
 idioma = { type = "string", enum = ["auto", "pt", "en", "es", "fr", "de", "it", "ja", "zh"], description = "Idioma falado no arquivo (auto detecta)" }
