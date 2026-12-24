@@ -5,7 +5,7 @@ category = "Dev"
 icon = "code"
 entry = "ui:RegexSqlReviewPage"
 order = 70
-keywords = ["regex", "expressão regular", "sql", "query", "consulta", "revisar", "explicar", "join", "ia"]
+keywords = ["regex", "testar regex", "expressão regular", "sql", "query", "consulta", "revisar", "explicar", "join", "ia"]
 output_types = ["texto"]
 ai_model = "pro"
 

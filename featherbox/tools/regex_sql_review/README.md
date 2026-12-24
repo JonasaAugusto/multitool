@@ -1,16 +1,34 @@
 # Revisor de regex e SQL (`regex_sql_review`)
 
 Cole uma expressão regular ou uma query SQL: a DeepSeek explica em português, passo a passo, e
-aponta problemas de lógica, desempenho e segurança, com uma versão sugerida.
+aponta problemas de lógica, desempenho e segurança, com uma versão sugerida. A regex também pode ser
+testada no próprio computador, sem IA.
 
-- **IA:** DeepSeek V4-Pro (`ai_model = "pro"`), com `reasoning_effort="high"`. O conteúdo só é
-  enviado ao clicar em **Revisar** e sai do computador. É tratado como dado, não como instrução
-  (isso reduz, mas não elimina, o risco de injeção de prompt).
-- **Entrada:** trecho (até 20.000 caracteres), tipo (`auto`, `regex`, `sql`), banco ou motor e
-  contexto opcionais.
-- **Saída (`output_type`):** `texto` (análise e versão sugerida, com botões Copiar).
-- **Segurança:** nada do que é colado ou sugerido é executado ou compilado pelo app. A análise é
-  uma opinião de IA: ausência de apontamentos não significa que o trecho é seguro.
+- **IA:** DeepSeek V4-Pro (`ai_model = "pro"`), com `reasoning_effort="high"`. **Revisar com IA** só
+  mostra o texto exato que sairia; quem envia é **Enviar agora**. O conteúdo é tratado como dado, não
+  como instrução (isso reduz, mas não elimina, o risco de injeção de prompt).
+- **Máscara:** senhas, chaves e tokens reconhecidos viram marcadores e voltam na resposta. E-mail,
+  CPF, telefone e outros dados pessoais também, no SQL e no contexto. Na regex e em `auto` o trecho
+  vai como está, menos os segredos: uma regex que descreve um CPF precisa chegar inteira. Senha em
+  `INSERT` sem a lista de colunas, em comentário ou em coluna de nome neutro escapa: leia a prévia.
+- **Entrada:** trecho (até 20.000 caracteres), tipo (`auto`, `regex`, `sql`), banco ou motor,
+  opções da regex e contexto opcionais.
+- **Teste da regex:** texto de teste (casamentos, posições e grupos) e exemplos que devem e que não
+  devem casar, um por linha. "Casar" é achar a regex em algum ponto do texto; use `^` e `$` para
+  exigir a linha inteira. Roda em outro processo, encerrado se passar de 2 segundos num texto, e nada
+  disso é enviado. Limites: regex de 2.000 caracteres, textos de 100.000 no total, 100 exemplos, 500
+  casamentos.
+- **Sugestão conferida:** a regex que a IA sugere passa pelo mesmo teste. Se é inválida, trava ou
+  falha em algum exemplo, a tela diz qual e não a oferece para copiar. Só é dada como boa se passa em
+  todos os exemplos e há pelo menos um que deve casar. O que ela casa a mais ou a menos no texto de
+  teste aparece antes do botão de copiar.
+- **Motor:** o `re` do Python. Para PCRE, JavaScript, Java, .NET ou Go o resultado pode mudar, e uma
+  construção que só existe lá é recusada aqui; a tela avisa quando o motor não é o do Python.
+- **SQL:** nunca é executado nem testado. Só há um aviso, pelo texto, de `DELETE` ou `UPDATE` sem
+  `WHERE` na sugestão; a falta do aviso não quer dizer que é seguro.
+- **Saída (`output_type`):** `texto` (análise e versão sugerida, com botões Copiar). Um passo que
+  cita um trecho inexistente no original é marcado. A análise é uma opinião de IA: ausência de
+  apontamentos não significa que o trecho é seguro.
 - **Dependências:** nenhuma na lógica; o cliente da DeepSeek, que vem no kit, usa `httpx` (BSD).
 - **Parâmetros pré-configuráveis:** `texto`, `tipo`, `dialeto` (só preenchem a tela).
 
@@ -67,9 +85,25 @@ async def main():
 asyncio.run(main())
 ```
 
-Nada é executado nem compilado. O quarto argumento de `build_request`, opcional, é o contexto:
-tabelas, índices, volume ou exemplos. O pedido vai com `reasoning_effort="high"`; se a sua IA não
-tem essa opção, ignore-a em `**options`.
+O quarto argumento de `build_request`, opcional, é o contexto: tabelas, índices, volume ou exemplos.
+`request.sending()` traz o texto exato e as instruções que `review` envia, para mostrar antes. O
+pedido vai com `reasoning_effort="high"`; se a sua IA não tem essa opção, ignore-a em `**options`.
+
+Para testar uma regex e conferir a sugestão. As duas funções bloqueiam e abrem outro processo: chame
+fora da thread da interface, num programa com a guarda `if __name__ == "__main__":`.
+
+```text
+from regex_sql_review import suggestion, tester
+
+if __name__ == "__main__":
+    print(tester.try_regex(r"(\d+)-(?P<ano>\d{4})", "nota 12-2026").matches)
+    examples = tester.Examples(accept=("12", "345"), reject=("abc",))
+    verdict = suggestion.verify(result, request.code, examples, flags=("i",))
+    print(verdict.state, verdict.title, verdict.lines)  # verdict.usable: pode ser oferecida
+```
+
+Regex inválida, longa demais ou demorada levanta `RegexError` (`RegexTimeout` se estourou o tempo);
+`cancel`, um `threading.Event`, encerra na hora.
 
 O segundo argumento de `review` é o nome do modelo; `None` usa o padrão do cliente. Entrada vazia ou
 grande demais levanta `ReviewError` já em `build_request`, antes de qualquer envio. Uma resposta
@@ -94,10 +128,23 @@ python -m regex_sql_review.cli consulta.sql --tipo sql --dialeto PostgreSQL
 python -m regex_sql_review.cli - --tipo regex --saida analise.txt --uso < expressao.txt
 ```
 
-A saída padrão traz a análise e, se houver, a versão sugerida; tokens e erros vão para o stderr. No
+A saída padrão traz a análise e, se houver, a versão sugerida e a conferência dela; tokens e erros
+vão para o stderr. `--ver-envio` mostra o que sairia, sem enviar nem pedir chave. `--devem`,
+`--nao-devem` e `--exemplo` indicam arquivos para conferir a sugestão e não são enviados. No
 app a ferramenta usa o modelo Pro; fora dele vale o padrão do cliente (Flash), que
 `--modelo deepseek-v4-pro` troca. Um arquivo existente só é trocado com `--substituir`.
 `DEEPSEEK_BASE_URL` muda o endereço da API.
+
+Para só testar uma regex, sem IA e sem chave:
+
+```text
+python -m regex_sql_review.cli testar --regex "(\d+)-(\d{4})" --exemplo texto.txt
+python -m regex_sql_review.cli testar --regex "^\d+$" --devem bons.txt --nao-devem ruins.txt
+```
+
+Cada casamento sai numa linha: posições, trecho e grupos, separados por tabulação. O código de saída
+é 0 mesmo sem casamento, e 1 se a regex é inválida, estourou o tempo ou falhou em algum exemplo. Um
+arquivo de nome `testar` é indicado como `./testar`.
 
 A tela, com os requisitos dela instalados, abre com `python -m regex_sql_review.ui`.
 
