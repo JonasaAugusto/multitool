@@ -20,6 +20,7 @@ from urllib.parse import urljoin
 import httpx
 
 MAX_REDIRECTS = 5
+MAX_STATUS_REDIRECTS = 20  # o limite que o httpx aplica quando segue sozinho
 MAX_URL_CHARS = 2000
 # "esquema:" que não seja "servidor:porta"
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:(?!\d)")
@@ -166,10 +167,61 @@ async def _connect(
             extensions={"sni_hostname": host.rstrip(".")},
         )
         try:
-            return await client.send(request, stream=True)
+            return await client.send(request, stream=True, follow_redirects=False)
         except (httpx.ConnectError, httpx.ConnectTimeout) as error:
             failure = error
     raise NetError(f"Não foi possível conectar a {host}.") from failure
+
+
+async def _came_from_outside(response: httpx.Response, url: httpx.URL, resolver: Resolver) -> bool:
+    """Diz se quem respondeu está na internet, pelo endereço da própria conexão."""
+    stream = response.extensions.get("network_stream")
+    peer = stream.get_extra_info("server_addr") if stream is not None else None
+    if peer:
+        return is_public(str(peer[0]))
+    # Sem conexão de verdade (transporte trocado nos testes), vale o endereço pedido.
+    host = url.raw_host.decode("ascii")
+    if _is_ip(host):
+        return is_public(host)
+    try:
+        found = await resolver(host, url.port or (443 if url.scheme == "https" else 80))
+    except (OSError, UnicodeError):
+        return True
+    return all(is_public(address) for address in found)
+
+
+async def status(client: httpx.AsyncClient, url: str, *, resolver: Resolver = resolve_host) -> int:
+    """Código HTTP de um endereço escolhido pela pessoa, sem baixar o corpo.
+
+    O endereço pode ser da rede interna, e um servidor de lá redireciona para onde quiser. Um
+    servidor da internet, não: depois da primeira resposta vinda de fora, cada redirecionamento
+    segue as regras de ``fetch`` (só endereço público, conexão direta ao IP conferido).
+    """
+    target = httpx.URL(url)
+    outside = False
+    addresses: list[str] = []
+    for _ in range(MAX_STATUS_REDIRECTS + 1):
+        if outside:
+            response = await _connect(client, target, addresses, {})
+        else:
+            request = client.build_request("GET", target)
+            response = await client.send(request, stream=True, follow_redirects=False)
+        try:
+            if not response.has_redirect_location:
+                return response.status_code
+            outside = outside or await _came_from_outside(response, target, resolver)
+            location = response.headers["location"]
+        finally:
+            await response.aclose()
+        if outside:
+            try:
+                target = join_url(target, location)
+                addresses = await _public_addresses(target, resolver, client.timeout.connect or 20)
+            except NetError as error:
+                raise NetError(f"Redirecionamento recusado. {error}") from error
+        else:
+            target = target.join(location)
+    raise NetError("Redirecionamentos demais.")
 
 
 async def _read(response: httpx.Response, limit: int) -> bytes:

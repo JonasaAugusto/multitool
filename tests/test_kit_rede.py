@@ -535,6 +535,112 @@ def test_cookies_are_not_sent_after_a_redirect():
     assert len(seen) == 2 and "cookie" not in seen[1]
 
 
+# -- só o código de resposta, de um endereço escolhido pela pessoa -------------
+def status_of(url, handler, table=None):
+    resolver = resolver_for(table)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await net.status(client, url, resolver=resolver)
+
+    return asyncio.run(run()), resolver
+
+
+def pages(table, hits):
+    """Cada endereço responde um código ou redireciona para o texto dado."""
+
+    def handler(request):
+        host = request.headers["host"]
+        hits.append((request.url.host, host, request.url.path))
+        reply = table[f"{request.url.scheme}://{host}{request.url.path}"]
+        return respond(reply) if isinstance(reply, int) else respond(302, location=reply)
+
+    return handler
+
+
+def test_status_of_an_internal_address_follows_internal_redirects():
+    hits = []
+    table = {
+        "http://192.168.0.10/": "/entrar",
+        "http://192.168.0.10/entrar": "http://painel.local:8080/",
+        "http://painel.local:8080/": 204,
+    }
+    found, _ = status_of("http://192.168.0.10/", pages(table, hits), {"painel.local": ["10.0.0.7"]})
+    assert found == 204
+    assert [hit[2] for hit in hits] == ["/", "/entrar", "/"]
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "http://192.168.0.1/reiniciar",
+        "http://[::1]/",
+        "http://interno.test/",
+        "http://roteador.local/",
+        "http://2130706433/",
+        "ftp://site.test/",
+    ],
+)
+def test_status_refuses_a_redirect_from_outside_to_the_internal_network(location):
+    hits = []
+    table = {"https://site.test/": location}
+    with pytest.raises(net.NetError, match="Redirecionamento recusado"):
+        status_of("https://site.test/", pages(table, hits), {"interno.test": ["192.168.1.1"]})
+    assert hits == [("site.test", "site.test", "/")]
+
+
+def test_status_refuses_the_internal_network_later_in_the_chain():
+    """Vale também quando o caminho começou dentro e passou por fora."""
+    hits = []
+    table = {
+        "http://192.168.0.10/": "https://site.test/",
+        "https://site.test/": "http://192.168.0.10/apagar",
+    }
+    with pytest.raises(net.NetError, match="Redirecionamento recusado"):
+        status_of("http://192.168.0.10/", pages(table, hits))
+    assert [hit[2] for hit in hits] == ["/", "/"]
+
+
+def test_status_follows_public_redirects_on_the_checked_ip():
+    hits = []
+    table = {
+        "http://site.test/": "https://outro.test/a",
+        "https://outro.test/a": "/b",
+        "https://outro.test/b": 503,
+    }
+    other = "93.184.216.35"
+    found, resolver = status_of("http://site.test/", pages(table, hits), {"outro.test": [other]})
+    assert found == 503
+    # A conexão vai ao IP conferido, com o nome no cabeçalho e no certificado.
+    assert hits == [
+        ("site.test", "site.test", "/"),
+        (other, "outro.test", "/a"),
+        (other, "outro.test", "/b"),
+    ]
+    assert resolver.calls == [("site.test", 80), ("outro.test", 443), ("outro.test", 443)]
+
+
+def test_status_checks_the_name_again_at_every_redirect():
+    hits = []
+    table = {"http://site.test/": "http://outro.test/a", "http://outro.test/a": "/b"}
+    answers = {"outro.test": [["93.184.216.35"], ["127.0.0.1"]]}
+    with pytest.raises(net.NetError, match="Redirecionamento recusado"):
+        status_of("http://site.test/", pages(table, hits), answers)
+    assert [hit[2] for hit in hits] == ["/", "/a"]
+
+
+def test_status_redirect_limit():
+    hits = []
+
+    def handler(request):
+        hits.append(request.url.path)
+        return respond(302, location=f"/{len(hits)}")
+
+    with pytest.raises(net.NetError, match="demais"):
+        status_of("http://192.168.0.10/0", handler)
+    assert len(hits) == net.MAX_STATUS_REDIRECTS + 1
+
+
 # -- pilha HTTP de verdade, só com os soquetes trocados ------------------------
 @pytest.fixture
 def wire(monkeypatch):
@@ -568,6 +674,30 @@ def test_dns_change_after_the_check_does_not_change_the_connection(wire, monkeyp
     assert real_get("https://site.test/", resolver).data == b"ok"
     assert log == [("tcp", PUBLIC, 443), ("tls", "site.test", True)]
     assert resolver.calls == [("site.test", 443)]
+
+
+def test_status_judges_the_origin_by_the_address_that_answered(wire, monkeypatch):
+    """O DNS pode dizer depois que o nome é interno: vale de onde a resposta veio."""
+    log, replies = wire
+    info = httpcore.AsyncMockStream.get_extra_info
+    monkeypatch.setattr(
+        httpcore.AsyncMockStream,
+        "get_extra_info",
+        lambda self, name: (PUBLIC, 80) if name == "server_addr" else info(self, name),
+    )
+    replies.append(
+        b"HTTP/1.1 302 Found\r\nLocation: http://192.168.0.1/\r\nContent-Length: 0\r\n\r\n"
+    )
+
+    async def run():
+        async with httpx.AsyncClient(trust_env=False) as client:
+            return await net.status(
+                client, "http://site.test/", resolver=resolver_for({"site.test": ["10.0.0.5"]})
+            )
+
+    with pytest.raises(net.NetError, match="Redirecionamento recusado"):
+        asyncio.run(run())
+    assert log == [("tcp", "site.test", 80)]
 
 
 def test_connection_is_not_reused_between_names_of_the_same_ip(wire):
