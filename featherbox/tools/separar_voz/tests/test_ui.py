@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import asyncio
+import functools
+import multiprocessing
 import subprocess
 import sys
 import tempfile
@@ -26,7 +28,7 @@ from featherbox_kit.qt.host import StandaloneContext
 
 from .. import audio, catalog, logic, ui
 from . import test_logic
-from .test_logic import DATA, MODEL
+from .test_logic import DATA, MODEL, needs_ffmpeg
 
 PACKAGE = ui.__package__
 no_ffmpeg, inline = test_logic.no_ffmpeg, test_logic.inline
@@ -202,6 +204,12 @@ def output(tmp_path, monkeypatch):
 
     monkeypatch.setattr(audio, "save", fake_save)
     return folder
+
+
+def stuck_process(messages, _task):
+    """Avisa que começou e nunca termina: só o cancelamento o encerra."""
+    messages.put(("progress", (1, 12)))
+    time.sleep(600)
 
 
 def finish(loop, page):
@@ -663,3 +671,91 @@ def test_cancelling_the_recording_leaves_nothing(separated, loop, output, monkey
     finish(loop, separated)
     assert not list(output.iterdir()) and separated.saving.message.text().startswith("Cancelado")
     assert separated.save_button.isEnabled()
+
+
+# -- encerramento --------------------------------------------------------------
+def close(loop, page, context):
+    page.shutdown()
+    loop.run_until_complete(context.cancel_tasks())
+
+
+def test_closing_while_reading(make_page, loop, song, context, monkeypatch):
+    cancelled = []
+    monkeypatch.setattr(audio, "read_info", lambda _path, cancel: cancelled.append(cancel.wait(20)))
+    page = make_page()
+    page.open_file(song)
+    loop.run_until_complete(asyncio.sleep(0.05))
+    close(loop, page, context)
+    assert cancelled == [True]
+
+
+def test_closing_while_separating(loaded, loop, context, held, work):
+    held()
+    loaded.test_button.click()
+    wait(loop, lambda: list(work.glob("separar_voz-*/*.f32")))
+    close(loop, loaded, context)
+    assert not list(work.iterdir()) and context.signal is None
+
+
+def test_closing_while_listening(separated, loop, context, heard, work):
+    play(loop, separated, "voz")
+    close(loop, separated, context)
+    assert heard[-1] is None and not list(work.iterdir())
+
+
+def test_closing_while_the_sound_is_prepared(separated, loop, context, heard, work, monkeypatch):
+    sample, started = logic.sample, threading.Event()
+
+    def slow(*arguments, **options):
+        started.set()
+        time.sleep(0.1)
+        return sample(*arguments, **options)
+
+    monkeypatch.setattr(logic, "sample", slow)
+    separated.listen("voz")
+    wait(loop, started.is_set)
+    close(loop, separated, context)
+    assert not heard and not list(work.iterdir())
+
+
+def test_closing_while_saving(separated, loop, context, output, work, monkeypatch):
+    def slow(_song, vocals, voice, _rest, _format, *, cancel, **_options):
+        with vocals.open("rb"):  # aberto: a pasta só pode sair depois
+            voice.write_text("pela metade")
+            assert cancel.wait(20)
+        raise audio.Cancelled("Operação cancelada.")
+
+    monkeypatch.setattr(audio, "save", slow)
+    separated.save()
+    wait(loop, lambda: list(output.iterdir()))
+    close(loop, separated, context)
+    assert not list(output.iterdir()) and not list(work.iterdir())
+
+
+# -- de verdade, com o ffmpeg e o outro processo -------------------------------
+@needs_ffmpeg
+def test_whole_flow_with_ffmpeg_and_the_other_process(
+    make_page, loop, song, ready, context, output, heard, work, monkeypatch
+):
+    monkeypatch.undo()  # volta a gravação de verdade; o que toca som continua trocado abaixo
+    monkeypatch.setattr(catalog, "CHOSEN", MODEL)
+    monkeypatch.setattr(tempfile, "tempdir", str(work))
+    monkeypatch.setattr(dialogs, "ask_directory", lambda *_: str(output))
+    for name in ("_play", "_stop_playing"):
+        monkeypatch.setattr(ui, name, lambda *_: None)
+    page = make_page()
+    choose(loop, page, song)
+    try_excerpt(loop, page)
+    page.whole_button.click()
+    finish(loop, page)
+    page.save_button.click()
+    finish(loop, page)
+    assert sorted(path.name for path in output.iterdir()) == [REST, VOICE]
+    separate = functools.partial(logic.separate, target=stuck_process)
+    monkeypatch.setattr(logic, "separate", separate)
+    choose(loop, page, song)
+    page.test_button.click()
+    wait(loop, lambda: page.job.status.block == 1)
+    assert multiprocessing.active_children()
+    close(loop, page, context)
+    assert not multiprocessing.active_children() and not list(work.iterdir())

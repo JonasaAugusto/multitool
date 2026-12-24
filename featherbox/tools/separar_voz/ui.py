@@ -7,6 +7,7 @@ import contextlib
 import importlib.util
 import logging
 import math
+import multiprocessing
 import threading
 import time
 from collections.abc import Callable, Coroutine, Iterator
@@ -684,3 +685,11 @@ class SeparationPage(ToolPage):
 def _delete(path: Path) -> None:
     with contextlib.suppress(OSError):  # ainda aberto: sai junto com a pasta
         path.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":  # python -m separar_voz.ui
+    multiprocessing.freeze_support()
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    context = StandaloneContext("separar_voz", models_dir=logic.default_models_dir())
+    raise SystemExit(run_page(SeparationPage, context, title="Separar voz e instrumental"))
