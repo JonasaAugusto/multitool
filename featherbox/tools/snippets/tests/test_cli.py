@@ -454,8 +454,8 @@ def test_generate_warns_about_danger_and_blanks(capsys, started):
     client = ChatOnly(_answer("Remove-Item -Recurse -Force <PASTA>"))
     assert cli.main(GENERATE, client) == 0
     out, err = capsys.readouterr()
-    assert out == "Remove-Item -Recurse -Force <PASTA>\n" and started == []
-    assert err.startswith("Risco ALTO") and "Preencha antes de rodar: <PASTA>" in err
+    assert out == "Remove-Item -Recurse -Force <PREENCHER_PASTA>\n" and started == []
+    assert err.startswith("Risco ALTO") and "Preencha antes de rodar: <PREENCHER_PASTA>" in err
 
 
 def test_generate_refuses_bad_replies_and_requests(capsys, tmp_path):
@@ -489,6 +489,19 @@ def test_generate_preview_is_what_would_be_sent(capsys, monkeypatch, personal):
     assert user["content"] == preview.out and system["content"] in preview.err
     assert GITHUB not in preview.out + preview.err
     assert ("ana@empresa.com.br" in preview.out) != personal
+
+
+def test_blanks_block_running_a_saved_command(library, typed, started, capsys):
+    typed.answer = "assumo o risco"
+    data = {"content": "Get-ChildItem <PREENCHER_PASTA>", "kind": "powershell", "tags": []}
+    library.add("snippets", {"title": "Com lacuna", **data})
+    client = ChatOnly(REPLY)
+    for extra in ([], ["--sem-revisao"]):
+        assert cli.main(["rodar", "com lacuna", *_data(library), *extra], client) == 1
+        assert "Preencha antes de rodar: <PREENCHER_PASTA>" in capsys.readouterr().err
+    assert not started and not typed.questions and not client.calls
+    assert cli.main(["revisar", "com lacuna", *_data(library)], client) == 0  # só não roda
+    assert "Preencha antes" in capsys.readouterr().err
 
 
 def test_there_is_no_option_to_generate_and_run(capsys):

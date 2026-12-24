@@ -116,6 +116,8 @@ def _review(args: argparse.Namespace, client: AIClient | None) -> int:
     command = logic.prepare_command(text)
     request = logic.review_request(shell, command)
     _warn_withheld(request)
+    if left := generate.remaining(command):
+        print(f"Preencha antes de rodar: {', '.join(left)}", file=sys.stderr)
     if args.ver_envio:
         show_sending(request.sending())
         return 0
@@ -239,6 +241,8 @@ def _run(args: argparse.Namespace, client: AIClient | None) -> int:
     if sys.platform != "win32":
         raise logic.SnippetError("A execução só funciona no Windows.")
     title, shell, text = _command(args)
+    if left := generate.remaining(text):
+        raise logic.SnippetError(f"Preencha antes de rodar: {', '.join(left)}. Nada foi executado.")
     folder = args.pasta.resolve() if args.pasta else None
     if folder and not folder.is_dir():
         raise logic.SnippetError(f"A pasta de trabalho não existe: {folder}")

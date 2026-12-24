@@ -690,7 +690,7 @@ def test_blanks_must_be_filled_before_running(qtbot, with_key, fake_deepseek, st
     page = with_key
     command = "Get-ChildItem <PASTA> -Recurse"
     card = _generate(qtbot, page, fake_deepseek, command, preencher=["<PASTA>"])
-    assert "Preencha antes de rodar: <PASTA>" in page.status.text()
+    assert "Preencha antes de rodar: <PREENCHER_PASTA>" in page.status.text()
     assert "lacunas a preencher" in card.banner.text()
     planned, build = [], runner.build_plan
     monkeypatch.setattr(runner, "build_plan", lambda *a: planned.append(a) or build(*a))
@@ -699,16 +699,18 @@ def test_blanks_must_be_filled_before_running(qtbot, with_key, fake_deepseek, st
         for run in (page.run_button, page.unreviewed_button):
             page.status.clear()
             run.click()
-            assert "Preencha antes de rodar: <PASTA>" in page.status.text()
+            assert "Preencha antes de rodar: <PREENCHER_PASTA>" in page.status.text()
         return planned == [] and page.dialog is None and not _previewing(page)
 
     assert refused()
     page.save_snippet()  # salvar não libera, nem abrir de novo
     assert refused()
-    page.new_snippet()
+    page = page.ctx.app.registry.page_class("snippets")(page.ctx)  # como ao reabrir o app
+    qtbot.addWidget(page)
     page.list.setCurrentRow(0)
-    assert page.content.toPlainText() == command and refused()
-    page.content.setPlainText(command.replace("<PASTA>", "C:\\dados"))
+    text = page.content.toPlainText()
+    assert text == command.replace("<PASTA>", "<PREENCHER_PASTA>") and refused()
+    page.content.setPlainText(text.replace("<PREENCHER_PASTA>", "C:\\dados"))
     page.run_button.click()
     assert len(planned) == 1 and _previewing(page) and started == []
 
@@ -744,7 +746,22 @@ def test_risky_generated_commands_warn_before_copying(
     assert len(answers.asked) == 3
     answers.value = True
     page.copy_button.click()
-    assert QGuiApplication.clipboard().text() == command
+    assert QGuiApplication.clipboard().text() == page.content.toPlainText() != "meu"
+
+
+def test_the_copy_question_survives_reopening(qtbot, make_page, answers):
+    page = make_page()
+    _fill(page, "Remove-Item -Recurse -Force pasta", title="Alto")
+    page.save_snippet()
+    page = page.ctx.app.registry.page_class("snippets")(page.ctx)
+    qtbot.addWidget(page)
+    QGuiApplication.clipboard().setText("meu")
+    page.list.setCurrentRow(0)
+    page.copy_button.click()
+    assert "risco ALTO" in answers.asked[-1] and QGuiApplication.clipboard().text() == "meu"
+    _fill(page, "echo oi", "cmd")
+    page.copy_button.click()
+    assert len(answers.asked) == 1 and QGuiApplication.clipboard().text() == "echo oi"
 
 
 def test_warnings_leave_with_the_generated_command(qtbot, with_key, fake_deepseek, answers):
@@ -755,8 +772,6 @@ def test_warnings_leave_with_the_generated_command(qtbot, with_key, fake_deepsee
     assert not card.result_box.isHidden()
     page.new_snippet()
     assert card.result_box.isHidden()
-    _fill(page, "Remove-Item -Recurse -Force minha")
-    page.copy()  # comando da própria pessoa: sem pergunta
     assert answers.asked == []
 
 

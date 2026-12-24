@@ -9,6 +9,7 @@ import pytest
 from featherbox_kit.ai import AIResponseError
 
 from .. import generate, logic, runner
+from .blank_cases import LEGITIMATE, WITH_BLANKS
 from .test_logic import GITHUB, ChatOnly
 
 LISTING = "Get-ChildItem -Path . -File | Sort-Object Length -Descending | Select-Object -First 5"
@@ -225,22 +226,55 @@ def test_missing_values_stay_as_visible_blanks():
     command = "Get-ChildItem <PASTA> -Recurse | Select-Object -First 5"
     for declared in (["<PASTA>"], []):  # a IA pode esquecer de declarar
         result = parsed(command, preencher=declared)
-        assert result.command == command and result.placeholders == ("<PASTA>",)
+        assert result.command == command.replace("<PASTA>", "<PREENCHER_PASTA>")
+        assert result.placeholders == ("<PREENCHER_PASTA>",)
         assert result.alerts == ()  # o ">" da lacuna não é gravação em arquivo
         assert result.needs_warning and "lacunas a preencher" in result.headline
-        assert generate.report_lines(result)[0] == "Preencha antes de rodar: <PASTA>"
+        assert generate.report_lines(result)[0] == "Preencha antes de rodar: <PREENCHER_PASTA>"
 
 
 def test_a_blank_does_not_hide_the_danger_around_it():
     result = parsed("Remove-Item -Recurse -Force <PASTA>", preencher=["<PASTA>"])
     assert result.assessment.risk == "alto"
     result = parsed("echo x > C:\\dados\\<NOME>.txt", shell="cmd")
-    assert result.assessment.risk == "medio" and result.placeholders == ("<NOME>",)
+    assert result.assessment.risk == "medio" and result.placeholders == ("<PREENCHER_NOME>",)
 
 
 def test_ordinary_redirection_is_not_a_blank():
     result = parsed("sort <entrada.txt >saida.txt", shell="cmd", preencher=["sort", "entrada.txt"])
     assert result.placeholders == ()
+
+
+@pytest.mark.parametrize("shell,command", LEGITIMATE)
+def test_legitimate_angle_brackets_never_block(shell, command):
+    assert generate.remaining(command) == ()
+
+
+@pytest.mark.parametrize("shell,command,declared,count", WITH_BLANKS)
+def test_blanks_are_known_by_the_text_alone(shell, command, declared, count):
+    result = parsed(command, shell=shell, preencher=declared)
+    assert len(result.placeholders) == count
+    assert generate.remaining(f"rem\n{result.command}") == result.placeholders
+
+
+def test_generated_markup_is_not_taken_for_blanks():
+    for command in (
+        "[xml]$x = '<CONFIG><PORTA>80</PORTA></CONFIG>'",
+        "Set-Content a.html '<BR><HR><P>oi</P>'",
+        "[regex]::Match($t, '(?<ANO>\\d{4})').Value",
+    ):
+        result = parsed(command)
+        assert result.command == command and result.placeholders == ()
+
+
+def test_copy_warning_without_the_generation():
+    assert generate.copy_warning(LISTING, "powershell") == ""
+    assert generate.copy_warning("del a.txt", "cmd") == ""  # risco médio
+    assert "risco ALTO" in generate.copy_warning("Remove-Item -Recurse -Force x", "powershell")
+    assert "Não avaliado" in generate.copy_warning("programa-desconhecido", "cmd")
+    assert "Não avaliado" in generate.copy_warning("dir " + "a" * 8_000, "cmd")
+    assert "Preencha" in generate.copy_warning("dir <PREENCHER_PASTA>", "cmd")
+    assert generate.copy_warning("format c:", logic.TEXT) == ""
 
 
 def test_invented_values_are_pointed_out():
@@ -261,8 +295,8 @@ def test_a_secret_never_returns_to_the_command():
     assert PASSWORD not in repr(result) and result.needs_warning
     # Um marcador alterado pela IA também precisa ser trocado.
     altered = mark.replace("SENHA", "SENHAS")
-    result = generate.parse(answer(f"echo {altered}", terminal="cmd"), request)
-    assert altered in result.placeholders
+    result = generate.parse(answer(f"mysql -p{altered}", terminal="cmd"), request)
+    assert result.command == "mysql -p<PREENCHER_VALOR>" and result.needs_warning
     result = generate.parse(answer("dir", terminal="cmd"), request)
     assert any("não usa este valor" in item for item in result.cautions)
 

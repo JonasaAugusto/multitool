@@ -156,7 +156,7 @@ class SnippetsPage(ToolPage):
         self.current_id: str | None = None
         self.dialog: ApprovalDialog | None = None
         self._request: object | None = None  # identifica a prévia ou a revisão em andamento
-        # O comando gerado que deu origem ao que está no editor, também depois de salvo.
+        # A geração que deu origem ao editor: guarda o risco dado pela IA enquanto a tela existir.
         self._origin: generate.Generated | None = None
         self._origins: dict[str, generate.Generated] = {}
         self._away = False
@@ -402,10 +402,10 @@ class SnippetsPage(ToolPage):
         self._copy_text(text, self._origin, self.kind.currentData())
 
     def _copy_text(self, text: str, origin: generate.Generated | None, kind: str) -> None:
-        """Copia. O que veio da geração e pede atenção é avisado antes."""
-        warning = generate.copy_warning(origin, text, kind) if origin is not None else ""
+        """Copia. Comando de risco alto, não avaliado ou com lacuna é avisado antes."""
+        warning = generate.copy_warning(text, kind, origin)
         if warning and not dialogs.confirm(
-            self, "Comando gerado pela IA", f"{warning}\n\nCopiar assim mesmo?", "Copiar"
+            self, "Confira antes de copiar", f"{warning}\n\nCopiar assim mesmo?", "Copiar"
         ):
             self.status.show_message("Nada foi copiado.", "warn")
             return
@@ -460,13 +460,11 @@ class SnippetsPage(ToolPage):
         """O comando da tela, pronto. É este objeto que vai à revisão, ao modal e ao terminal."""
         if self.dialog is not None or self.terminal.running:
             return None
-        if self._origin is not None:
-            left = generate.remaining(self._origin, self.content.toPlainText())
-            if left:
-                self.status.show_message(
-                    f"Preencha antes de rodar: {', '.join(left)}. Nada foi executado.", "warn"
-                )
-                return None
+        if left := generate.remaining(self.content.toPlainText()):
+            self.status.show_message(
+                f"Preencha antes de rodar: {', '.join(left)}. Nada foi executado.", "warn"
+            )
+            return None
         try:
             return runner.build_plan(self.kind.currentData(), self.content.toPlainText())
         except logic.SnippetError as error:
