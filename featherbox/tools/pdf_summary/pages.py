@@ -8,6 +8,7 @@ Usa multiprocessing com "spawn": o programa que chama precisa da guarda
 
 from __future__ import annotations
 
+import io
 import re
 import signal
 import tempfile
@@ -21,6 +22,7 @@ from typing import Any
 
 from featherbox_kit import inference, processes
 from featherbox_kit.ocr import layout, runner
+from featherbox_kit.quotes import find_quote
 
 from . import logic
 from .logic import SummaryError
@@ -30,6 +32,7 @@ MAX_CHARS = 3_000_000
 PAGE_SECONDS = 45  # sem notícia por esse tempo, a página é dada como perdida
 MAX_BREAKS = 3  # páginas que podem travar ou derrubar a leitura antes de desistir das seguintes
 MIN_LETTERS = 200  # com menos que isso, imagem em metade da página é digitalização
+_HIGHLIGHT = (255, 214, 0)
 _MAX_SIDE = 20_000  # pixels: uma página fininha não vira uma tira sem fim
 _MAX_OBJECTS = 2000  # desenhos olhados por página à procura de imagem
 OCR_BATCH = 10  # imagens no disco ao mesmo tempo
@@ -254,6 +257,32 @@ def _read_batch(
                     raise
             done += 1
     return texts
+
+
+def render_page(
+    data: bytes, number: int, quote: str = "", *, width: int = 900
+) -> tuple[bytes, bool]:
+    """PNG da página e se o trecho foi destacado nela.
+
+    Página reconhecida por OCR não tem texto a localizar: vem sem destaque. O PDF não muda.
+    """
+    _check_size(data)
+    if number < 1 or width < 1:
+        raise SummaryError("Essa página não existe no PDF.")
+    found: list[tuple[bytes, bool] | None] = []
+
+    def on_message(kind: str, value: Any) -> None:
+        if kind == "image":
+            found.append(value)
+
+    task = {"job": "show", "data": data, "number": number, "quote": quote}
+    try:
+        _run(task | {"width": width, "pixels": MAX_PIXELS}, on_message, None)
+    except _Broken:
+        pass
+    if not found or found[0] is None:
+        raise SummaryError(f"Não foi possível desenhar a página {_number(number)}.")
+    return found[0]
 
 
 def _check_size(data: bytes) -> None:
@@ -521,4 +550,76 @@ def _image(page: Any, scale: float, pixels: int) -> Any:
         bitmap.close()
 
 
-_JOBS = {"read": _read, "draw": _draw}
+def _show(queue: Any, document: Any, task: dict[str, Any]) -> None:
+    import pypdfium2 as pdfium
+    from PIL import Image
+
+    number = task["number"]
+    if number > len(document):
+        raise _Refused("Essa página não existe no PDF.")
+    try:
+        page = document[number - 1]
+        try:
+            image = _image(page, task["width"] / max(page.get_width(), 1), task["pixels"])
+            boxes = _quote_boxes(page, task["quote"], image.size) if task["quote"] else []
+        finally:
+            page.close()
+    except (pdfium.PdfiumError, MemoryError, ValueError):
+        queue.put(("image", None))
+        return
+    for box in boxes:
+        area = image.crop(box)
+        image.paste(Image.blend(area, Image.new("RGB", area.size, _HIGHLIGHT), 0.4), box)
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG")
+    queue.put(("image", (buffer.getvalue(), bool(boxes))))
+
+
+def _quote_boxes(page: Any, quote: str, size: tuple[int, int]) -> list[tuple[int, int, int, int]]:
+    """Onde o trecho está na imagem, uma faixa por linha; vazio se ele não estiver na página."""
+    import ctypes
+
+    import pypdfium2.raw as pdfium_c
+
+    textpage = page.get_textpage()
+    try:
+        if textpage.count_chars() > MAX_CHARS:
+            return []
+        text = textpage.get_text_range()
+        match = find_quote(text, quote)
+        if match is None:
+            return []
+        # O pdfium conta em UTF-16 e tem uma lista própria de caracteres.
+        first, last = (
+            pdfium_c.FPDFText_GetCharIndexFromTextIndex(
+                textpage, len(text[:index].encode("utf-16-le", "surrogatepass")) // 2
+            )
+            for index in (match.start, match.end - 1)
+        )
+        count = last - first + 1
+        if first < 0 or count < 1 or textpage.get_text_range(first, count) != match.text:
+            return []  # melhor nenhum destaque do que um no lugar errado
+        boxes = []
+        for index in range(textpage.count_rects(first, count)):
+            left, bottom, right, top = textpage.get_rect(index)
+            corners = []
+            for x, y in ((left, top), (right, bottom)):
+                across, down = ctypes.c_int(), ctypes.c_int()
+                # Leva em conta a rotação e o recorte da página.
+                pdfium_c.FPDF_PageToDevice(page, 0, 0, *size, 0, x, y, across, down)
+                corners.append((across.value, down.value))
+            (x1, y1), (x2, y2) = corners
+            box = (
+                max(0, min(x1, x2) - 2),
+                max(0, min(y1, y2) - 2),
+                min(size[0], max(x1, x2) + 2),
+                min(size[1], max(y1, y2) + 2),
+            )
+            if box[0] < box[2] and box[1] < box[3]:
+                boxes.append(box)
+        return boxes
+    finally:
+        textpage.close()
+
+
+_JOBS = {"read": _read, "draw": _draw, "show": _show}
