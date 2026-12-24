@@ -54,6 +54,8 @@ except IconError as error:
     print(error)
 ```
 
+**Imagens dentro do SVG** precisam estar incorporadas a ele, em PNG ou JPEG.
+
 **SVG precisa da tela.** Quem desenha o SVG é o Qt, em `ui.render_svg`. Sem o PySide6, a entrada
 tem de ser uma imagem comum: PNG, JPG, WEBP, BMP, GIF ou TIFF, de até 60 megapixels.
 
