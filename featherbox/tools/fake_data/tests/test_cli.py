@@ -12,7 +12,7 @@ from featherbox_kit.ai import AIConnectionError, Usage
 from .. import cli, logic
 from ..generator import build_records
 from ..schema import parse_schema
-from .test_logic import REPLY, ChatOnly, answer
+from .test_logic import EMAIL, REPLY, ChatOnly, answer
 
 RECORDS = [{"nome": "Ana Exemplo"}, {"nome": "Bia Teste"}]
 PACKAGE = cli.__name__.rpartition(".")[0]
@@ -143,6 +143,7 @@ def test_standard_input_model_and_usage(monkeypatch, client, capsysbinary):
         ["-", "--anterior", "-"],
         [],
         ["x", "--esquema", "e.json"],
+        ["--esquema", "e.json", "--ver-envio"],
         ["x", "--quantidade", "mil"],
     ],
 )
@@ -206,3 +207,27 @@ def test_help_warns_about_sending(capsys):
     text = " ".join(capsys.readouterr().out.split())
     assert "só os nomes e tipos dos campos" in text and "enviados à DeepSeek" in text
     assert "DEEPSEEK_API_KEY" in text
+
+
+def test_preview_shows_only_names_and_types_and_sends_nothing(client, tmp_path, capsysbinary):
+    previous, target = tmp_path / "dados.json", tmp_path / "saida.json"
+    previous.write_bytes(logic.export(RECORDS, "json"))
+    target.write_text("meu")
+    args = [f"como {EMAIL}", "--anterior", str(previous), "--saida", str(target), "--ver-envio"]
+    for used in (client, None):  # sem cliente também não há chave
+        assert cli.main(args, used) == 0
+    out, err = (stream.decode("utf-8") for stream in capsysbinary.readouterr())
+    assert '"nome":"nome","tipo":"nome"' in out and "[[EMAIL-" in out
+    assert not any(text in out + err for text in ("Ana Exemplo", "Bia Teste", EMAIL))
+    assert "nada foi enviado" in err and "EMAIL 1" in err
+    assert not client.calls and target.read_text() == "meu"
+    assert cli.main([*args, "--sem-mascara"], client) == 0
+    assert EMAIL in capsysbinary.readouterr().out.decode("utf-8") and not client.calls
+
+
+def test_preview_is_what_goes(client, capsysbinary, monkeypatch):
+    monkeypatch.setattr("featherbox_kit.prompts.secrets.token_hex", lambda size: "a1" * size)
+    assert cli.main(["2 leads", "--ver-envio"], client) == 0
+    shown = capsysbinary.readouterr().out.decode("utf-8")
+    assert cli.main(["2 leads"], client) == 0
+    assert client.calls[0][0][1]["content"] == shown

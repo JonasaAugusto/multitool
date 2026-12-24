@@ -12,15 +12,20 @@ from pathlib import Path
 
 from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
-from featherbox_kit.cli_ai import add_ai, client_or_env, deepseek_client, show_usage
+from featherbox_kit.cli_ai import (
+    add_ai,
+    add_preview,
+    client_or_env,
+    deepseek_client,
+    show_sending,
+    show_usage,
+)
 from featherbox_kit.files import check_destination, same_file, saving_to
+from featherbox_kit.outgoing import sending
 
 from . import logic
 
 __all__ = ["deepseek_client", "main"]  # a tela avulsa (ui.py) usa o mesmo cliente
-
-# O arquivo de --anterior não guarda o pedido que o gerou, e a conversa precisa de um.
-_PREVIOUS_PROMPT = "Gere um conjunto de dados fictícios."
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -62,6 +67,7 @@ def _parser() -> argparse.ArgumentParser:
         "só os nomes e tipos dos campos são enviados",
     )
     add_ai(parser, "o pedido e, com --anterior, só os nomes e tipos dos campos")
+    add_preview(parser)
     cli.add_output(parser)
     return parser
 
@@ -100,22 +106,26 @@ def _warn(text: str) -> None:
     print(f"Aviso: {text}", file=sys.stderr)
 
 
-def _ask(args: argparse.Namespace, client: AIClient | None, previous: list) -> logic.Reply:
+def _ask(args: argparse.Namespace, client: AIClient | None, previous: list) -> logic.Reply | None:
+    """Faz o pedido. Com ``--ver-envio``, só o mostra e devolve None."""
     prompt = cli.read_text("-") if args.pedido == "-" else args.pedido
-    conversation = logic.Conversation(_PREVIOUS_PROMPT if previous else "", previous)
-    messages = logic.build_messages(prompt, conversation)
+    conversation = logic.Conversation(records=previous)
+    request = logic.build_request(prompt, conversation, personal=not args.sem_mascara)
+    if args.ver_envio:
+        show_sending(sending([request.messages], request.protected))
+        return None
     reply = asyncio.run(
         logic.generate(
             client_or_env(client),
             args.modelo,
-            messages,
+            request,
             conversation,
             count=args.quantidade,
             seed=args.semente,
         )
     )
     if args.uso:
-        show_usage(reply.usage)
+        show_usage(reply.usage, reply.model)
     if not reply.records:
         raise logic.FakeDataError(f"nenhum registro foi gerado. Resposta: {reply.message}")
     return reply
@@ -133,11 +143,14 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
     args = parser.parse_args(argv)
     if (args.pedido is None) == (args.esquema is None):
         parser.error("informe o pedido ou --esquema, um dos dois")
+    if args.esquema is not None and args.ver_envio:
+        parser.error("com --esquema nada é enviado; --ver-envio só vale para um pedido")
     if [args.pedido, args.anterior, args.esquema].count("-") > 1:
         parser.error("só um pode vir da entrada padrão: o pedido, --anterior ou --esquema")
 
     def action() -> None:
-        _check_destinations(args)
+        if not args.ver_envio:
+            _check_destinations(args)
         if args.quantidade is not None:
             logic.check_count(args.quantidade)
         if args.semente is not None:
@@ -149,6 +162,8 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
             reply = _from_schema(args, previous)
         else:
             reply = _ask(args, client, previous)
+        if reply is None:
+            return
         print(reply.message, file=sys.stderr)
         print(f"Semente: {reply.seed}", file=sys.stderr)
         for warning in reply.warnings:

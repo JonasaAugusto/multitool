@@ -79,7 +79,7 @@ class FakeDataPage(ToolPage):
             return
         text = self.prompt.toPlainText().strip()
         try:
-            messages = logic.build_messages(text, self.conversation)
+            request = logic.build_request(text, self.conversation)
             client = self.ctx.ai
             require_key(client)
         except (logic.FakeDataError, AIError) as error:
@@ -88,7 +88,7 @@ class FakeDataPage(ToolPage):
         self._set_busy(True)
         self.status.show_message("Gerando com a DeepSeek…", "busy")
         self.task = self.ctx.run_async(
-            logic.generate(client, self.ctx.ai_model, messages, self.conversation),
+            logic.generate(client, self.ctx.ai_model, request, self.conversation),
             lambda reply: self._done(text, reply),
             self._failed,
         )

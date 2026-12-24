@@ -105,19 +105,25 @@ from featherbox_kit.deepseek import DeepSeekClient
 client = DeepSeekClient(lambda: os.environ.get("DEEPSEEK_API_KEY", ""))
 conversation = logic.Conversation()
 for prompt in ("1000 clientes com nome e e-mail", "adicione a cidade"):
-    messages = logic.build_messages(prompt, conversation)
-    reply = await logic.generate(client, None, messages, conversation)
+    request = logic.build_request(prompt, conversation)
+    reply = await logic.generate(client, None, request, conversation)
     conversation.remember(prompt, reply)
 ```
+
+`request.messages` são as mensagens exatas do pedido. E-mail, CPF, CNPJ, telefone, CEP, cartão, chave
+Pix, senhas e chaves reconhecidos vão como marcadores (`[[EMAIL-1a2b-1]]`), e os valores voltam na
+resposta. `build_request(..., personal=False)` libera os dados pessoais, nunca as senhas e chaves.
+Nomes e endereços não são reconhecidos: mostre as mensagens antes de enviar.
 
 O segundo argumento de `generate` é o modelo; `None` usa o padrão do cliente. `count` vence a
 quantidade da IA, e `seed` fixa a semente. `reply.warnings` traz os avisos, e `reply.schema` e
 `reply.seed`, o que é preciso para repetir. `Conversation` guarda o primeiro pedido e o último
 conjunto; sem `remember`, cada pedido começa do zero.
 
-Pedido vazio ou grande demais levanta `FakeDataError` já em `build_messages`, antes do envio. Esquema
-inválido, resposta cortada ou com registros prontos também; JSON inválido e falha de conexão, de
-chave ou do serviço levantam `AIError`.
+Pedido vazio ou grande demais levanta `FakeDataError` já em `build_request`, antes do envio. Esquema
+inválido e resposta com registros prontos levantam `ReplyError`, que também é `FakeDataError`;
+resposta cortada, JSON inválido e falha de conexão, de chave ou do serviço levantam `AIError`. As
+respostas recusadas trazem em `usage` os tokens cobrados.
 
 ## Linha de comando
 
@@ -127,6 +133,9 @@ Com a DeepSeek e a chave na variável de ambiente `DEEPSEEK_API_KEY`:
 python -m fake_data.cli "clientes com nome e cidade" --quantidade 1000 --semente 7 --saida clientes.json --salvar-esquema esquema.json
 python -m fake_data.cli "adicione a coluna idade" --anterior clientes.json --formato csv --uso
 ```
+
+`--ver-envio` mostra o texto exato que sairia, já mascarado, e termina sem enviar nem exigir chave.
+`--sem-mascara` manda os dados pessoais como estão; senhas e chaves continuam mascaradas.
 
 Sem IA, sem chave e sem rede, a partir do esquema salvo:
 

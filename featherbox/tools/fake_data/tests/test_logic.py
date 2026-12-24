@@ -2,14 +2,23 @@ import asyncio
 import csv
 import io
 import json
+import re
 
 import pytest
 
-from featherbox_kit.ai import AIConnectionError, AIError, ChatResult, Usage
+from featherbox_kit.ai import (
+    AIConnectionError,
+    AIError,
+    AIResponseError,
+    ChatResult,
+    IncompleteError,
+    Usage,
+)
 
 from .. import logic
 from ..schema import TYPES, parse_schema, to_dict
 
+EMAIL = "maria.real@" + "empresa.com.br"
 FIELDS = [
     {"nome": "id", "tipo": "sequencia"},
     {"nome": "nome", "tipo": "nome"},
@@ -22,6 +31,7 @@ def answer(fields=FIELDS, **extra):
     return json.dumps({"mensagem": "Clientes.", "campos": fields, "nao_atendido": [], **extra})
 
 
+EMPTY = logic.Request([])
 REPLY = answer(FIELDS[:2], mensagem="Dois leads.", quantidade=2)
 
 
@@ -41,8 +51,8 @@ def ask(prompt, content, conversation=None, **options):
     """Um pedido completo; devolve a resposta e tudo o que foi enviado à IA."""
     conversation = conversation or logic.Conversation()
     client = ChatOnly(content)
-    messages = logic.build_messages(prompt, conversation)
-    reply = asyncio.run(logic.generate(client, None, messages, conversation, **options))
+    request = logic.build_request(prompt, conversation)
+    reply = asyncio.run(logic.generate(client, None, request, conversation, **options))
     sent = "\n".join(m["content"] for m in client.calls[0][0])
     conversation.remember(prompt, reply)
     return reply, sent
@@ -73,7 +83,7 @@ def test_quantity_of_the_user_wins():
 def test_bad_quantity_sends_nothing(count):
     client = ChatOnly(answer())
     with pytest.raises(logic.FakeDataError, match="10.000|a partir de 1"):
-        asyncio.run(logic.generate(client, None, [], count=count))
+        asyncio.run(logic.generate(client, None, EMPTY, count=count))
     assert not client.calls
 
 
@@ -204,15 +214,15 @@ def test_large_schema_is_refused_before_sending():
     reply, _ = ask("x", answer([{"nome": "x", "tipo": "opcao", "opcoes": choices}]))
     conversation = logic.Conversation("x", reply.records, reply.schema, reply.seed)
     with pytest.raises(logic.FakeDataError, match="nada foi enviado"):
-        logic.build_messages("mais", conversation)
+        logic.build_request("mais", conversation)
 
 
 def test_messages_isolate_everything_from_outside():
-    first = logic.build_messages("20 leads", logic.Conversation())
+    first = logic.build_request("20 leads").messages
     assert [m["role"] for m in first] == ["system", "user"]
     nonce = first[1]["content"].split(">", 1)[0].rpartition("-")[2]
     assert len(nonce) == 16 and f"-{nonce}>" in first[0]["content"]
-    second = logic.build_messages("mais", start(3))
+    second = logic.build_request("mais", start(3)).messages
     assert [m["role"] for m in second] == ["system", "user", "user"]
     assert "<esquema-atual-" in second[1]["content"] and "<pedido-inicial-" in second[1]["content"]
     assert "manter" not in second[1]["content"]
@@ -230,7 +240,7 @@ def test_example_of_the_instructions_is_a_valid_schema():
 @pytest.mark.parametrize("prompt", ["", "   ", "x" * (logic.MAX_PROMPT_CHARS + 1)])
 def test_rejects_bad_prompt(prompt):
     with pytest.raises(logic.FakeDataError):
-        logic.build_messages(prompt, logic.Conversation())
+        logic.build_request(prompt, logic.Conversation())
 
 
 @pytest.mark.parametrize("data", [[], "x", {}, {"campos": "x"}, {"campos": {}}])
@@ -265,15 +275,90 @@ def test_csv_escapes_formulas_and_nested():
 
 
 def test_truncated_reply_has_hint():
-    with pytest.raises(logic.FakeDataError, match="menos campos"):
-        asyncio.run(logic.generate(ChatOnly('{"campos": [', finish_reason="length"), "m", []))
+    client = ChatOnly('{"campos": [', Usage(10, 5, 15), "length")
+    with pytest.raises(IncompleteError, match="Peça menos campos") as caught:
+        asyncio.run(logic.generate(client, "m", EMPTY))
+    assert caught.value.usage == Usage(10, 5, 15)
+    client = ChatOnly('{"campos": [', finish_reason="content_filter")
+    with pytest.raises(IncompleteError) as caught:
+        asyncio.run(logic.generate(client, "m", EMPTY))
+    assert "menos campos" not in str(caught.value)
+
+
+def test_refused_reply_still_tells_the_tokens():
+    with pytest.raises(AIResponseError, match="formato esperado") as caught:
+        asyncio.run(logic.generate(ChatOnly('{"x": 1}', Usage(10, 5, 15)), None, EMPTY))
+    assert caught.value.usage == Usage(10, 5, 15) and isinstance(caught.value, logic.FakeDataError)
+
+
+class Echo(ChatOnly):
+    """Devolve, na mensagem e numa opção, o marcador que recebeu; ``change`` pode estragá-lo."""
+
+    def __init__(self, change=lambda mark: mark):
+        super().__init__("")
+        self.change = change
+
+    async def chat(self, messages, **options):
+        mark = self.change(re.findall(r"\[\[[A-Z]+-\w+-\d+\]\]", messages[-1]["content"])[-1])
+        fields = [{"nome": "contato", "tipo": "opcao", "opcoes": [mark]}]
+        content = answer(fields, mensagem=f"Usei {mark}.", quantidade=3)
+        self.result = ChatResult(content, model="deepseek-flash")
+        return await super().chat(messages, **options)
+
+
+def test_personal_data_goes_as_a_marker_and_comes_back():
+    request = logic.build_request(f"clientes como {EMAIL}")
+    assert EMAIL not in str(request.messages) and request.protected[0].counts == {"EMAIL": 1}
+    reply = asyncio.run(logic.generate(Echo(), None, request))
+    assert reply.message == f"Usei {EMAIL}." and reply.model == "deepseek-flash"
+    # O valor volta, mas o gerador continua sem usar domínio de verdade.
+    assert reply.records[0]["contato"] == "maria.real@example.com"
+    assert not any("entendeu" in text or "marcador" in text for text in reply.warnings)
+    assert EMAIL in str(logic.build_request(EMAIL, personal=False).messages)
+
+
+def test_secrets_are_masked_even_without_the_personal_mask():
+    secret = "sk-" + "a1B2" * 8
+    request = logic.build_request(f"clientes, chave {secret}", personal=False)
+    assert secret not in str(request.messages) and request.protected
+
+
+def test_altered_marker_is_a_warning():
+    reply = asyncio.run(
+        logic.generate(Echo(str.lower), None, logic.build_request(f"clientes como {EMAIL}"))
+    )
+    assert "alterou o marcador" in reply.warnings[0] and len(reply.records) == 3
+
+
+def test_adjustment_masks_the_first_prompt_and_the_texts_of_the_schema():
+    phone = "11 98765-" + "4321"
+    fields = [
+        {"nome": "fone", "tipo": "opcao", "opcoes": [phone]},
+        {"nome": "codigo", "tipo": "inteiro", "minimo": 11987654321, "maximo": 11987654399},
+    ]
+    conversation = logic.Conversation()
+    ask(f"fale com {EMAIL}", answer(fields), conversation)
+    before = conversation.records
+    request = logic.build_request("mais 1", conversation)
+    sent = str(request.messages)
+    assert EMAIL not in sent and phone not in sent and "11987654321" in sent
+    # A IA devolve o esquema como o recebeu: tudo é reconhecido como igual e mantido.
+    schema = json.loads(sent_schema(request))
+    client = ChatOnly(answer(schema["campos"], quantidade=11))
+    reply = asyncio.run(logic.generate(client, None, request, conversation))
+    assert reply.records[:10] == before and len(reply.records) == 11
+
+
+def sent_schema(request):
+    text = request.messages[1]["content"]
+    return text[text.index("{") : text.rindex("}") + 1]
 
 
 def test_generate_with_any_client():
     client = ChatOnly(REPLY, Usage(10, 5, 15))
-    messages = logic.build_messages("2 leads", logic.Conversation())
-    reply = asyncio.run(logic.generate(client, None, messages))
-    assert client.calls == [(messages, None, True, {})]
+    request = logic.build_request("2 leads")
+    reply = asyncio.run(logic.generate(client, None, request))
+    assert client.calls == [(request.messages, None, True, {})]
     assert [r["id"] for r in reply.records] == [1, 2]
     assert reply.message == "Dois leads." and reply.usage == Usage(10, 5, 15)
 
@@ -281,7 +366,7 @@ def test_generate_with_any_client():
 @pytest.mark.parametrize("content", ["{}", "[]", "null"])
 def test_empty_json_keeps_the_message_of_the_tool(content):
     with pytest.raises(logic.FakeDataError, match="formato esperado"):
-        asyncio.run(logic.generate(ChatOnly(content), None, []))
+        asyncio.run(logic.generate(ChatOnly(content), None, EMPTY))
 
 
 def test_other_ai_errors_pass_through():
@@ -290,9 +375,9 @@ def test_other_ai_errors_pass_through():
             raise AIConnectionError("Sem conexão.")
 
     with pytest.raises(AIConnectionError, match="Sem conexão"):
-        asyncio.run(logic.generate(Offline(), None, []))
+        asyncio.run(logic.generate(Offline(), None, EMPTY))
     with pytest.raises(AIError, match="JSON válido"):
-        asyncio.run(logic.generate(ChatOnly("não é json"), None, []))
+        asyncio.run(logic.generate(ChatOnly("não é json"), None, EMPTY))
 
 
 def test_exported_json_can_be_loaded_again():
