@@ -12,6 +12,7 @@ import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from .model import FORMATS, MAX_DEPTH, MAX_NODES, DataError, Moment, Notice, Number, Value
@@ -545,11 +546,222 @@ def _render_csv(value: Value, options: WriteOptions, out: _Output) -> None:
         out.write((line or '""') + "\r\n")  # linha vazia seria ignorada na leitura
 
 
+# XML
+
+_XML_BLANK = " \t\r\n"
+_XML_ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+_XML_START = (
+    "A-Z_a-z\xc0-\xd6\xd8-\xf6\xf8-\u02ff\u0370-\u037d\u037f-\u1fff\u200c\u200d"
+    "\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd"
+)
+_XML_NAME = re.compile(rf"[{_XML_START}][{_XML_START}\-.0-9\xb7\u0300-\u036f\u203f\u2040]*")
+_XML_RESERVED = ("http://www.w3.org/XML/1998/namespace", "http://www.w3.org/2000/xmlns/")
+
+
+@lru_cache(maxsize=1024)
+def _is_xml_name(name: str) -> bool:
+    """A norma, com o expat por cima: ele ainda recusa algumas letras aceitas desde 2008."""
+    from xml.parsers import expat
+
+    if not _XML_NAME.fullmatch(name):
+        return False
+    try:
+        expat.ParserCreate("utf-8").Parse(f"<{name}/>".encode(), True)
+    except expat.ExpatError:
+        return False
+    return True
+
+
+def _declared(value: Value) -> frozenset[str]:
+    """Prefixos de namespace que o próprio elemento declara em ``@xmlns:prefixo``."""
+    if not isinstance(value, dict):
+        return frozenset()
+    names = ((key.removeprefix("@xmlns:"), item) for key, item in value.items())
+    return frozenset(
+        name
+        for name, item in names
+        if f"@xmlns:{name}" in value
+        and isinstance(item, str)
+        and item
+        and item not in _XML_RESERVED
+        and not name.lower().startswith("xml")
+        and _is_xml_name(name)
+    )
+
+
+class _XmlAdapter(_TextAdapter):
+    """Segue a convenção do leitor: ``@nome`` é atributo, ``#text`` é texto, lista se repete."""
+
+    def root(self, value: Value) -> Value:
+        if isinstance(value, dict) and len(value) == 1:
+            [(name, item)] = value.items()
+            if not isinstance(item, list) and self._is_name(name, _declared(item)):
+                self._path.append(name)
+                return {name: self._element(item, frozenset(), False)}
+        message = 'O XML precisa de um único elemento raiz: o conteúdo foi para o elemento "raiz"'
+        self.note("elemento-raiz", message)
+        return {"raiz": self._element(value, frozenset(), False)}
+
+    def text(self, text: str) -> str:
+        if _XML_ILLEGAL.search(text):
+            raise self.refuse("Caractere de controle, que o XML não aceita")
+        return super().text(text)
+
+    def empty(self) -> str:
+        self.note("nulo-vazio", "Nulo virou vazio, igual a um texto vazio", loss=True)
+        return ""
+
+    def _is_name(self, name: str, prefixes: frozenset[str]) -> bool:
+        prefix, colon, local = name.rpartition(":")
+        return _is_xml_name(local) and (not colon or prefix in prefixes)
+
+    def _is_attribute(self, key: str, item: Value, prefixes: frozenset[str], own: Any) -> bool:
+        if not key.startswith("@") or isinstance(item, dict | list):
+            return False
+        name = key[1:]
+        if name.startswith("xmlns:"):
+            return name[6:] in own
+        if name == "xmlns":
+            return isinstance(item, str) and item not in _XML_RESERVED
+        return self._is_name(name, prefixes | {"xml"})
+
+    def _element(
+        self, value: Value, prefixes: frozenset[str], preserve: bool, label: str | None = None
+    ) -> Value:
+        """O elemento como o leitor o devolve. ``label``: nome original, que não cabe no XML."""
+        result: dict[str, Value] = {} if label is None else {"@nome": label}
+        is_list = isinstance(value, list)
+        if is_list:
+            if value:
+                value = {"item": value}
+            else:
+                self.note("lista-vazia", "Lista vazia virou elemento vazio", loss=True)
+                return result or ""
+        if not isinstance(value, dict):
+            text = self.scalar(value)
+            if not result:
+                return text
+            return {**result, "#text": text} if text else result
+        self._check_depth()
+        if not value:
+            self.note("objeto-vazio", "Objeto vazio virou elemento vazio", loss=True)
+            return result or ""
+        own = _declared(value)
+        prefixes |= own
+        if not isinstance(value.get("@xml:space", []), dict | list):
+            preserve = value["@xml:space"] == "preserve"
+        text = None
+        order: list[str] = []  # chaves originais, na ordem em que saem
+        children: dict[str, list[tuple[str, Value]]] = {}
+        for key, item in value.items():
+            if not is_list:  # o caminho dos avisos é o do dado original, sem o "item"
+                self._path.append(key)
+            if key not in result and self._is_attribute(key, item, prefixes, own):
+                result[key] = self.scalar(item)
+                order.append(key)
+            elif key == "#text" and not isinstance(item, dict | list):
+                text = self.scalar(item)
+            else:
+                self._children(key, item, prefixes, preserve, children)
+            if not is_list:
+                self._path.pop()
+        for name, items in children.items():
+            result[name] = items[0][1] if len(items) == 1 else [item for _, item in items]
+            order += dict.fromkeys(key for key, _ in items)
+        if text is not None:
+            order.append("#text")
+        if order != list(value):
+            self.note("ordem-chaves", _ORDER)
+        return self._with_text(result, text, bool(children) and not preserve)
+
+    def _children(
+        self,
+        key: str,
+        item: Value,
+        prefixes: frozenset[str],
+        preserve: bool,
+        children: dict[str, list[tuple[str, Value]]],
+    ) -> None:
+        items = item if isinstance(item, list) and item else [item]
+        name, label = key, None
+        if not all(self._is_name(key, prefixes | _declared(each)) for each in items):
+            message = 'Nome que o XML não aceita foi para o atributo "nome" de um elemento "campo"'
+            self.note("nome-invalido", message)
+            name, label = "campo", self.text(key)
+        if items is item and len(items) == 1:
+            message = "Lista com um item só virou elemento único: na volta, não será lista"
+            self.note("lista-unica", message, loss=True)
+        found = children.setdefault(name, [])
+        for index, each in enumerate(items):
+            if items is item:
+                self._path.append(index)
+            if isinstance(each, list) and (each or items is item):
+                self.note("lista-em-lista", 'Lista dentro de lista virou elementos "item"')
+            found.append((key, self._element(each, prefixes, preserve, label)))
+            if items is item:
+                self._path.pop()
+
+    def _with_text(self, result: dict[str, Value], text: str | None, strip: bool) -> Value:
+        if text is None:
+            return result
+        if not text or strip and not text.strip(_XML_BLANK):
+            self._path.append("#text")
+            self.note("texto-em-branco", "Texto vazio ou só com espaços descartado", loss=True)
+            self._path.pop()
+            return result or ""
+        if result:
+            result["#text"] = text
+            return result
+        self.note("so-texto", 'Objeto só com "#text" virou texto simples')
+        return text
+
+
+def _render_xml(value: Value, options: WriteOptions, out: _Output) -> None:
+    out.write('<?xml version="1.0" encoding="UTF-8"?>\n')
+    [(name, item)] = value.items()
+    _xml_element(name, item, "\n" + " " * options.indent if options.indent else "", 0, out)
+    out.write("\n")
+
+
+def _xml_element(name: str, value: Value, indent: str, level: int, out: _Output) -> None:
+    if isinstance(value, str):
+        value = {"#text": value}
+    attributes = [key for key in value if key.startswith("@")]
+    text = value.get("#text", "")
+    children = [key for key in value if not key.startswith("@") and key != "#text"]
+    if text or value.get("@xml:space") == "preserve":
+        indent = ""  # aqui dentro, o recuo faria parte do texto
+    out.write(f"<{name}")
+    for key in attributes:
+        out.write(f' {key[1:]}="{_xml_escape(value[key], _XML_IN_ATTRIBUTE)}"')
+    if not text and not children:
+        out.write("/>")
+        return
+    out.write(">" + _xml_escape(text, _XML_IN_TEXT))
+    for key in children:
+        items = value[key] if isinstance(value[key], list) else [value[key]]
+        for item in items:
+            out.write(indent and indent + indent[1:] * level)
+            _xml_element(key, item, indent, level + 1, out)
+    if children and indent:
+        out.write("\n" + indent[1:] * level)
+    out.write(f"</{name}>")
+
+
+_XML_IN_TEXT = {"&": "&amp;", "<": "&lt;", ">": "&gt;", "\r": "&#13;"}
+_XML_IN_ATTRIBUTE = {**_XML_IN_TEXT, '"': "&quot;", "\t": "&#9;", "\n": "&#10;"}
+
+
+def _xml_escape(text: str, codes: dict[str, str]) -> str:
+    return text.translate(str.maketrans(codes))
+
+
 _ADAPTERS: dict[str, Callable[[WriteOptions], Any]] = {
     "json": _JsonAdapter,
     "yaml": _YamlAdapter,
     "toml": _TomlAdapter,
     "csv": _CsvAdapter,
+    "xml": _XmlAdapter,
 }
 
 _RENDERERS: dict[str, Callable[[Value, WriteOptions, _Output], None]] = {
@@ -557,4 +769,5 @@ _RENDERERS: dict[str, Callable[[Value, WriteOptions, _Output], None]] = {
     "yaml": _render_yaml,
     "toml": _render_toml,
     "csv": _render_csv,
+    "xml": _render_xml,
 }

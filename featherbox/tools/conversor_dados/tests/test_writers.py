@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import tomllib
+from xml.parsers import expat
 
 import pytest
 import yaml
@@ -350,3 +351,127 @@ def test_csv_list_inside_an_object_loses_the_name_with_a_notice():
 )
 def test_csv_other_shapes_are_refused_with_the_reason(value, message):
     assert message in fails(value, "csv")
+
+
+# XML
+
+
+def body(value, **options):
+    """O XML em uma linha só, sem a declaração."""
+    result = text(value, "xml", indent=0, **options)
+    declaration = '<?xml version="1.0" encoding="UTF-8"?>\n'
+    assert result.startswith(declaration)
+    return result.removeprefix(declaration).rstrip("\n")
+
+
+def same_xml(value):
+    """O nosso leitor devolve o mesmo valor, com e sem recuo."""
+    for indent in (0, 2):
+        assert read(text(value, "xml", indent=indent), "xml").value == value
+    return notices(value, "xml") == {}
+
+
+def test_xml_layout_attributes_and_lists():
+    value = {"loja": {"@id": "1", "item": [{"@cor": "azul", "#text": "a"}, "b"], "fim": ""}}
+    assert text(value, "xml") == (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<loja id="1">\n'
+        '  <item cor="azul">a</item>\n  <item>b</item>\n  <fim/>\n</loja>\n'
+    )
+    assert same_xml(value)
+
+
+def test_xml_escapes_text_and_attributes():
+    risky = "</a>&amp;<b x='1' y=\"2\">]]>\r\n\t fim \r"
+    value = {"a": {"@x": risky, "#text": risky}}
+    assert same_xml(value)
+    seen = []
+    parser = expat.ParserCreate()
+    parser.buffer_text = True
+    parser.StartElementHandler = lambda name, attributes: seen.append((name, attributes))
+    parser.CharacterDataHandler = seen.append
+    parser.Parse(body(value).encode(), True)
+    assert "".join(seen[1:]) == risky and seen[0] == ("a", {"x": risky})
+
+
+def test_xml_text_beside_elements_gets_no_indentation():
+    assert same_xml({"a": {"b": {"c": "1"}, "#text": " x "}})
+    assert same_xml({"a": {"@xml:space": "preserve", "b": {"c": ["1", "2"]}, "#text": "  "}})
+
+
+def test_xml_null_is_an_empty_element_with_loss():
+    assert body({"a": {"b": None, "@c": None}}) == '<a c=""><b/></a>'
+    assert notices({"a": {"b": None}}, "xml") == {"nulo-vazio": (True, 1, "a.b")}
+
+
+def test_xml_types_become_text():
+    value = {"a": {"i": BIG, "d": PRICE, "b": False, "dia": DAY, "n": Number("inf", False)}}
+    assert body(value) == (
+        "<a><i>12345678901234567890123</i><d>1.10</d><b>false</b><dia>2026-12-23</dia><n>inf</n></a>"
+    )
+    assert notices(value, "xml") == {
+        "tipo-texto": (False, 3, "a.i, a.d, a.b"),
+        "data-texto": (True, 1, "a.dia"),
+        "nao-numero": (True, 1, "a.n"),
+    }
+
+
+@pytest.mark.parametrize("value", [["1", "2"], "x", {"a": "1", "b": "2"}, {"a": ["1", "2"]}])
+def test_xml_without_a_single_root_uses_raiz(value):
+    assert body(value).startswith("<raiz>")
+    assert notices(value, "xml") == {"elemento-raiz": (False, 1, "")}
+
+
+def test_xml_invalid_names_go_to_an_attribute():
+    value = {"a": {"preço médio": "1", "1a": ["2", "3"], "preço": "4", "": {"@nome": "5"}}}
+    assert body(value) == (
+        '<a><campo nome="preço médio">1</campo><campo nome="1a">2</campo><campo nome="1a">3</campo>'
+        '<campo nome=""><campo nome="@nome">5</campo></campo><preço>4</preço></a>'
+    )
+    assert notices(value, "xml") == {
+        "nome-invalido": (False, 4, 'a."preço médio", a.1a, a."", a."".@nome'),
+        "ordem-chaves": (False, 1, "a"),
+    }
+
+
+@pytest.mark.parametrize("name", ["a><b", "a b='1'", "x:y", "a:b:c", "xmlns:x", "-a", "@a b", "ﬀ:"])
+def test_xml_name_cannot_inject_markup_or_undeclared_prefix(name):
+    value = {"r": {name: "1", "ok": "2"}}
+    assert read(text(value, "xml"), "xml").value == {
+        "r": {"campo": {"@nome": name, "#text": "1"}, "ok": "2"}
+    }
+    assert list(notices(value, "xml")) == ["nome-invalido"]
+
+
+def test_xml_keeps_declared_namespaces():
+    value = {
+        "n:a": {"@xmlns:n": "urn:n", "@xmlns": "urn:d", "n:b": {"@n:c": "1", "@xml:lang": "pt"}}
+    }
+    assert same_xml(value)
+    assert "campo" in body({"a": {"@xmlns:n": "", "b": "1"}})
+
+
+def test_xml_empty_and_nested_lists():
+    value = {"a": {"v": [], "o": {}, "m": [["1", "2"], []], "u": ["x"]}}
+    assert body(value) == "<a><v/><o/><m><item>1</item><item>2</item></m><m/><u>x</u></a>"
+    assert notices(value, "xml") == {
+        "lista-vazia": (True, 2, "a.v, a.m[1]"),
+        "objeto-vazio": (True, 1, "a.o"),
+        "lista-em-lista": (False, 2, "a.m[0], a.m[1]"),
+        "lista-unica": (True, 1, "a.u"),
+    }
+    assert body([["1", None]]) == "<raiz><item><item>1</item><item/></item></raiz>"
+    assert notices([["1", None]], "xml")["nulo-vazio"] == (True, 1, "[0][1]")
+
+
+def test_xml_text_key_alone_blank_or_out_of_order():
+    assert body({"a": {"#text": "x"}}) == "<a>x</a>"
+    assert notices({"a": {"#text": "x"}}, "xml") == {"so-texto": (False, 1, "a")}
+    blank = {"a": {"b": "1", "#text": " \n"}}
+    assert notices(blank, "xml") == {"texto-em-branco": (True, 1, "a.#text")}
+    assert notices({"a": {"#text": "x", "@b": "1"}}, "xml") == {"ordem-chaves": (False, 1, "a")}
+
+
+@pytest.mark.parametrize("char", ["\x00", "\x0b", "\x1f", "\ufffe"])
+def test_xml_control_character_is_refused_with_the_path(char):
+    assert "a.b[1]" in fails({"a": {"b": ["x", char]}}, "xml")
+    assert "XML não aceita" in fails({"a": {char: "x"}}, "xml")
