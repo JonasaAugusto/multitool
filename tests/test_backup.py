@@ -426,7 +426,10 @@ def test_auto_backup_groups_changes(make_services):
     async def scenario():
         for _ in range(5):
             auto.request()
-        await asyncio.sleep(0.5)
+        async with asyncio.timeout(30):  # máquina lenta: espera o envio, e não o relógio
+            while not results:
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0.2)  # um segundo envio apareceria aqui
 
     asyncio.run(scenario())
     assert results == [True]
