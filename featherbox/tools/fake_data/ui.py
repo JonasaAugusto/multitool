@@ -338,9 +338,9 @@ class FakeDataPage(ToolPage):
             item.setEnabled(free and bool(records))
         self.save_schema_button.setEnabled(free and bool(records))
         self.open_button.setEnabled(free)
-        schema = self.conversation.schema
+        schema = self.conversation.current_schema()
         self.schema_view.setPlainText(
-            logic.dump_schema(schema, self.conversation.seed) if records and schema else ""
+            logic.dump_schema(schema, self.conversation.seed) if schema else ""
         )
         note = (
             "Atenção: neste ajuste, há valores mantidos do conjunto anterior. O esquema sozinho "
@@ -363,7 +363,7 @@ class FakeDataPage(ToolPage):
     # --- Esquema ---
 
     def save_schema(self) -> None:
-        schema = self.conversation.schema
+        schema = self.conversation.current_schema()
         if schema is None or self._working():
             return
         data = logic.dump_schema(schema, self.conversation.seed).encode("utf-8")

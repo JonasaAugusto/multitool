@@ -367,6 +367,7 @@ def test_adjusted_set_warns_that_the_schema_is_not_enough(loop, make_page, fake_
     assert page.schema_note.isHidden()
     fake_deepseek.reply = answer(FIELDS[:2], quantidade=8)
     send(loop, page, "mais 3")
+    assert "manter" not in page.schema_view.toPlainText()  # sem o conjunto anterior, não vale
     assert "não os repete" in page.schema_note.text() and not page.schema_note.isHidden()
     page.generate_again()
     finish(loop, page)
