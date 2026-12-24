@@ -290,3 +290,84 @@ def test_reply_without_fields_keeps_the_current_set(loop, make_page, fake_deepse
     assert page.conversation.records is before and page.table.rowCount() == 5
     assert "o conjunto anterior foi mantido" in page.ai.status.text()
     assert "Só gero dados." in page.ai.status.text()
+
+
+def test_saved_schema_gives_the_same_data_without_a_key(
+    loop, make_page, fake_deepseek, tmp_path, monkeypatch
+):
+    page = make_page()
+    page.seed.setText("7")
+    fake_deepseek.reply = answer(quantidade=300)
+    send(loop, page, "300 clientes")
+    before, shown = page.conversation.records, page.schema_view.toPlainText()
+    assert '"semente": 7' in shown and '"quantidade": 300' in shown and '"email"' in shown
+    target = tmp_path / "esquema.json"
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: str(target))
+    page.save_schema_button.click()
+    assert target.read_text("utf-8") == shown
+
+    page.reset()
+    assert not page.schema_view.toPlainText() and not page.save_schema_button.isEnabled()
+    other = make_page(key="")
+    monkeypatch.setattr(dialogs, "ask_open_paths", lambda *a, **k: [target])
+    for current in (page, other):
+        current.count.setText("5")  # valem a quantidade e a semente do arquivo
+        current.open_button.click()
+        finish(loop, current)
+        assert current.conversation.records == before and not current.count.text()
+        assert "esquema.json" in current.schema_status.text()
+    assert len(fake_deepseek.requests) == 1
+
+    # O ajuste continua a partir do esquema aberto.
+    fake_deepseek.reply = answer([*FIELDS, {"nome": "uf", "tipo": "uf"}])
+    send(loop, page, "adicione a uf")
+    assert [r["email"] for r in page.conversation.records] == [r["email"] for r in before]
+
+
+def test_canceled_save_leaves_nothing_behind(loop, make_page, fake_deepseek, monkeypatch):
+    page = make_page()
+    fake_deepseek.reply = REPLY
+    send(loop, page, "2 leads")
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: "")
+    page.save_schema_button.click()
+    assert page.ctx.app.trash.count_pending() == 0 and page.schema_status.isHidden()
+
+
+@pytest.mark.parametrize(
+    "content,expected",
+    [
+        (b"[", "JSON válido"),
+        (b"\xff\xfe\x00", "UTF-8"),
+        (b" " * 1_000_001, "1 MB"),
+        (b'{"campos": []}', ""),
+        (None, "ler o arquivo"),
+    ],
+    ids=["json", "codificacao", "tamanho", "sem-campos", "ausente"],
+)
+def test_bad_schema_file_keeps_the_current_set(
+    loop, make_page, fake_deepseek, tmp_path, content, expected
+):
+    page = make_page()
+    fake_deepseek.reply = REPLY
+    send(loop, page, "2 leads")
+    before = page.conversation.records
+    path = tmp_path / "esquema.json"
+    if content is not None:
+        path.write_bytes(content)
+    page.open_schema(path)
+    finish(loop, page)
+    assert expected in page.status.text() and page.status.property("level") == "error"
+    assert page.conversation.records is before
+
+
+def test_adjusted_set_warns_that_the_schema_is_not_enough(loop, make_page, fake_deepseek):
+    page = make_page()
+    fake_deepseek.reply = answer(FIELDS[:2], quantidade=5)
+    send(loop, page, "5 clientes")
+    assert page.schema_note.isHidden()
+    fake_deepseek.reply = answer(FIELDS[:2], quantidade=8)
+    send(loop, page, "mais 3")
+    assert "não os repete" in page.schema_note.text() and not page.schema_note.isHidden()
+    page.generate_again()
+    finish(loop, page)
+    assert page.schema_note.isHidden()

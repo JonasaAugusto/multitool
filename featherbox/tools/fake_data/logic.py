@@ -13,6 +13,7 @@ import re
 import secrets
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 from featherbox_kit.ai import AIClient, AIResponseError, IncompleteError, Usage, parse_json
@@ -486,6 +487,23 @@ def load_schema(text: str) -> tuple[Schema, int | None]:
     schema = parse_schema(data)
     seed = data.get("semente")
     return schema, None if seed is None else check_seed(seed)
+
+
+def open_schema(path: Path) -> Reply:
+    """Gera as linhas de um arquivo de ``dump_schema``, com a quantidade e a semente dele."""
+    try:
+        with path.open("rb") as file:
+            data = file.read(MAX_SCHEMA_FILE + 1)
+    except OSError as error:
+        raise FakeDataError("Não foi possível ler o arquivo de esquema.") from error
+    if len(data) > MAX_SCHEMA_FILE:
+        raise FakeDataError("O arquivo de esquema passa de 1 MB.")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise FakeDataError("O arquivo de esquema precisa estar em UTF-8.") from error
+    schema, seed = load_schema(text)
+    return regenerate(schema, None, seed)
 
 
 def to_json(records: list[dict[str, Any]]) -> str:

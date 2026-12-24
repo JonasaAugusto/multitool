@@ -7,6 +7,7 @@ import json
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtWidgets import (
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from featherbox_kit.outgoing import sending
+from featherbox_kit.qt import dialogs
 from featherbox_kit.qt.ai_panel import AIPanel
 from featherbox_kit.qt.widgets import (
     Card,
@@ -29,6 +31,7 @@ from featherbox_kit.qt.widgets import (
     button,
     muted,
     row,
+    save_artifact,
 )
 
 from . import logic
@@ -72,6 +75,7 @@ class FakeDataPage(ToolPage):
         self.task: asyncio.Task | None = None  # o que roda aqui, sem IA
         self.body.addWidget(self._build_request())
         self.body.addWidget(self._build_result())
+        self.body.addWidget(self._build_schema())
         self.body.addStretch(1)
         self._refresh()
 
@@ -155,6 +159,28 @@ class FakeDataPage(ToolPage):
         card.body.addLayout(row(self.format, self.export_button, self.save_button))
         card.body.addWidget(muted(self.ctx.unsaved_note))
         card.body.addWidget(self.status)
+        return card
+
+    def _build_schema(self) -> Card:
+        card = Card("Esquema")
+        self.schema_view = _reader("Esquema em JSON", 180)
+        self.schema_view.setPlaceholderText("O esquema aparece aqui depois de gerar ou abrir.")
+        self.schema_note = StatusLabel()
+        self.save_schema_button = button("Salvar esquema…", icon="save")
+        self.save_schema_button.clicked.connect(self.save_schema)
+        self.open_button = button("Abrir esquema…", icon="folder")
+        self.open_button.clicked.connect(self.choose_schema)
+        self.schema_status = StatusLabel()
+        card.body.addWidget(
+            muted(
+                "Campos, tipos, quantidade e semente. Com o arquivo salvo, os mesmos dados são "
+                "gerados de novo sem IA, sem chave e sem internet."
+            )
+        )
+        card.body.addWidget(self.schema_view)
+        card.body.addWidget(self.schema_note)
+        card.body.addLayout(row(self.save_schema_button, self.open_button))
+        card.body.addWidget(self.schema_status)
         return card
 
     def apply_params(self, params: dict[str, Any]) -> None:
@@ -307,6 +333,17 @@ class FakeDataPage(ToolPage):
         self.ai.run_button.setEnabled(free and self.ai.cancel_button.isHidden())
         for item in (self.again_button, self.keep_seed_button, self.export_button):
             item.setEnabled(free and bool(records))
+        self.save_schema_button.setEnabled(free and bool(records))
+        self.open_button.setEnabled(free)
+        schema = self.conversation.schema
+        self.schema_view.setPlainText(
+            logic.dump_schema(schema, self.conversation.seed) if records and schema else ""
+        )
+        note = (
+            "Atenção: neste ajuste, há valores mantidos do conjunto anterior. O esquema sozinho "
+            "não os repete; para guardá-los, exporte os dados."
+        )
+        self.schema_note.show_message("" if self.repeats else note, "warn")
 
     def export_file(self) -> None:
         if self._working():
@@ -320,6 +357,40 @@ class FakeDataPage(ToolPage):
 
         self._work(asyncio.to_thread(logic.export, records, fmt), done, "Gerando o arquivo…")
 
+    # --- Esquema ---
+
+    def save_schema(self) -> None:
+        schema = self.conversation.schema
+        if schema is None or self._working():
+            return
+        data = logic.dump_schema(schema, self.conversation.seed).encode("utf-8")
+        artifact = self.ctx.files.create("esquema.json", data)
+        if path := save_artifact(self, self.ctx.files, artifact):
+            self.schema_status.show_message(f"Esquema salvo em {path}", "ok")
+        else:
+            self.ctx.files.discard(artifact.id)
+
+    def choose_schema(self) -> None:
+        chosen = dialogs.ask_open_paths(self, filters="Esquema em JSON (*.json)")
+        if chosen:
+            self.open_schema(chosen[0])
+
+    def open_schema(self, path: Path) -> None:
+        """Gera a partir do arquivo, com a quantidade e a semente dele."""
+        if self._waiting_ai() or self._working():
+            return
+
+        def done(reply: logic.Reply) -> None:
+            self.conversation = logic.Conversation()
+            self.transcript.clear()
+            self.count.clear()
+            self.seed.clear()
+            self._show("", reply)
+            self.schema_status.show_message(f"Esquema aberto: {path.name}", "ok")
+
+        self.schema_status.clear()
+        self._work(asyncio.to_thread(logic.open_schema, path), done, "Abrindo o esquema…")
+
     def reset(self) -> None:
         self.ai.withdraw()
         self.ai.status.clear()
@@ -332,6 +403,7 @@ class FakeDataPage(ToolPage):
             field.clear()
         for label in (self.status, self.warnings):
             label.clear()
+        self.schema_status.clear()
         self.save_button.set_artifact(None)
         self._fill([])
         self._refresh()
