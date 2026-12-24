@@ -24,6 +24,9 @@ Com prévia, o botão da ação só mostra o que sairia; quem envia é o "Enviar
 O pedido usa as listas já montadas, nunca a tela de novo. Ligue ``withdraw`` a toda mudança da
 entrada (texto, arquivo, opção), para a prévia nunca ficar velha.
 
+Com ``maskable=True`` há a caixa que libera os dados pessoais: ``protect(text,
+personal=self.ai.mask_personal)``. Trocar essa caixa fecha a prévia.
+
 O painel nunca envia nada sozinho e não conhece o fornecedor: quem o cria escreve os textos.
 """
 
@@ -37,7 +40,8 @@ from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtWidgets import QPlainTextEdit, QVBoxLayout, QWidget
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QCheckBox, QPlainTextEdit, QVBoxLayout, QWidget
 
 from ..ai import AIError, Usage
 from .widgets import StatusLabel, button, muted, row
@@ -108,7 +112,12 @@ class _Proposal:
 
 
 class AIPanel(QWidget):
-    """``privacy`` diz o que sai do computador e para onde; ``action`` é o texto do botão."""
+    """``privacy`` diz o que sai do computador e para onde; ``action`` é o texto do botão.
+
+    ``maskable`` mostra a caixa de máscara; só use se a ferramenta passa o texto por ``protect``.
+    """
+
+    mask_changed = Signal()
 
     def __init__(
         self,
@@ -117,6 +126,8 @@ class AIPanel(QWidget):
         action: str,
         icon: str = "sparkles",
         parent: QWidget | None = None,
+        *,
+        maskable: bool = False,
     ) -> None:
         super().__init__(parent)
         self.ctx = ctx
@@ -126,6 +137,10 @@ class AIPanel(QWidget):
         self.cancel_button = button("Cancelar")
         self.cancel_button.clicked.connect(self.cancel)
         self.cancel_button.hide()
+        self.mask_box = QCheckBox("Mascarar dados pessoais (senhas reconhecidas, sempre)")
+        self.mask_box.setToolTip("Senhas, chaves e tokens reconhecidos são sempre mascarados.")
+        self.mask_box.setChecked(True)
+        self.mask_box.toggled.connect(self._mask_toggled)
         self.status = StatusLabel()
         self.usage = muted("")
         self.usage.hide()
@@ -133,10 +148,21 @@ class AIPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         layout.addWidget(muted(privacy))
+        layout.addWidget(self.mask_box)
+        self.mask_box.setVisible(maskable)
         layout.addLayout(row(self.run_button, self.cancel_button))
         layout.addWidget(self._build_preview())
         layout.addWidget(self.status)
         layout.addWidget(self.usage)
+
+    @property
+    def mask_personal(self) -> bool:
+        """Se os dados pessoais devem ser mascarados; os segredos sempre são."""
+        return self.mask_box.isChecked()
+
+    def _mask_toggled(self) -> None:
+        self.withdraw()
+        self.mask_changed.emit()
 
     def _build_preview(self) -> QWidget:
         self.summary = muted("")
@@ -230,6 +256,7 @@ class AIPanel(QWidget):
         requests = "1 pedido" if count == 1 else f"{_number(count)} pedidos"
         lines = [
             _masked(sending.masked),
+            *(() if self.mask_personal else ("Dados pessoais não estão sendo mascarados.",)),
             f"{requests}, entrada: até cerca de {_number(sending.tokens)} tokens.",
             "A resposta é cobrada à parte e só é conhecida no fim.",
         ]
@@ -281,6 +308,7 @@ class AIPanel(QWidget):
                 self._finish()
 
         self.run_button.setEnabled(False)
+        self.mask_box.setEnabled(False)  # o pedido em andamento já saiu com a escolha anterior
         self.cancel_button.show()
         self.show_usage(None)
         self.status.show_message(waiting, "busy")
@@ -320,6 +348,7 @@ class AIPanel(QWidget):
     def _finish(self) -> None:
         self._task = None
         self.run_button.setEnabled(True)
+        self.mask_box.setEnabled(True)
         self.cancel_button.hide()
         self.status.clear()
 

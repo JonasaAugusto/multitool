@@ -319,3 +319,29 @@ def test_instructions_stay_behind_a_button(panel):
     assert panel.instructions.toPlainText() == "<i>Regras</i>"
     panel.propose(described(instructions=""), pytest.fail, pytest.fail)
     assert panel.instructions.isHidden() and panel.instructions_button.isHidden()
+
+
+# -- máscara --------------------------------------------------------------------
+def test_mask_box_only_where_the_tool_masks(panel, context, qtbot):
+    assert panel.mask_box.isHidden() and panel.mask_personal
+    maskable = AIPanel(context, PRIVACY, "Enviar", maskable=True)
+    qtbot.addWidget(maskable)
+    assert not maskable.mask_box.isHidden() and maskable.mask_personal
+    assert "senhas reconhecidas, sempre" in maskable.mask_box.text()
+
+
+def test_changing_the_mask_closes_the_preview(panel):
+    seen = []
+    panel.mask_changed.connect(lambda: seen.append((panel.mask_personal, panel.send_now())))
+    panel.propose(described(), pytest.fail, pytest.fail)
+    panel.mask_box.click()
+    assert seen == [(False, None)] and panel.preview_box.isHidden() and idle(panel)
+    panel.propose(described(), pytest.fail, pytest.fail)
+    assert "Dados pessoais não estão sendo mascarados." in panel.summary.text()
+
+
+def test_mask_is_locked_during_a_request(panel, loop):
+    task = panel.start(answer(), lambda _: None)
+    assert not panel.mask_box.isEnabled()
+    settle(loop, task)
+    assert panel.mask_box.isEnabled()
