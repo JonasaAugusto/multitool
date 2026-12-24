@@ -285,3 +285,54 @@ def test_language_is_limited_and_masked():
     with pytest.raises(logic.InputError, match="Linguagem"):
         logic.prepare("x", "a" * 41)
     assert "ana@exemplo" not in logic.prepare("x", "ana@exemplo.com.br").sending().text
+
+
+def test_only_the_missing_lines_are_asked_again():
+    code = long_code()
+    bad = ChatResult("{}", "m", "length", Usage(1, 1, 2))
+    first = asyncio.run(logic.explain(Blocks({2: bad}), None, logic.prepare(code)))
+    request = logic.prepare(code, only=first.missing)
+    assert len(request.blocks) == 1
+    assert [int(n) for n, _ in split_code(request.requests[0])] == list(range(151, 301))
+    second = asyncio.run(logic.explain(Blocks(), None, request))
+    result = logic.merge(first, second)
+    assert result.missing == [] and result.failed == () and result.problems == ()
+    assert [note.start for note in result.summaries] == [1, 151, 301]
+    assert [note.start for note in result.notes] == sorted(note.start for note in result.notes)
+    assert result.usage == first.usage + second.usage
+
+
+def test_few_missing_lines_go_with_their_neighbours():
+    code = "\n".join(f"x{i} = {i}" for i in range(1, 101))
+    request = logic.prepare(code, only=[40, 42])
+    text = request.requests[0][1]["content"]
+    assert "Explique só estas linhas: 40, 42." in text and request.sending().text == text
+    assert [int(n) for n, _ in split_code(request.requests[0])] == list(range(30, 53))
+    reply = {"linhas": [{"inicio": 39, "fim": 42, "explicacao": "junto"}]}
+    result = asyncio.run(logic.explain(Blocks({1: reply}), None, request))
+    assert [(n.start, n.end) for n in result.notes] == [(40, 40), (42, 42)]
+
+
+def test_merge_keeps_what_was_already_explained():
+    lines = ("a", "b")
+    first = logic.parse({"linhas": [{"inicio": 1, "explicacao": "antes"}]}, lines)
+    both = [{"inicio": 1, "explicacao": "depois"}, {"inicio": 2, "explicacao": "b"}]
+    result = logic.merge(first, logic.parse({"linhas": both}, lines))
+    assert [note.text for note in result.notes] == ["antes", "b"]
+    with pytest.raises(ValueError):
+        logic.merge(first, logic.parse({"linhas": both}, ("a", "c")))
+
+
+def test_block_that_fails_again_stays_in_the_report():
+    code = long_code()
+    bad = ChatResult("{}", "m", "length", Usage(1, 1, 2))
+    first = asyncio.run(logic.explain(Blocks({1: bad, 2: bad}), None, logic.prepare(code)))
+    again = logic.prepare(code, only=first.missing)
+    second = asyncio.run(logic.explain(Blocks({1: bad}), None, again))
+    assert logic.merge(first, second).failed == ((1, 150),)
+
+
+@pytest.mark.parametrize("only", [[2], [0, 99]])
+def test_only_without_a_valid_line_is_refused(only):
+    with pytest.raises(logic.InputError):
+        logic.prepare("a\n\nb", only=only)

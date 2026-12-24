@@ -22,6 +22,7 @@ MAX_LANGUAGE = 40
 BLOCK_LINES = 150
 BLOCK_CHARS = 15_000
 OUTLINE_CHARS = 1_000
+AROUND = 10  # linhas vizinhas enviadas ao pedir só as que faltaram
 EFFORT = "high"  # o cliente do kit usaria "low", pouco para código confuso
 
 _SYSTEM = """Você explica código legado em português do Brasil, linha a linha.
@@ -84,8 +85,9 @@ class Unit:
 class Block:
     start: int
     end: int
-    units: tuple[Unit, ...]
+    units: tuple[Unit, ...]  # as que vão no pedido
     messages: list[dict[str, str]]
+    wanted: frozenset[int] = frozenset()  # só estas devem ser explicadas; vazio: todas
 
 
 @dataclass(frozen=True)
@@ -190,9 +192,17 @@ def split_units(outgoing: Outgoing) -> tuple[Unit, ...]:
     return tuple(units)
 
 
-def prepare(code: str, language: str = "", *, personal: bool = True) -> Request:
-    """Monta tudo o que será enviado. ``personal=False`` só libera dados pessoais, não segredos."""
+def prepare(
+    code: str, language: str = "", *, only: Sequence[int] = (), personal: bool = True
+) -> Request:
+    """Monta tudo o que será enviado. ``personal=False`` só libera dados pessoais, não segredos.
+
+    ``only`` são as linhas que faltaram: vai só o bloco delas, com as vizinhas para dar contexto.
+    """
     lines = read_code(code)
+    targets = {n for n in only if 1 <= n <= len(lines) and lines[n - 1].strip()}
+    if only and not targets:
+        raise InputError("Não há linha para explicar entre as pedidas.")
     outgoing = protect("\n".join(lines), personal=personal)  # inteiro, antes de dividir
     hint = protect(read_language(language), personal=personal)
     groups = _split(split_units(outgoing))
@@ -203,14 +213,21 @@ def prepare(code: str, language: str = "", *, personal: bool = True) -> Request:
         start, end = units[0].start, units[-1].end
         if not any(unit.text.strip() for unit in units):
             continue  # só linhas vazias: não há o que explicar
+        wanted = frozenset(n for n in targets if start <= n <= end)
+        if targets and not wanted:
+            continue
         parts = [f"Linguagem informada: {hint.text}"] if hint.text else []
         if len(groups) > 1:
             parts.append(f"Bloco {index + 1} de {len(groups)}: linhas {start} a {end}.")
             if outline := _outline(groups, index):
                 parts.append(isolation.wrap("contexto", outline))
+        if wanted:
+            low, high = min(wanted) - AROUND, max(wanted) + AROUND
+            units = tuple(unit for unit in units if unit.end >= low and unit.start <= high)
+            parts.append(f"Explique só estas linhas: {ranges(wanted)}.")
         parts.append(isolation.wrap("codigo", "\n".join(unit.numbered for unit in units)))
         messages = [system, {"role": "user", "content": "\n".join(parts)}]
-        blocks.append(Block(start, end, units, messages))
+        blocks.append(Block(start, end, units, messages, wanted))
     return Request(lines, tuple(blocks), outgoing, hint)
 
 
@@ -326,11 +343,11 @@ def parse(data: Any, lines: tuple[str, ...], block: Block | None = None) -> Expl
         for unit in joined:  # um marcador no lugar de várias linhas: a explicação vale para todas
             start = unit.start if unit.start <= start <= unit.end else start
             end = unit.end if unit.start <= end <= unit.end else end
-        span = set(range(start, end + 1))
-        if span & used:
-            continue
-        used |= span
-        notes.append(Note(start, end, text))
+        for low, high in _wanted_parts(start, end, lines, block):
+            span = set(range(low, high + 1))
+            if not span & used:
+                used |= span
+                notes.append(Note(low, high, text))
     if not notes:
         raise ResponseError("A resposta não trouxe explicações utilizáveis. Tente de novo.")
     summary, warnings = as_text(data.get("resumo")), as_texts(data.get("alertas"))
@@ -350,6 +367,23 @@ def parse(data: Any, lines: tuple[str, ...], block: Block | None = None) -> Expl
         warnings=warnings,
         notices=tuple(notices),
     )
+
+
+def _wanted_parts(
+    start: int, end: int, lines: tuple[str, ...], block: Block | None
+) -> list[tuple[int, int]]:
+    """O trecho sem as linhas que não foram pedidas, que já têm a explicação delas."""
+    if block is None or not block.wanted:
+        return [(start, end)]
+    parts: list[tuple[int, int]] = []
+    together = False
+    for number in range(start, end + 1):
+        if number in block.wanted:
+            parts.append((parts.pop()[0] if together else number, number))
+            together = True
+        elif lines[number - 1].strip():
+            together = False
+    return parts
 
 
 def _read(request: Request, block: Block, reply: Any) -> Explanation:
@@ -384,6 +418,31 @@ def collect(
         failed=tuple((request.blocks[index].start, request.blocks[index].end) for index in lost),
         reasons=tuple((errors or {}).get(index, "O pedido não foi enviado.") for index in lost),
     )
+
+
+def merge(first: Explanation, second: Explanation) -> Explanation:
+    """Completa ``first`` com o que ``second`` trouxe do mesmo código; o que já havia não muda."""
+    if first.lines != second.lines:
+        raise ValueError("As explicações são de códigos diferentes.")
+    covered = {n for note in first.notes for n in range(note.start, note.end + 1)}
+    known = {note.start for note in first.summaries}
+    added = [n for n in second.notes if covered.isdisjoint(range(n.start, n.end + 1))]
+    fresh = [note for note in second.summaries if note.start not in known]
+    result = replace(
+        first,
+        summaries=tuple(sorted((*first.summaries, *fresh), key=lambda note: note.start)),
+        notes=tuple(sorted((*first.notes, *added), key=lambda note: note.start)),
+        warnings=_unique((*first.warnings, *second.warnings)),
+        notices=_unique((*first.notices, *second.notices)),
+        usage=first.usage + second.usage,
+        model=first.model or second.model,
+    )
+    # Um bloco só continua sem resposta se nada chegou para ele em nenhuma das duas vezes.
+    reasons = dict(zip(first.failed, first.reasons, strict=True))
+    reasons |= dict(zip(second.failed, second.reasons, strict=True))
+    arrived = {n for note in result.notes for n in range(note.start, note.end + 1)}
+    failed = sorted(item for item in reasons if arrived.isdisjoint(range(item[0], item[1] + 1)))
+    return replace(result, failed=tuple(failed), reasons=tuple(reasons[item] for item in failed))
 
 
 def _unique(texts: Iterable[str]) -> tuple[str, ...]:
