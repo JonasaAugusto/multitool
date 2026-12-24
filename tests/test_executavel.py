@@ -368,3 +368,66 @@ def test_prove_refuses_real_folders_and_missing_files(program, tmp_path, as_prog
         assert executavel.main(["provar", *options]) == 2, options
     assert not (Path(command[-1]).parent / "abriu").exists()
     assert not (local / "Featherbox" / "autoteste").exists()
+
+
+# -- medir ---------------------------------------------------------------------
+def measure(tmp_path, *options):
+    output = tmp_path / "medidas"
+    code = executavel.main(["medir", *options, "--saida", str(output), "--espera", "0.3"])
+    return code, json.loads((output / "medidas.json").read_text("utf-8"))
+
+
+def test_measure_compares_two_versions(program, tmp_path, as_program, capsys):
+    # Cada abertura anota a pasta de dados que recebeu, para conferir a ordem e que são novas.
+    body = (
+        "assert len(sys.argv) == 1\n"
+        "with open(HERE.parent / 'ordem.txt', 'a') as file:\n"
+        "    print(Path(__file__).stem, os.environ['FEATHERBOX_DATA_DIR'], file=file)\n"
+    )
+    light = program(body + "window('Leve'); pump(30)", "leve.py")[1]
+    heavy_body = "time.sleep(0.6); data = bytearray(b'x' * 60 * 2**20); window('Pesado'); pump(30)"
+    heavy = program(body + heavy_body, "pesado.py")[1]
+    code, result = measure(tmp_path, light, "--contra", heavy, "--rodadas", "2")
+    assert code == 0 and result["problemas"] == []
+    first, second = result["versoes"]
+    assert first["rodadas_validas"] == second["rodadas_validas"] == 2
+    assert first["rodada_descartada"] and len(first["abertura_s"]["valores"]) == 2
+    assert second["abertura_s"]["minimo"] >= 0.6
+    assert second["abertura_s"]["mediana"] > first["abertura_s"]["mediana"]
+    for name in ("conjunto_de_trabalho_mb", "memoria_privada_mb"):
+        assert 50 < second[name]["mediana"] - first[name]["mediana"] < 75, name
+    folder = Path(light).parent
+    assert first["arquivos"] == 2
+    size = sum(file.stat().st_size for file in folder.iterdir())
+    assert first["pasta_mb"] == round(size / 2**20, 1)
+    lines = [line.split(maxsplit=1) for line in (tmp_path / "ordem.txt").read_text().splitlines()]
+    assert [name for name, _ in lines] == ["leve", "pesado"] * 3
+    assert len({data for _, data in lines}) == 6
+    assert not any(Path(data).exists() for _, data in lines)
+    shown = capsys.readouterr().out
+    assert "| Abertura (s) |" in shown and "| Arquivos | 2 | 2 |" in shown
+
+
+@pytest.mark.parametrize(
+    ("body", "problem"),
+    [
+        ("sys.exit(1)", "A janela principal não apareceu."),
+        ("window('Rápida'); pump(0.1)", "O programa fechou antes da medida de memória."),
+        ("window('Principal'); child(REPEATED); pump(30)", "aberta por outro processo"),
+    ],
+)
+def test_measure_rejects(program, tmp_path, as_program, body, problem):
+    repeated = WINDOW.replace("HERE = Path(__file__).parent\n", "") + "window('De novo'); pump(30)"
+    command = program(f"REPEATED = {repeated!r}\n{body}\n")
+    code, result = measure(tmp_path, command[-1], "--rodadas", "1")
+    assert code == 1
+    assert len(result["problemas"]) == 2  # também na rodada descartada
+    assert all(problem in text for text in result["problemas"])
+
+
+def test_help_says_what_the_measure_does_not_show(capsys):
+    with pytest.raises(SystemExit) as stop:
+        executavel.main(["medir", "--help"])
+    assert stop.value.code == 0
+    text = " ".join(capsys.readouterr().out.split())
+    assert "disco frio" in text and "já responde" in text

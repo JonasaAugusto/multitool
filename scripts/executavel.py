@@ -1,6 +1,7 @@
 """Abre o executável longe da tela do usuário e vigia o que ele faz. Só Windows, sem dependências.
 
     python scripts/executavel.py provar Featherbox.exe --saida PASTA [--modelos PASTA]
+    python scripts/executavel.py medir Featherbox.exe --contra Outro.exe --saida PASTA
 
 O programa roda em outra área de trabalho do Windows, criada aqui e nunca mostrada, com pastas de
 dados novas e sem as chaves do ambiente. Ele e tudo o que abrir ficam presos a um grupo de
@@ -14,6 +15,7 @@ import ctypes
 import json
 import os
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -116,6 +118,17 @@ class _Process(ctypes.Structure):  # PROCESS_INFORMATION
     ]
 
 
+class _Memory(ctypes.Structure):  # PROCESS_MEMORY_COUNTERS_EX
+    _fields_ = [
+        ("cb", wintypes.DWORD),
+        ("faults", wintypes.DWORD),
+        ("peak_working_set", ctypes.c_size_t),
+        ("working_set", ctypes.c_size_t),
+        ("others", ctypes.c_size_t * 6),
+        ("private", ctypes.c_size_t),
+    ]
+
+
 class _JobLimits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
     _fields_ = [
         ("times", ctypes.c_int64 * 2),
@@ -158,6 +171,7 @@ if sys.platform == "win32":
         (_kernel, "AssignProcessToJobObject", _B, _H, _H),
         (_kernel, "TerminateJobObject", _B, _H, wintypes.UINT),
         (_kernel, "TerminateProcess", _B, _H, wintypes.UINT),
+        (_kernel, "K32GetProcessMemoryInfo", _B, _H, _P, _D),
         (_kernel, "ResumeThread", _D, _H),
         (_kernel, "WaitForSingleObject", _D, _H, _D),
         (_kernel, "GetExitCodeProcess", _B, _H, _P),
@@ -284,6 +298,15 @@ class Running:
             self.job, 1, ctypes.byref(data), ctypes.sizeof(data), None
         )
         return data.total
+
+    def memory_mb(self) -> tuple[float, float]:
+        """(conjunto de trabalho, memória privada) do processo principal."""
+        data = _Memory(cb=ctypes.sizeof(_Memory))
+        _check(
+            _kernel.K32GetProcessMemoryInfo(self.process, ctypes.byref(data), data.cb),
+            "medir a memória do programa",
+        )
+        return data.working_set / 2**20, data.private / 2**20
 
     def end(self) -> None:
         """Encerra o que ainda estiver no grupo, e só isso."""
@@ -443,6 +466,17 @@ class Watcher:
             for pid in self.running.pids()
         ]
 
+    def main_window(self) -> Window | None:
+        """A primeira janela do próprio programa, sem contar console e caixa de erro."""
+        for window in self.windows.values():
+            if (
+                window.pid == self.running.pid
+                and not window.on_user_desktop
+                and window.kind not in {*_CONSOLES, _DIALOG}
+            ):
+                return window
+        return None
+
     def problems(self) -> list[str]:
         found = []
         for window in self.windows.values():
@@ -575,11 +609,132 @@ def _write_json(file: Path, data: dict[str, Any]) -> None:
     file.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", "utf-8")
 
 
+# -- medir ---------------------------------------------------------------------
+_MEASURES = {
+    "abertura_s": "Abertura (s)",
+    "conjunto_de_trabalho_mb": "Conjunto de trabalho (MB)",
+    "memoria_privada_mb": "Memória privada (MB)",
+}
+NOT_MEASURED = (
+    "o arranque com o disco frio, logo depois de ligar o computador",
+    "o momento em que a janela já responde: só o momento em que fica visível",
+    "a diferença entre abrir na área de trabalho separada e na do usuário",
+)
+
+
+def _measure_once(
+    command: Sequence[str], limit: float, settle: float
+) -> tuple[dict[str, float] | None, list[str]]:
+    with tempfile.TemporaryDirectory(prefix="fb-exe-", ignore_cleanup_errors=True) as folder:
+        env = isolated_environment(Path(folder))
+        with opened(command, env, Path(folder)) as running:
+            watcher = Watcher(running)
+            if not watcher.watch(limit, lambda: watcher.main_window() is not None):
+                problems = watcher.problems()
+                return None, [*problems, "A janela principal não apareceu."]
+            watcher.watch(settle)
+            if not running.alive():
+                return None, [*watcher.problems(), "O programa fechou antes da medida de memória."]
+            working_set, private = running.memory_mb()
+    values = (watcher.main_window().seconds, working_set, private)
+    return dict(zip(_MEASURES, values, strict=True)), watcher.problems()
+
+
+def _folder_size(folder: Path) -> tuple[float, int]:
+    sizes = [file.stat().st_size for file in folder.rglob("*") if file.is_file()]
+    return round(sum(sizes) / 2**20, 1), len(sizes)
+
+
+def measure(
+    programs: Sequence[Path],
+    output: Path,
+    rounds: int = 5,
+    limit: float = 120,
+    settle: float = 10,
+) -> dict[str, Any]:
+    """Abre cada programa ``rounds`` + 1 vezes, alternando, e grava medidas.json."""
+    commands = [_command(program) for program in programs]
+    refuse_real_data(output)
+    output.mkdir(parents=True, exist_ok=True)
+    kept: list[list[dict[str, float]]] = [[] for _ in programs]
+    first: list[dict[str, float] | None] = [None for _ in programs]
+    problems = []
+    for number in range(rounds + 1):
+        for index, command in enumerate(commands):
+            values, found = _measure_once(command, limit, settle)
+            problems += [f"{programs[index]}, rodada {number}: {text}" for text in found]
+            if number == 0:
+                first[index] = values
+            elif values:
+                kept[index].append(values)
+    versions = []
+    for program, rows, discarded in zip(programs, kept, first, strict=True):
+        size, files = _folder_size(program.resolve().parent)
+        version: dict[str, Any] = {
+            "executavel": str(program.resolve()),
+            "pasta_mb": size,
+            "arquivos": files,
+            "rodadas_validas": len(rows),
+            "rodada_descartada": discarded,
+        }
+        for name in _MEASURES:
+            values = [row[name] for row in rows]
+            version[name] = values and {
+                "mediana": round(statistics.median(values), 3),
+                "minimo": round(min(values), 3),
+                "maximo": round(max(values), 3),
+                "valores": [round(value, 3) for value in values],
+            }
+        versions.append(version)
+    result = {
+        "rodadas": rounds,
+        "espera_s": settle,
+        "problemas": problems,
+        "nao_medido": list(NOT_MEASURED),
+        "versoes": versions,
+    }
+    _write_json(output / "medidas.json", result)
+    return result
+
+
+def table(result: dict[str, Any]) -> str:
+    """Uma coluna por versão, em Markdown: mediana (mínimo a máximo)."""
+
+    def number(value: float, digits: int) -> str:
+        return f"{value:.{digits}f}".replace(".", ",")
+
+    versions = result["versoes"]
+    rows = [
+        ["Medida", *(version["executavel"] for version in versions)],
+        ["---"] * (len(versions) + 1),
+        ["Pasta (MB)", *(number(version["pasta_mb"], 1) for version in versions)],
+        ["Arquivos", *(str(version["arquivos"]) for version in versions)],
+    ]
+    for name, title in _MEASURES.items():
+        digits = 2 if name == "abertura_s" else 1
+        cells = []
+        for version in versions:
+            cell = "sem medida"
+            if value := version[name]:
+                low, high = number(value["minimo"], digits), number(value["maximo"], digits)
+                cell = f"{number(value['mediana'], digits)} ({low} a {high})"
+            cells.append(cell)
+        rows.append([title, *cells])
+    return "\n".join(f"| {' | '.join(row)} |" for row in rows)
+
+
 # -- linha de comando ----------------------------------------------------------
 def _positive(text: str) -> float:
     value = float(text)
     if not 0 < value < float("inf"):
         raise argparse.ArgumentTypeError("use um número maior que zero")
+    return value
+
+
+def _count(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("use pelo menos 1")
     return value
 
 
@@ -595,6 +750,21 @@ def _parser() -> argparse.ArgumentParser:
     proving.add_argument("--modelos", type=Path, help="uma pasta por ferramenta; nada é baixado")
     proving.add_argument("--audio", type=Path, help="fala em WAV, para as provas de transcrição")
     proving.add_argument("--limite", type=_positive, default=900, help="segundos (padrão: 900)")
+    measuring = commands.add_parser(
+        "medir",
+        help="mede abertura, memória e tamanho",
+        description="Abre o programa sem argumentos, com dados novos a cada rodada, e mede o tempo "
+        "até a janela ficar visível e, depois da espera, a memória do processo principal. Com "
+        "--contra, alterna as duas versões. Uma rodada a mais de cada, a primeira, é descartada: "
+        "ela inclui a verificação do antivírus.",
+        epilog=f"A medida não mostra {'; '.join(NOT_MEASURED)}.",
+    )
+    measuring.add_argument("programa", type=Path, help="o Featherbox.exe a medir")
+    measuring.add_argument("--contra", type=Path, help="outra versão, para comparar")
+    measuring.add_argument("--rodadas", type=_count, default=5, help="válidas (padrão: 5)")
+    measuring.add_argument("--saida", type=Path, required=True, help="pasta do medidas.json")
+    measuring.add_argument("--espera", type=_positive, default=10, help="segundos (padrão: 10)")
+    measuring.add_argument("--limite", type=_positive, default=120, help="segundos (padrão: 120)")
     return parser
 
 
@@ -604,11 +774,20 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(errors="replace")
     options = _parser().parse_args(argv)
     try:
-        result = prove(
-            options.programa, options.saida, options.modelos, options.audio, options.limite
-        )
-        print(f"{'Aprovado' if result['aprovado'] else 'Reprovado'} em {result['segundos']} s.")
-        file = options.saida / "prova.json"
+        if options.action == "medir":
+            programs = [path for path in (options.programa, options.contra) if path]
+            result = measure(
+                programs, options.saida, options.rodadas, options.limite, options.espera
+            )
+            file = options.saida / "medidas.json"
+            print(table(result))
+        else:
+            result = prove(
+                options.programa, options.saida, options.modelos, options.audio, options.limite
+            )
+            file = options.saida / "prova.json"
+            verdict = "Aprovado" if result["aprovado"] else "Reprovado"
+            print(f"{verdict} em {result['segundos']} s.")
     except (RunError, OSError) as error:
         print(error, file=sys.stderr)
         return 2
