@@ -152,3 +152,37 @@ def test_times(text, expected):
 )
 def test_measures(text, expected):
     assert read(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1º", "primeiro"),
+        ("2ª", "segunda"),
+        ("1.000º", "milésimo"),
+        ("6ª-feira", "sexta-feira"),
+        ("1° lugar", "primeiro lugar"),
+        ("§ 3º", "parágrafo terceiro"),
+        ("§ único", "parágrafo único"),
+        ("art. 5º", "artigo quinto"),
+        ("Art. 5º, § 2º", "Artigo quinto, parágrafo segundo"),
+        ("século XXI", "século vinte e um"),
+        ("séculos V e XX", "séculos quinto e vinte"),
+        ("Dom Pedro II", "Dom Pedro segundo"),
+        ("Pedro I", "Pedro primeiro"),
+        ("Elizabeth II", "Elizabeth segunda"),
+        ("João XXIII", "João vinte e três"),
+        ("João Paulo II", "João Paulo segundo"),
+        ("Papa João V. Silva", "Papa João V. Silva"),
+        ("capítulo IV", "capítulo quatro"),
+        ("CAPÍTULO IV", "CAPÍTULO quatro"),
+        ("II Guerra Mundial", "Segunda Guerra Mundial"),
+        ("I", "I"),
+        ("MIL", "MIL"),
+        ("vitamina C", "vitamina C"),
+        ("tipo C", "tipo C"),
+        ("capítulo IIII", "capítulo IIII"),
+    ],
+)
+def test_ordinals_and_romans(text, expected):
+    assert read(text) == expected

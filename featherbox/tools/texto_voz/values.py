@@ -10,7 +10,7 @@ import datetime
 import re
 from collections.abc import Callable
 
-from .numerals import cardinal, decimal, digits
+from .numerals import cardinal, decimal, digits, ordinal, roman
 from .rules import Rule
 
 # Espaços que podem ficar entre o número e o símbolo, inclusive o inseparável.
@@ -463,11 +463,102 @@ _MEASURES = (
 )
 
 
+# Ordinais, artigos e romanos
+
+_ROMAN = r"[IVXLC]{1,12}"
+_CENTURY = re.compile(
+    rf"(?:séculos?|sécs?\.)\s{{1,3}}(?:{_ROMAN}(?:, | e | a | ao |[-–/])){{0,3}}$", re.IGNORECASE
+)
+# Depois destas palavras o romano é um número comum: "capítulo quatro".
+_NUMBERED = re.compile(
+    r"(?<!\w)(?:capítulos?|cap\.|títulos?|volumes?|vol\.|tomo|livro|partes?|ato|cena|fases?|anexos?|"
+    r"incisos?|seção|seções|item|itens|unidade|módulo|etapa|tipo|nível|grau|classe|categoria|"
+    rf"apêndice|tabela|figura|quadro)\s{{1,3}}(?:{_ROMAN}(?:, | e | a | ao |[-–/])){{0,3}}$",
+    re.IGNORECASE,
+)
+_KINGS = (
+    "Afonso|Alberto|Alexandre|Bento|Bonifácio|Carlos|Clemente|Constantino|Cristiano|Duarte|Eduardo|"
+    "Felipe|Fernando|Filipe|Francisco|Frederico|Gregório|Guilherme|Henrique|Inocêncio|João|Jorge|"
+    "José|Júlio|Leão|Leopoldo|Luís|Luiz|Manuel|Napoleão|Nicolau|Paulo|Pedro|Pio|Ramsés|Ricardo|"
+    "Sancho|Sebastião|Sisto|Urbano"
+)
+_QUEENS = "Catarina|Elizabeth|Isabel|Margarida|Maria|Vitória"
+_KING = re.compile(
+    rf"(?<!\w)(?:(?:{_KINGS})|(?:Dom|D\.|Papa|Rei|Imperador|Czar|Faraó) [A-ZÀ-Þ]\w{{1,20}}) $"
+)
+_QUEEN = re.compile(rf"(?<!\w)(?:(?:{_QUEENS})|(?:Dona|Rainha|Imperatriz) [A-ZÀ-Þ]\w{{1,20}}) $")
+_EVENT = re.compile(
+    r" (?:(Guerra|Copa|Conferência|Jornada|Semana|Bienal|Mostra|Olimpíada)|"
+    r"Congresso|Encontro|Simpósio|Seminário|Fórum|Festival|Concurso|Salão|Prêmio)(?!\w)"
+)
+
+
+def _named(value: int, *, feminine: bool = False) -> str:
+    """Reis, papas e séculos: ordinal até dez, cardinal depois."""
+    return ordinal(value, feminine=feminine) if value <= 10 else cardinal(value)
+
+
+def _roman(match: re.Match[str]) -> str | None:
+    text = match.group()
+    value = roman(text)
+    if value is None or text in ("L", "C"):  # "tipo C" é letra
+        return None
+    before = _before(match)
+    if _CENTURY.search(before):
+        return _named(value)
+    if _NUMBERED.search(before):
+        return cardinal(value)
+    # "Pedro I. Silva" é um nome abreviado
+    initial = len(text) == 1 and re.compile(r"\. ?[A-ZÀ-Þ]").match(match.string, match.end())
+    if not initial:
+        if _KING.search(before):
+            return _named(value)
+        if _QUEEN.search(before):
+            return _named(value, feminine=True)
+    event = _EVENT.match(match.string, match.end())
+    if event and value <= 999:
+        spoken = ordinal(value, feminine=event[1] is not None)
+        return spoken.capitalize()
+    return None
+
+
+def _cased(match: re.Match[str], word: str) -> str:
+    return word.capitalize() if match.group()[0].isupper() else word
+
+
+_ORDINALS = (
+    _rule(
+        "ordinal",
+        _START + r"(?P<number>[1-9][0-9]{0,2})\.?(?P<mark>[ºª°])(?!\w)",
+        lambda match: ordinal(int(match["number"]), feminine=match["mark"] == "ª"),
+    ),
+    _rule(
+        "ordinal",
+        _START + r"1\.?000(?P<mark>[ºª])(?!\w)",
+        lambda match: "milésima" if match["mark"] == "ª" else "milésimo",
+    ),
+    _rule("artigo", rf"§§{_S}(?=[0-9])", lambda match: "parágrafos "),
+    _rule("artigo", rf"§{_S}(?=\w)", lambda match: "parágrafo "),
+    _rule(
+        "artigo",
+        rf"(?<!\w)[Aa]rt(?P<many>s?)\.{_S}(?=[0-9])",
+        lambda match: _cased(match, "artigos " if match["many"] else "artigo "),
+    ),
+    _rule(
+        "número",
+        rf"(?<!\w)[Nn](?P<many>s?)\.?[º°]\.?{_S}(?=[0-9])",
+        lambda match: _cased(match, "números " if match["many"] else "número "),
+    ),
+    _rule("romano", rf"(?<!\w){_ROMAN}(?!\w)", _roman),
+)
+
+
 # Da mais específica para a mais geral.
 RULES: tuple[Rule, ...] = (
     *_MONEY,
     *_DATES,
     *_TIMES,
     *_MEASURES,
+    *_ORDINALS,
     *_LITERALS,
 )
