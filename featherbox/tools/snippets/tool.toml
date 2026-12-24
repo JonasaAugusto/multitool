@@ -5,7 +5,10 @@ category = "Dev"
 icon = "code"
 entry = "ui:SnippetsPage"
 order = 30
-keywords = ["snippet", "comando", "terminal", "powershell", "cmd", "script", "copiar", "rodar"]
+keywords = [
+    "snippet", "comando", "terminal", "powershell", "cmd", "script", "copiar", "rodar",
+    "gerar comando", "criar comando",
+]
 output_types = ["texto"]
 ai_model = "pro"
 
