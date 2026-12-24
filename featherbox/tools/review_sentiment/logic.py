@@ -201,7 +201,7 @@ def prepare(source: str | Sequence[str], *, personal: bool = True) -> Request:
     """
     reviews = tuple(split_reviews(source) if isinstance(source, str) else source)
     if not reviews:
-        raise InputError("Cole ao menos um comentário.")
+        raise InputError("Nenhum comentário encontrado. Cole ao menos um ou escolha outra coluna.")
     if len(reviews) > MAX_TOTAL:
         raise InputError(
             f"São {show_number(len(reviews))} comentários, e o máximo é {show_number(MAX_TOTAL)} "

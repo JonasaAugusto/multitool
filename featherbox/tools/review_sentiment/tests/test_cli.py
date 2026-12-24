@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from featherbox_kit.ai import Usage
+from featherbox_kit.ai import AIError, Usage
 
 from .. import cli, logic
-from .test_logic import REPLY, TEXT, ChatOnly
+from .test_logic import REPLY, TEXT, ChatOnly, Classifier, label, numbered
 
 REPORT = logic.render(logic.parse(REPLY, tuple(TEXT.split("\n")))) + "\n"
 PACKAGE = cli.__name__.rpartition(".")[0]
@@ -37,7 +37,12 @@ def client():
 def test_prints_only_the_report(source, client, capsysbinary):
     assert cli.main([source], client) == 0
     out, err = capsysbinary.readouterr()
-    assert out == REPORT.encode() and err == b""
+    assert out == REPORT.encode()
+    lines = err.decode("utf-8").splitlines()
+    assert lines[0].startswith("Enviando 1 pedido(s), entrada: até cerca de ")
+    assert lines[1:] == [
+        "Aviso: A IA classificou 1 número(s) que não existem no pedido: ignorado(s)."
+    ]
     assert "[3] Entrega no prazo\n" in client.calls[0][0][1]["content"]
 
 
@@ -99,3 +104,114 @@ def test_help_warns_about_sending(capsys):
     assert stop.value.code == 0
     text = " ".join(capsys.readouterr().out.split())
     assert "enviados à DeepSeek" in text and "DEEPSEEK_API_KEY" in text
+
+
+# -- CSV, lotes e completar ----------------------------------------------------
+@pytest.fixture
+def csv_file(tmp_path):
+    file = tmp_path / "dados.csv"
+    rows = "".join(f"{n};{text}\r\n" for n, text in enumerate(numbered(120), 1))
+    file.write_bytes(f"id;comentário\r\n{rows}".encode("cp1252"))
+    return str(file)
+
+
+def result(out):
+    return [line.split(";") for line in out.decode("utf-8-sig").splitlines()]
+
+
+def test_csv_in_and_csv_out(csv_file, capsysbinary):
+    client = Classifier()
+    args = ["--csv", csv_file, "--coluna", "COMENTÁRIO", "--formato", "csv", "--uso"]
+    assert cli.main(args, client) == 0
+    out, err = capsysbinary.readouterr()
+    found = result(out)
+    assert found[0] == ["id", "comentário", "sentimento", "temas"] and len(found) == 121
+    assert [row[2] for row in found[1:]] == [label(text) for text in numbered(120)]
+    text = err.decode("utf-8")
+    assert "Enviando 3 pedido(s)" in text and "Pedido 2 de 3" in text and "total 45" in text
+
+
+@pytest.mark.parametrize("extra,requests,missing", [([], 2, 100), (["--completar"], 4, 0)])
+def test_missing_is_a_warning_and_is_redone_only_if_asked(
+    csv_file, capsysbinary, extra, requests, missing
+):
+    client = Classifier({1: "x"})
+    assert cli.main(["--csv", csv_file, "--formato", "csv", *extra], client) == 0
+    out, err = capsysbinary.readouterr()
+    assert len(client.sent) == requests
+    assert sum(row[2] == "sem classificação" for row in result(out)) == missing
+    assert ("100 de 120 comentários estão sem classificação" in err.decode("utf-8")) is bool(
+        missing
+    )
+    assert "O lote 1 de 2" in err.decode("utf-8")
+
+
+def test_completing_happens_only_once_and_not_without_balance(csv_file, capsys):
+    client = Classifier({1: "x", 3: "y"})
+    assert cli.main(["--csv", csv_file, "--completar"], client) == 0
+    assert len(client.sent) == 3 and "sem classificação: 100" in capsys.readouterr().out
+    client = Classifier({2: AIError("Sem saldo.")})
+    assert cli.main(["--csv", csv_file, "--completar"], client) == 0
+    assert len(client.sent) == 2 and "Sem saldo." in capsys.readouterr().err
+
+
+def test_stopping_in_the_middle_writes_what_was_paid(csv_file, tmp_path, capsys):
+    target = tmp_path / "parcial.csv"
+    args = ["--csv", csv_file, "--formato", "csv", "--saida", str(target)]
+    assert cli.main(args, Classifier({2: KeyboardInterrupt()})) == 1
+    assert sum(row[2] == "sem classificação" for row in result(target.read_bytes())) == 20
+    assert "cancelado" in capsys.readouterr().err
+    target.unlink()
+    assert cli.main(args, Classifier({1: KeyboardInterrupt()})) == 1 and not target.exists()
+
+
+@pytest.mark.parametrize("masked", [True, False])
+def test_preview_shows_what_would_go_and_sends_nothing(tmp_path, capsys, monkeypatch, masked):
+    monkeypatch.setattr("featherbox_kit.outgoing._new_nonce", lambda text: "a1b2")
+    monkeypatch.setattr("featherbox_kit.prompts.secrets.token_hex", lambda size: "f0" * size)
+    file = tmp_path / "c.txt"
+    file.write_text("nota 1, ana@exemplo.com\nnota 2", encoding="utf-8")
+    args = [str(file), "--modelo", "deepseek-flash", *([] if masked else ["--sem-mascara"])]
+    client = Classifier()
+    assert cli.main([*args, "--ver-envio"], client) == 0
+    out, err = capsys.readouterr()
+    assert not client.sent and "Custo da entrada: " in err
+    assert ("ana@exemplo.com" in out) is not masked
+    assert cli.main(args, client) == 0
+    assert [messages[1]["content"] for messages in client.sent] == [out]
+
+
+def test_preview_needs_no_key(source, capsys):
+    assert cli.main([source, "--ver-envio"]) == 0
+    assert "[1] Entrega rápida" in capsys.readouterr().out
+
+
+def test_columns_by_number_and_without_header(tmp_path, capsysbinary):
+    file = tmp_path / "x.csv"
+    file.write_bytes(b"nota 1;um texto bem mais longo 2\nnota 2;x 1\n")
+    client = Classifier()
+    args = ["--csv", str(file), "--sem-cabecalho", "--coluna", "1", "--formato", "csv"]
+    assert cli.main(args, client) == 0
+    out, _ = capsysbinary.readouterr()
+    assert result(out)[0][:2] == ["Coluna 1", "Coluna 2"] and len(result(out)) == 3
+    assert "[1] nota 1\n[2] nota 2\n" in client.sent[0][1]["content"]
+
+
+@pytest.mark.parametrize(
+    "column,expected", [("nada", "Colunas: 1 a"), ("9", "não existe"), ("b", "2")]
+)
+def test_wrong_or_repeated_column_is_explained(tmp_path, capsys, column, expected):
+    file = tmp_path / "x.csv"
+    file.write_bytes(b"a;b;b\n1;2;3\n")
+    client = Classifier()
+    assert cli.main(["--csv", str(file), "--coluna", column], client) == 1
+    assert expected in capsys.readouterr().err and not client.sent
+
+
+@pytest.mark.parametrize(
+    "args", [[], ["a.txt", "--csv", "b.csv"], ["a.txt", "--coluna", "x"], ["a", "--sem-cabecalho"]]
+)
+def test_wrong_use_is_two(args, capsys):
+    with pytest.raises(SystemExit) as stop:
+        cli.main(args, Classifier())
+    assert stop.value.code == 2
