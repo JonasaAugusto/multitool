@@ -2,6 +2,7 @@
 
 import json
 import multiprocessing
+import os
 import subprocess
 import threading
 import time
@@ -36,6 +37,36 @@ def answer(queue, options, segments, duration=60.0):
 def talking(queue, options):
     assert options["language"] == "pt"
     answer(queue, options, SEGMENTS)
+
+
+def _forty(queue):
+    queue.put(("stage", "Transcrevendo…"))
+    for number in range(40):
+        queue.put(("segment", (number * 10.0, number * 10.0 + 9, f"Fala {number}.")))
+
+
+def fails_after_forty(queue, options):
+    _forty(queue)
+    queue.put(("error", "Memória insuficiente no computador."))
+
+
+def dies_after_forty(queue, options):
+    _forty(queue)
+    queue.close()
+    queue.join_thread()
+    os._exit(9)
+
+
+def sleeps_after_forty(queue, options):
+    _forty(queue)
+    time.sleep(60)
+
+
+def gpu_fails_then_cpu(queue, options):
+    _forty(queue)
+    queue.put(("restart", "A GPU falhou; continuando na CPU (bem mais lento)…"))
+    queue.put(("segment", (0.0, 9.0, "Fala 0.")))
+    queue.put(("error", "Memória insuficiente no computador."))
 
 
 def silent(queue, options):
@@ -194,6 +225,39 @@ def test_cancel_before_the_first_line_ends_the_process(models, recording, source
         audio.transcribe(source, models, status=status, cancel=cancel, target=sleeps)
     waiter.join(5)
     assert not multiprocessing.active_children() and time.monotonic() - started < 40
+
+
+@pytest.mark.parametrize(
+    ("target", "reason"),
+    [
+        (fails_after_forty, "Memória insuficiente"),
+        (dies_after_forty, "encerrou sem resposta"),
+        (gpu_fails_then_cpu, "Memória insuficiente"),
+    ],
+)
+def test_failure_in_the_middle_keeps_what_was_done(models, recording, target, reason):
+    result = audio.transcribe(recording(duration=3600.0), models, target=target)
+    assert not result.complete and len(result.transcript.lines) == 40
+    assert result.covered == 399.0 and result.duration == 3600.0
+    warning = result.transcript.warnings[0]
+    assert "00:06:39 de 01:00:00" in warning and reason in warning
+
+
+def test_cancel_in_the_middle_keeps_what_was_done(models, recording):
+    cancel, status = threading.Event(), audio.Status()
+
+    def stop():
+        while len(status.segments) < 40:
+            time.sleep(0.05)
+        cancel.set()
+
+    threading.Thread(target=stop, daemon=True).start()
+    result = audio.transcribe(
+        recording(), models, status=status, cancel=cancel, target=sleeps_after_forty
+    )
+    assert not result.complete and len(result.transcript.lines) == 40
+    assert result.covered == 399.0 and "cancelada" in result.transcript.warnings[0]
+    assert not multiprocessing.active_children()
 
 
 @needs_ffmpeg

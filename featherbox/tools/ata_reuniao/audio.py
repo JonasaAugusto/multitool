@@ -15,7 +15,7 @@ from featherbox_kit.download import format_bytes, total_size
 from featherbox_kit.transcription import cuda, model, runner, system, worker
 from featherbox_kit.transcription.runner import Status
 
-from .transcript import Transcript, from_segments
+from .transcript import Transcript, clock, from_segments
 
 __all__ = [
     "AudioCancelled",
@@ -50,6 +50,19 @@ class AudioResult:
     covered: float  # até que segundo da gravação há transcrição
 
 
+class _Segments(list):
+    """Falas já prontas. Se a GPU falha, o motor limpa a lista e recomeça na CPU: guarda as dela."""
+
+    before: list[tuple[float, float, str]] = []
+
+    def clear(self) -> None:
+        self.before = list(self)
+        super().clear()
+
+    def best(self) -> list[tuple[float, float, str]]:
+        return max(self.before, list(self), key=_end)
+
+
 def transcribe(
     source: str | Path,
     models_dir: Path,
@@ -61,39 +74,65 @@ def transcribe(
 ) -> AudioResult:
     """Transcreve áudio ou vídeo de até ``MAX_SECONDS``. Bloqueia: chame fora da interface.
 
+    Cancelamento ou falha depois da primeira fala não joga nada fora: volta um resultado com
+    ``complete=False`` e, no primeiro aviso, o motivo e até onde foi.
+
     ``status`` mostra a etapa, a fração feita e as falas já prontas. ``target`` troca o processo
     de transcrição nos testes. O programa que chama precisa de ``if __name__ == "__main__":``.
     """
     source = Path(source)
     status = status or Status()
+    status.fraction, status.segments = 0.0, _Segments()
+    segments = status.segments
     cancel = cancel or threading.Event()
+    problem = ""
     try:
         tools = media.find_tools()
         status.stage = "Conferindo a gravação…"
         duration, warnings = _inspect(tools, source, cancel)
         folder, device, libraries = _engine(models_dir)
-        result = runner.transcribe(
-            source.resolve(),
-            folder,
-            ffmpeg=tools.ffmpeg,
-            device=device.device,
-            compute_type=device.compute_type,
-            language=language,
-            cpu_fallback=True,
-            cuda_dirs=libraries,
-            status=status,
-            cancel=cancel,
-            target=target or worker.run,
-        )
+        try:
+            result = runner.transcribe(
+                source.resolve(),
+                folder,
+                ffmpeg=tools.ffmpeg,
+                device=device.device,
+                compute_type=device.compute_type,
+                language=language,
+                cpu_fallback=True,
+                cuda_dirs=libraries,
+                status=status,
+                cancel=cancel,
+                target=target or worker.run,
+            )
+        except runner.TranscriptionError as error:
+            found = segments.best()
+            if not found:
+                raise
+            problem = str(error)
+        else:
+            found, duration = result.segments, result.duration or duration
     except (media.MediaCancelled, runner.Cancelled):
         raise AudioCancelled("Transcrição cancelada.") from None
     except (media.MediaError, runner.TranscriptionError) as error:
         raise AudioError(str(error)) from None
-    if not result.segments:
+    if not found:
         raise AudioError("Nenhuma fala foi reconhecida na gravação.")
-    transcript = from_segments(result.segments)
+    covered = duration
+    if problem:
+        covered = _end(found)
+        stopped = (
+            f"Transcrição incompleta: vai só até {clock(covered)} de {clock(duration)}. {problem} "
+            "O que já estava pronto foi mantido; para ter o resto, transcreva de novo."
+        )
+        warnings = (stopped, *warnings)
+    transcript = from_segments(found)
     transcript = replace(transcript, source=source.name, warnings=(*warnings, *transcript.warnings))
-    return AudioResult(transcript, True, result.duration or duration, result.duration or duration)
+    return AudioResult(transcript, not problem, duration, covered)
+
+
+def _end(segments: list[tuple[float, float, str]]) -> float:
+    return segments[-1][1] if segments else 0.0
 
 
 def _engine(models_dir: Path) -> tuple[Path, system.Device, tuple[Path, ...]]:
