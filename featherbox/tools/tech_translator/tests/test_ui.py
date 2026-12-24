@@ -10,7 +10,7 @@ from featherbox_kit.qt.host import StandaloneContext
 
 from .. import glossary, logic
 from ..ui import TechTranslatorPage
-from .test_logic import CPF, EMAIL, SECRET, Translator, long_text, swap
+from .test_logic import CPF, EMAIL, SECRET, Translator, long_text, numbered, swap
 
 
 @pytest.fixture
@@ -308,3 +308,84 @@ def test_unreadable_data_file_does_not_break_the_page(local_page, tmp_path):
     page.terms.setPlainText("fila = queue")
     page.save_glossary()
     assert file.read_text("utf-8") == "{quebrado" and not page.ctx.changes
+
+
+def confirm_sending(loop, page):
+    loop.run_until_complete(asyncio.wait([page.ai.send_now()]))
+
+
+def test_redo_blocks_with_a_warning_and_go_back(loop, local_page):
+    client = Translator(numbered)
+    page = local_page(client)
+    page.text.setPlainText(long_text())
+    send(loop, page)
+    total, old = len(client.sent), page.output.toPlainText()
+    assert page.redo_button.text() == "Refazer os 2 com aviso" and page.retry_button.isHidden()
+    assert "novo pedido pago" in page.redo_note.text() and page.back_button.isHidden()
+    page.redo_button.click()
+    assert len(client.sent) == total and "2 pedidos" in page.ai.summary.text()
+    assert page.output.toPlainText() == old
+    client.change = swap
+    confirm_sending(loop, page)
+    assert client.sent[total:] == client.sent[1:3]
+    new = page.output.toPlainText()
+    assert new != old and page.result_status.text() == "Tradução pronta."
+    assert page.redo_button.isHidden() and page.redo_note.isHidden()
+
+    page.output.setPlainText("nova, editada")
+    page.back_button.click()
+    assert page.output.toPlainText() == old and not page.redo_button.isHidden()
+    assert not page.edited and page.back_button.text() == "Usar a tradução nova"
+    page.back_button.click()
+    assert page.output.toPlainText() == "nova, editada" and page.edited
+    assert page.back_button.text() == "Voltar à tradução anterior"
+    assert len(client.sent) == total + 2
+
+
+def test_failed_redo_keeps_the_translation_and_the_edits(loop, local_page, monkeypatch):
+    monkeypatch.setattr(dialogs, "confirm", lambda *args: True)
+    client = Translator(lambda text, number: swap(text).replace("3", "4"))
+    page = local_page(client)
+    page.text.setPlainText("O serviço grava 3 pedidos.")
+    send(loop, page)
+    assert page.redo_button.text() == "Refazer o bloco com aviso"
+    page.output.setPlainText("minha versão")
+    client.finish = {2: "length"}
+    page.redo_button.click()
+    confirm_sending(loop, page)
+    assert page.output.toPlainText() == "minha versão" and page.back_button.isHidden()
+    assert "tradução anterior ficou" in page.warnings.toPlainText()
+    assert "30" in page.ai.usage.text() and not page.redo_button.isHidden()
+
+
+def test_cancelled_redo_keeps_the_old_block(loop, local_page):
+    client = Translator(numbered)
+    page = local_page(client)
+    page.text.setPlainText(long_text())
+    send(loop, page)
+    total, before = len(client.sent), dict(page.current.received)
+
+    def change(text, number):
+        if number == total + 2:
+            page.ai.cancel_button.click()
+        return swap(text)
+
+    client.change = change
+    page.redo_button.click()
+    confirm_sending(loop, page)
+    assert page.current.received[2] == before[2] and page.current.received[1] != before[1]
+    assert page.redo_button.text() == "Refazer o bloco com aviso"
+    assert not page.back_button.isHidden() and page.retry_button.isHidden()
+
+
+def test_new_translation_forgets_the_previous_version(loop, local_page):
+    client = Translator(numbered)
+    page = local_page(client)
+    page.text.setPlainText(long_text())
+    send(loop, page)
+    page.redo_button.click()
+    confirm_sending(loop, page)
+    assert not page.back_button.isHidden()
+    page.text.setPlainText("Outro texto do serviço.")
+    send(loop, page)
+    assert page.back_button.isHidden() and page.previous is None
