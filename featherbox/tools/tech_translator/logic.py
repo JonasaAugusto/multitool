@@ -318,6 +318,8 @@ def _read(job: Job, index: int, result: ChatResult) -> Block:
     if missed := _missed(job.terms[index], part.text, review.masked, job.direction):
         names = ", ".join(f"“{term.pt} = {term.en}”" for term in missed)
         warnings.append(f"Glossário: confira se foi aplicado em todos os lugares: {names}.")
+    if moved := part.out_of_order(review.masked):
+        warnings.append(f"Confira a ordem, que mudou na tradução: {_listed(moved)}.")
     return Block(part.source, part.lead + review.text + part.trail, tuple(warnings))
 
 

@@ -9,6 +9,7 @@ from featherbox_kit.ai import AIConnectionError, AIResponseError, ChatResult, Us
 
 from .. import logic, protect
 from ..glossary import Term
+from . import quality_cases
 
 FILA = Term("fila", "queue")
 EMAIL = "ana@exemplo.com"
@@ -351,3 +352,28 @@ def test_repeated_isolation_marks_are_removed():
 
     client = Translator(change)
     assert go(client, logic.prepare("Abra a fila.", "pt-en")).text == "Open the queue."
+
+
+def order_warnings(source, reply):
+    """Traduz com a resposta dada, já com os marcadores no lugar dos trechos."""
+    job = logic.prepare(source)
+    found = set(protect.MARK.findall(job.parts[0].text))
+    values = {job.parts[0].outgoing.restore(mark): mark for mark in found}
+    for value in sorted(values, key=len, reverse=True):
+        reply = reply.replace(value, values[value])
+    warnings = go(Translator(lambda *_: reply), job).warnings
+    return [warning for warning in warnings if "Confira a ordem" in warning]
+
+
+def test_swapped_snippets_or_numbers_ask_to_check_the_order():
+    assert len(quality_cases.RIGHT) == 30 and len(quality_cases.WRONG) == 15
+    assert all(order_warnings(*case) for case in quality_cases.WRONG)
+    # Primeira medida: 5 alarmes, todos em traduções que invertem a frase de propósito.
+    assert sum(bool(order_warnings(*case)) for case in quality_cases.RIGHT) <= 5
+
+
+def test_order_warning_names_what_moved_and_ignores_what_was_lost():
+    [warning] = order_warnings("Copie `a` para `b` e `c`.", "Copy `b` to `a` and `c`.")
+    assert "“`a`”, “`b`”" in warning and "`c`" not in warning
+    assert not order_warnings("Copie `a` para `b` e `c`.", "Copy `a` to `c`.")
+    assert not order_warnings("Rode `a` 3 vezes.", "3 times, run `a`.")

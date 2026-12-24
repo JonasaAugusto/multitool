@@ -367,6 +367,21 @@ class Part:
                 warnings[-1] = f"A IA {verb} {what}, que foram retirados da tradução."
         return Review(self.outgoing.restore(text), text, tuple(warnings), intact)
 
+    def out_of_order(self, masked: str) -> tuple[str, ...]:
+        """Trechos e números que voltaram em outra ordem, para citar num aviso.
+
+        Só compara o que se confunde: código com código, link com link, número com número. A outra
+        língua pode pedir a troca; quem lê decide.
+        """
+        found = []
+        for group, items in _sequences(self.text).items():
+            back = _sequences(masked).get(group, [])
+            common = Counter(items) & Counter(back)
+            before, after = _only(items, common), _only(back, common)
+            moved = [old for old, new in zip(before, after, strict=True) if old != new]
+            found += [self._name(i) if MARK.fullmatch(i) else i for i in dict.fromkeys(moved)]
+        return tuple(found)
+
     def _comments_intact(self, reply: str) -> bool:
         if not self.comments:
             return True
@@ -488,5 +503,33 @@ def number_changes(source: str, target: str) -> tuple[tuple[str, ...], tuple[str
 
 
 def _numbers(text: str) -> Counter[str]:
+    return Counter(_sequence_of_numbers(text))
+
+
+def _sequence_of_numbers(text: str) -> list[str]:
     found = _NUMBER.findall(MARK.sub(" ", text))
-    return Counter(re.sub(r"[ \u00a0]", "", number) for number in found)
+    return [re.sub(r"[ \u00a0]", "", number) for number in found]
+
+
+# -- ordem ---------------------------------------------------------------------
+_CODE_LIKE = ("CODIGO", "CAMINHO", "VARIAVEL", "OPCAO")
+
+
+def _sequences(text: str) -> dict[str, list[str]]:
+    """O que pode ser trocado entre si, na ordem em que aparece."""
+    groups = {"numero": _sequence_of_numbers(text)}
+    for mark in MARK.findall(text):
+        kind = mark[2:].partition("-")[0]
+        groups.setdefault("codigo" if kind in _CODE_LIKE else kind, []).append(mark)
+    return groups
+
+
+def _only(items: list[str], allowed: Counter[str]) -> list[str]:
+    """Tira o que sobrou ou faltou de um lado: isso já tem aviso próprio."""
+    left = Counter(allowed)
+    kept = []
+    for item in items:
+        if left[item] > 0:
+            left[item] -= 1
+            kept.append(item)
+    return kept
