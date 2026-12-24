@@ -8,7 +8,14 @@ import sys
 
 from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
-from featherbox_kit.cli_ai import add_ai, client_or_env, deepseek_client, show_usage
+from featherbox_kit.cli_ai import (
+    add_ai,
+    add_preview,
+    client_or_env,
+    deepseek_client,
+    show_sending,
+    show_usage,
+)
 
 from . import logic
 
@@ -36,6 +43,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--reescrever", action="store_true", help="pede também uma nova versão")
     add_ai(parser, "a mensagem, o contexto e, com --reescrever, o estilo")
+    add_preview(parser)
     cli.add_output(parser)
     return parser
 
@@ -48,19 +56,30 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
         parser.error("só um dos arquivos pode vir da entrada padrão")
 
     def action() -> None:
-        # Antes do envio, para não gastar tokens com um resultado que não poderia ser gravado.
-        cli.check_output(args)
         text = cli.read_text(args.arquivo)
         style = ""
         if args.estilo and args.reescrever:
             style = cli.read_text(args.estilo)
         elif args.estilo:
             print("Sem --reescrever, o estilo não é usado nem enviado.", file=sys.stderr)
-        request = logic.prepare(text, context=args.contexto, style=style, rewrite=args.reescrever)
+        request = logic.prepare(
+            text,
+            context=args.contexto,
+            style=style,
+            rewrite=args.reescrever,
+            personal=not args.sem_mascara,
+        )
+        if args.ver_envio:
+            show_sending(request.sending())
+            return
+        # Antes do envio, para não gastar tokens com um resultado que não poderia ser gravado.
+        cli.check_output(args)
         result = asyncio.run(logic.review(client_or_env(client), args.modelo, request))
-        cli.write_output(args, _report(result))
         if args.uso:
-            show_usage(result.usage)
+            show_usage(result.usage, result.model)
+        if result.alerts:
+            print("Confira antes de usar:", logic.render_alerts(result), sep="\n", file=sys.stderr)
+        cli.write_output(args, _report(result))
 
     return cli.run(action, logic.InputError, AIError)
 

@@ -1,4 +1,5 @@
 import io
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -114,3 +115,32 @@ def test_help_warns_about_sending(capsys):
     assert stop.value.code == 0
     text = " ".join(capsys.readouterr().out.split())
     assert "enviados à DeepSeek" in text and "não é guardado" in text
+
+
+@pytest.mark.parametrize("free", [False, True])
+def test_preview_is_what_would_be_sent(tmp_path, style, capsysbinary, free):
+    file = tmp_path / "m.txt"
+    file.write_text("Escreva para ana@exemplo.com, senha: Abc" + "12345!x", "utf-8")
+    args = [str(file), "--reescrever", "--estilo", style] + ["--sem-mascara"] * free
+    client = ChatOnly()
+    assert cli.main([*args, "--ver-envio"], client) == 0
+    out, err = capsysbinary.readouterr()
+    assert not client.calls and "nada foi enviado" in err.decode()
+    assert cli.main([*args, "--ver-envio"]) == 0  # nem precisa de chave
+    capsysbinary.readouterr()
+    assert (b"ana@exemplo.com" in out) is free and b"12345!x" not in out
+    assert cli.main(args, client) == 0
+
+    def plain(text):  # os códigos são sorteados a cada execução
+        return re.sub(r"(?<=[-])[0-9a-f]{4,}(?=[->])", "*", text)
+
+    assert plain(_sent(client)) == plain(out.decode())
+
+
+def test_alerts_go_to_stderr(tmp_path, capsys):
+    file = tmp_path / "m.txt"
+    file.write_text("Não entrego às 15h.", "utf-8")
+    reply = {"tom": "ok", "reescrita": "Entrego às 16h."}
+    assert cli.main([str(file), "--reescrever"], ChatOnly(reply)) == 0
+    out, err = capsys.readouterr()
+    assert "saiu 15h; entrou 16h" in err and "tirou negação" in err and "saiu" not in out
