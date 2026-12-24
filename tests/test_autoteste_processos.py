@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import multiprocessing
 import os
+import re
 import subprocess
 import sys
 import time
@@ -86,6 +87,7 @@ WITH_MODEL = {
     "reduzir_ruido": "featherbox.tools.reduzir_ruido.worker.run",
     "image_batch": "featherbox.tools.image_batch.background.worker",
 }
+VOICE = ("transcricao", "ata_reuniao", "interview_simulator")
 
 
 @pytest.mark.parametrize("tool_id", WITH_MODEL)
@@ -99,7 +101,23 @@ def test_proof_with_the_real_model(tmp_path, started, tool_id):
     assert started == [WITH_MODEL[tool_id]]
 
 
-@pytest.mark.parametrize("tool_id", WITH_MODEL)
+@pytest.mark.parametrize("tool_id", VOICE)
+def test_voice_with_the_real_models(tmp_path, monkeypatch, tool_id):
+    for name in (processos.MODELS_VARIABLE, processos.AUDIO_VARIABLE):
+        if not os.environ.get(name):
+            pytest.skip(f"sem {name}")
+    opened = []
+    original = BaseProcess.start
+    # O alvo da entrevista é um partial, sem nome: aqui basta saber que houve um processo.
+    monkeypatch.setattr(BaseProcess, "start", lambda self: opened.append(self) or original(self))
+    result = prove(tool_id, tmp_path)
+    if not result["testado"]:
+        pytest.skip(result["detalhe"])
+    assert result["ok"], result["detalhe"]
+    assert len(opened) == 1
+
+
+@pytest.mark.parametrize("tool_id", [*WITH_MODEL, *VOICE])
 def test_without_the_model_nothing_is_approved(tmp_path, monkeypatch, started, tool_id):
     monkeypatch.delenv(processos.MODELS_VARIABLE, raising=False)
     for name, models in (("sem", None), ("vazia", tmp_path)):
@@ -184,6 +202,90 @@ def test_mask_is_checked(tmp_path, monkeypatch, data, ok):
     monkeypatch.setattr(background, "masks", masks)
     result = prove("image_batch", tmp_path, tmp_path)
     assert (result["ok"], result["testado"]) == (ok, True), result["detalhe"]
+
+
+@pytest.fixture
+def speech(tmp_path, monkeypatch):
+    """Tudo o que as provas de voz pedem, sem modelo: a fala é um tom, e nada a ouve."""
+    from featherbox_kit import download
+
+    try:
+        media.find_tools()
+    except media.MediaError as error:
+        pytest.skip(str(error))
+    file = processos._sound(tmp_path / "fala.wav", 1, 22_050, 1)
+    monkeypatch.setenv(processos.AUDIO_VARIABLE, str(file))
+    monkeypatch.setattr(download, "is_complete", lambda *_: True)
+    return file
+
+
+def answer_with(monkeypatch, text: str) -> None:
+    """Põe ``text`` no lugar do que cada ferramenta transcreveria."""
+    from featherbox.tools.ata_reuniao import audio as meeting
+    from featherbox.tools.ata_reuniao.transcript import from_segments
+    from featherbox.tools.interview_simulator import voice
+    from featherbox.tools.transcricao import logic
+
+    segments = [(0.0, 1.0, text)]
+    heard = logic.Result(segments, "pt", 1.0, "cpu")
+    monkeypatch.setattr(logic, "transcribe", lambda *_, **__: heard)
+    noted = meeting.AudioResult(from_segments(segments), True, 1.0, 1.0)
+    monkeypatch.setattr(meeting, "transcribe", lambda *_: noted)
+
+    async def answer(recording, _models):
+        assert recording.has_speech and recording.seconds == pytest.approx(1, abs=0.05)
+        assert len(voice._samples(recording.wav)) == pytest.approx(16_000, abs=800)
+        return text
+
+    class Detector:
+        def probability(self, frame):
+            assert 0 < len(frame) <= voice.FRAME_BYTES
+            return 0.95
+
+    monkeypatch.setattr(voice, "locate_model", lambda models: models)
+    monkeypatch.setattr(voice, "load_detector", lambda _models: Detector())
+    monkeypatch.setattr(voice, "transcribe_answer", answer)
+
+
+@pytest.mark.parametrize("tool_id", VOICE)
+def test_spoken_words_are_checked(tmp_path, monkeypatch, speech, tool_id):
+    answer_with(monkeypatch, "A REUNIÃO começa cedo.")
+    result = prove(tool_id, tmp_path / "certo", tmp_path)
+    assert result["ok"] and "começa, reunião" in result["detalhe"], result["detalhe"]
+
+    speech.with_suffix(".txt").write_text("O relatório chegou.", "utf-8")
+    result = prove(tool_id, tmp_path / "errado", tmp_path)
+    assert not result["ok"] and result["testado"]
+    assert "nenhuma palavra esperada" in result["detalhe"]
+
+
+@pytest.mark.parametrize("tool_id", VOICE)
+def test_without_speech_the_voice_is_not_tested(tmp_path, monkeypatch, speech, tool_id):
+    monkeypatch.delenv(processos.AUDIO_VARIABLE)
+    result = prove(tool_id, tmp_path / "a", tmp_path)
+    assert (result["ok"], result["testado"]) == (False, False)
+    assert processos.AUDIO_VARIABLE in result["detalhe"]
+
+
+def test_proofs_never_reach_microphone_speaker_or_clipboard():
+    source = Path(processos.__file__).read_text("utf-8")
+    forbidden = r"\brecord\b|microphone|winsound|sounddevice|playsound|QtMultimedia|clipboard"
+    assert re.findall(forbidden, source, re.IGNORECASE) == []
+
+
+def test_every_tool_with_a_separate_process_has_a_proof():
+    tools = ROOT / "featherbox" / "tools"
+    pattern = re.compile(r"\brun_process\(|\brunner\.transcribe\(|kit\.\w+\.runner import")
+    using = {
+        file.relative_to(tools).parts[0]
+        for file in tools.rglob("*.py")
+        if "tests" not in file.parts and pattern.search(file.read_text("utf-8"))
+    }
+    # Estas duas o autoteste já exercita, também em processo separado.
+    selftest = (ROOT / "featherbox" / "selftest.py").read_text("utf-8")
+    assert "converter.run(converter.Job(" in selftest and "ocr.extract(" in selftest
+    assert len(processos.PROOFS) == 11
+    assert processos.PROOFS.keys() | {"conversor", "ocr"} == using
 
 
 # -- resultado -----------------------------------------------------------------

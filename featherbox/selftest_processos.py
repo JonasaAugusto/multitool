@@ -4,7 +4,9 @@ No executável, o processo filho é o próprio Featherbox.exe: só ali estas pro
 uma chama a função pública da ferramenta, com o alvo de verdade, e confere o resultado.
 
 Modelos (opcionais, nada é baixado): FEATHERBOX_TESTE_MODELOS é uma pasta com uma subpasta por
-modelo, com os nomes que as próprias ferramentas usam. Sem ela, a prova diz que não testou.
+modelo, com os nomes que as próprias ferramentas usam. FEATHERBOX_TEST_WHISPER_AUDIO é uma fala em
+WAV com a frase de ``PHRASE``, ou com a de um .txt de mesmo nome ao lado dela. Sem eles, a prova diz
+que não testou. Nada é tocado nem gravado: o som vem sempre de arquivo.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import hashlib
 import json
 import multiprocessing
 import os
+import re
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -22,6 +25,8 @@ if TYPE_CHECKING:
     from featherbox_kit.media import Tools
 
 MODELS_VARIABLE = "FEATHERBOX_TESTE_MODELOS"
+AUDIO_VARIABLE = "FEATHERBOX_TEST_WHISPER_AUDIO"
+PHRASE = "A reunião de amanhã começa às nove horas na sala azul."
 
 Proof = Callable[[Path, Path | None], str]
 
@@ -304,6 +309,80 @@ def _background(work: Path, models: Path | None) -> str:
     return f"a máscara cobre a forma ({center} de 255) e não o canto ({corner})"
 
 
+def _speech(models: Path | None) -> tuple[Path, Path, Tools]:
+    """Pasta de modelos, fala e ffmpeg das provas de voz."""
+    from featherbox_kit.download import is_complete
+    from featherbox_kit.transcription import model
+
+    models = _need_models(models)
+    # Só a pasta de modelos: a cópia que o usuário tenha em outro lugar não conta.
+    whisper = models / model.FOLDER
+    _need_file(whisper if is_complete(whisper, model.FILES) else None, "Whisper large-v3")
+    if not os.environ.get(AUDIO_VARIABLE):
+        raise NotTested(f"sem fala: {AUDIO_VARIABLE} não foi definida")
+    audio = Path(os.environ[AUDIO_VARIABLE])
+    if not audio.is_file():
+        raise NotTested(f"a fala {audio.name} não existe")
+    return models, audio, _media_tools()
+
+
+def _check_words(text: str, audio: Path) -> str:
+    def words(value: str) -> set[str]:
+        return {word for word in re.findall(r"\w+", value.casefold()) if len(word) >= 4}
+
+    phrase = audio.with_suffix(".txt")
+    expected = words(phrase.read_text("utf-8-sig") if phrase.is_file() else PHRASE)
+    found = sorted(expected & words(text))
+    assert found, f"nenhuma palavra esperada em {text[:120]!r}"
+    return f"{len(found)} de {len(expected)} palavras esperadas: {', '.join(found)}"
+
+
+def _transcription(_work: Path, models: Path | None) -> str:
+    from featherbox.tools.transcricao import logic
+    from featherbox_kit.transcription import model
+
+    models, audio, tools = _speech(models)
+    result = logic.transcribe(audio, models / model.FOLDER, ffmpeg=tools.ffmpeg, language="pt")
+    return _check_words(logic.to_text(result.segments), audio)
+
+
+def _meeting(_work: Path, models: Path | None) -> str:
+    from featherbox.tools.ata_reuniao import audio as meeting
+
+    models, audio, _tools = _speech(models)
+    result = meeting.transcribe(audio, models)
+    assert result.complete, f"transcrição incompleta: {result.transcript.warnings}"
+    return _check_words(" ".join(line.text for line in result.transcript.lines), audio)
+
+
+def _interview(work: Path, models: Path | None) -> str:
+    import asyncio
+    import wave
+
+    from featherbox.tools.interview_simulator import voice
+    from featherbox_kit import media
+
+    models, audio, tools = _speech(models)
+    _need_file(voice.locate_model(models), voice.MODEL.name)
+    answer = work / "resposta.wav"  # no formato em que a ferramenta guarda a resposta
+    shape = ("-ac", "1", "-ar", str(voice.SAMPLE_RATE), "-c:a", "pcm_s16le")
+    media.run(tools, [*media.input_arguments(audio), *shape, str(answer)])
+    with wave.open(str(answer), "rb") as stream:
+        seconds = stream.getnframes() / voice.SAMPLE_RATE
+        samples = stream.readframes(stream.getnframes())
+
+    detector, size = voice.load_detector(models), voice.FRAME_BYTES
+    chances = [
+        detector.probability(samples[start : start + size])
+        for start in range(0, len(samples), size)
+    ]
+    assert max(chances) > 0.8, f"o detector não achou voz: no máximo {max(chances):.2f}"
+
+    recording = voice.Recording(answer.read_bytes(), seconds, True, "usuário")
+    text = asyncio.run(voice.transcribe_answer(recording, models))
+    return f"voz detectada ({max(chances):.2f}); {_check_words(text, audio)}"
+
+
 PROOFS: dict[str, Proof] = {
     "conversor_dados": _data_converter,
     "limpa_metadados": _metadata_cleaner,
@@ -313,4 +392,8 @@ PROOFS: dict[str, Proof] = {
     "ampliar_imagem": _enlarge,
     "reduzir_ruido": _noise,
     "image_batch": _background,
+    # O Whisper ocupa uns 3 GB: ``run`` só abre o seguinte depois que o anterior sai.
+    "transcricao": _transcription,
+    "ata_reuniao": _meeting,
+    "interview_simulator": _interview,
 }
