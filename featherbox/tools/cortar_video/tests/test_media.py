@@ -361,6 +361,24 @@ def test_sound_only_file(tmp_path):
         logic.open_source(tmp_path / "a.wav")
 
 
+@pytest.mark.parametrize(
+    "name, exact",
+    [("mp4", True), ("mp4", False), ("gop-aberto-mkv", False), ("gop-aberto-ts", False)],
+)
+def test_preview_shows_the_first_and_the_last_frame_of_the_cut(videos, tmp_path, name, exact):
+    path = videos(name)
+    source = logic.open_source(path)
+    chosen = logic.plan(source, START + 2, END + 1.5, exact=exact, snap="seguinte")
+    shown = sorted(t for t in source.times if 0 <= t < math.inf)
+    wanted = [n for n, t in enumerate(shown) if chosen.start - 0.001 <= t < chosen.end - 0.001]
+    original = gray(path)
+    for time, place in ((chosen.start, wanted[0]), (logic.last_frame(source, chosen), wanted[-1])):
+        picture = tmp_path / "quadro.png"
+        picture.write_bytes(logic.preview(source, time))
+        frame = gray(picture)[0]
+        assert min(range(len(original)), key=lambda n: distance(original[n], frame)) == place
+
+
 def test_location_is_found_and_stays_in_the_cut(videos, tmp_path):
     assert not logic.open_source(videos("mp4")).has_location
     path, output = tmp_path / "a.mp4", tmp_path / "b.mp4"

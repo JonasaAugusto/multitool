@@ -278,6 +278,41 @@ def suggested_name(source: Source, plan: Plan) -> str:
     return f"{source.info.path.stem} ({first} a {last}){output_suffix(source, plan.exact)}"
 
 
+# -- prévia -------------------------------------------------------------------
+def last_frame(source: Source, plan: Plan) -> float:
+    """Instante do último quadro do trecho; aproximado se o arquivo não informa os quadros."""
+    if source.times and not plan.exact:
+        return max(_shown_times(source, plan))
+    inside = (time for time in source.times if plan.start <= time < plan.end)
+    return max(inside, default=max(plan.start, plan.end - 0.1))
+
+
+def preview(
+    source: Source,
+    seconds: float,
+    *,
+    tools: media.Tools | None = None,
+    cancel: threading.Event | None = None,
+    max_side: int = 480,
+) -> bytes:
+    """Imagem, em PNG, do primeiro quadro que aparece a partir de ``seconds``."""
+    with _readable_errors():
+        tools = tools or media.find_tools()
+        # O salto pode parar adiante; os instantes continuam certos, e o filtro escolhe por eles.
+        jump = _jump(source, seconds) if source.keyframes else max(0.0, seconds - 10)
+        chosen = f"select='gte(t,{max(0.0, seconds - jump - _MARGIN):.6f})'"
+        return media.frame(tools, source.info.path, jump, cancel, filters=chosen, max_side=max_side)
+
+
+def _jump(source: Source, start: float) -> float:
+    """De onde começar a decodificar para chegar em ``start``.
+
+    O salto do ffmpeg pode parar num quadro-chave adiante (visto em TS); por isso, bem antes.
+    """
+    earlier = [k for k in source.keyframes if k <= start]
+    return earlier[-_KEYFRAMES_BACK] if len(earlier) >= _KEYFRAMES_BACK else 0.0
+
+
 # -- corte --------------------------------------------------------------------
 def cut(
     source: Source,
@@ -511,10 +546,7 @@ def _exact_cut(
     status: Status,
     cancel: threading.Event | None,
 ) -> tuple[str, ...]:
-    # O salto pode parar num quadro-chave adiante (visto em TS). Por isso salta para bem antes e
-    # descarta o resto depois de decodificar.
-    earlier = [k for k in source.keyframes if k <= plan.start]
-    jump = earlier[-_KEYFRAMES_BACK] if len(earlier) >= _KEYFRAMES_BACK else 0.0
+    jump = _jump(source, plan.start)  # o que vem antes do início é descartado já decodificado
     before = ["-ss", f"{jump:.6f}", "-to", f"{plan.end:.6f}"] if jump else []
     media.run(
         tools,
