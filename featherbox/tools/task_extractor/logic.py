@@ -93,6 +93,7 @@ class Task:
     issues: tuple[str, ...] = ()  # o que conferir, em português
     span: tuple[int, int] | None = None  # onde o trecho está na mensagem
     uid: str = ""  # identidade no calendário: não muda quando a tarefa é editada
+    origins: tuple[tuple[int, int], ...] = ()  # parte da mensagem e posição na resposta
     revision: int = 0  # quantas vezes mudou desde que veio da IA
 
 
@@ -103,6 +104,7 @@ class Extraction:
     usage: Usage = Usage()
     warnings: tuple[str, ...] = ()
     model: str = ""  # o informado pelo serviço, para o custo
+    errors: Mapping[int, str] = field(default_factory=dict)  # por que cada parte faltou
     missing: tuple[int, ...] = ()  # partes do texto sem resposta; as tarefas delas não estão aqui
 
 
@@ -368,16 +370,19 @@ def _new_uid(seed: str, task: Task, used: Counter[str]) -> str:
     return hashlib.sha256(f"{used[key]}{key}".encode("utf-8", "replace")).hexdigest()[:32]
 
 
+def over_limit(extra: int) -> str:
+    count = _counted(extra, "tarefa ficou", "tarefas ficaram")
+    return f"A lista mostra só {MAX_TASKS} tarefas; {count} de fora."
+
+
 def _limited(extraction: Extraction) -> Extraction:
     extra = len(extraction.tasks) - MAX_TASKS
     if extra <= 0:
         return extraction
-    count = _counted(extra, "tarefa ficou", "tarefas ficaram")
-    warning = f"A lista mostra as {MAX_TASKS} primeiras; {count} de fora."
     return replace(
         extraction,
         tasks=extraction.tasks[:MAX_TASKS],
-        warnings=(*extraction.warnings, warning),
+        warnings=(*extraction.warnings, over_limit(extra)),
     )
 
 
@@ -462,6 +467,7 @@ def _joined(one: Task, other: Task) -> Task:
         owner=best.owner or rest.owner,
         details=details,
         issues=tuple(issues),
+        origins=(*one.origins, *other.origins),
     )
 
 
@@ -606,12 +612,22 @@ def collect(
     request: Request, replies: Mapping[int, Reply], errors: Mapping[int, str] | None = None
 ) -> Extraction:
     """A lista com as partes que já têm resposta; as outras viram aviso e ``missing``."""
+    return _limited(gather(request, replies, errors))
+
+
+def gather(
+    request: Request, replies: Mapping[int, Reply], errors: Mapping[int, str] | None = None
+) -> Extraction:
+    """``collect`` sem o limite de tarefas."""
     seed = _seed(request.text, request.today)
-    found = [
-        _parse(replies[index].data, part.text, request.today, f"{seed}{index}", part.start)
-        for index, part in enumerate(request.parts)
-        if index in replies
-    ]
+    found = []
+    for index, part in enumerate(request.parts):
+        if index not in replies:
+            found.append(Extraction())  # as partes em volta de uma que falta não são vizinhas
+            continue
+        read = _parse(replies[index].data, part.text, request.today, f"{seed}{index}", part.start)
+        tasks = [replace(task, origins=((index, n),)) for n, task in enumerate(read.tasks)]
+        found.append(replace(read, tasks=tasks))
     missing = tuple(index for index in range(len(request.parts)) if index not in replies)
     warnings = []
     for index in missing:
@@ -623,13 +639,12 @@ def collect(
         )
     warnings += [warning for extraction in found for warning in extraction.warnings]
     questions = [question for extraction in found for question in extraction.questions]
-    return _limited(
-        Extraction(
-            _merge([extraction.tasks for extraction in found]),
-            list(dict.fromkeys(questions)),
-            warnings=tuple(warnings),
-            missing=missing,
-        )
+    return Extraction(
+        _merge([extraction.tasks for extraction in found]),
+        list(dict.fromkeys(questions)),
+        warnings=tuple(warnings),
+        errors=dict(errors or {}),
+        missing=missing,
     )
 
 
