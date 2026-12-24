@@ -1,3 +1,4 @@
+import asyncio
 import csv
 import io
 import json
@@ -263,3 +264,39 @@ def test_ai_options_that_do_not_fit(args):
     with pytest.raises(SystemExit) as stop:
         cli.main(["a.png", *args])
     assert stop.value.code == 2
+
+
+def test_partial_correction_says_so_in_the_output(receipt, monkeypatch, tmp_path, capsysbinary):
+    path, _ = receipt
+    monkeypatch.setattr(logic, "to_text", lambda *a: "a rnesa azul\n" * 1500)
+    fix = swap(("rnesa", "mesa"))
+    for fmt in ("txt", "json"):
+        target = tmp_path / f"novo.{fmt}"
+        args = [path, "--corrigir", "--formato", fmt, "--saida", str(target)]
+        assert cli.main(args, FakeAI(fix, {"outro": 1})) == 1
+        content = target.read_text("utf-8")
+        if fmt == "txt":
+            assert content.startswith("[Correção por IA incompleta. Sem corrigir: linhas ")
+        else:
+            assert "incompleta" in json.loads(content)["correcao_incompleta"]
+    outputs(capsysbinary)
+    assert cli.main([path, "--corrigir"], FakeAI(fix)) == 0
+    assert "incompleta" not in "".join(outputs(capsysbinary))
+
+
+def test_ctrl_c_keeps_what_was_paid(receipt, monkeypatch, tmp_path, capsysbinary):
+    path, _ = receipt
+    monkeypatch.setattr(logic, "to_text", lambda *a: "a rnesa azul\n" * 1500)
+    real = asyncio.run
+
+    def interrupted(work):
+        real(work)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.asyncio, "run", interrupted)
+    target = tmp_path / "novo.txt"
+    args = [path, "--corrigir", "--saida", str(target)]
+    assert cli.main(args, FakeAI(swap(("rnesa", "mesa")), {"outro": 1})) == 1
+    text = target.read_text("utf-8")
+    assert text.startswith("[Correção por IA incompleta.") and "a mesa azul" in text
+    assert "Cancelado" in outputs(capsysbinary)[1]

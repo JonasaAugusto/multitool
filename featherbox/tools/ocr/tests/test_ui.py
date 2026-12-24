@@ -10,8 +10,9 @@ import pytest
 
 from featherbox_kit.ocr.layout import Item
 
+from .. import improve as improve_logic
 from .. import improve_ui, logic, ui
-from .test_improve import CPF, FakeAI, item, swap
+from .test_improve import CPF, Cancelled, FakeAI, item, swap
 from .test_logic import draw
 
 
@@ -319,6 +320,144 @@ def test_interrupted_reply_is_never_shown_as_complete(ai_page):
     assert "incompleta: 1 bloco" in ai_page.improve.status.text()
     ai_page.improve.edits.reject_all()
     assert "incompleta" in ai_page.improve.status.text()
+
+
+LONG = "a rnesa azul\n" * 2000  # três blocos
+MESA = swap(("rnesa", "mesa"))
+
+
+@pytest.fixture
+def cancelled(ai_page, loop):
+    """Correção de três blocos cancelada depois do primeiro."""
+    read(ai_page, "a rnesa azul")
+    ai_page.text.setPlainText(LONG)
+    client = ai_page.fake = Cancelled(MESA, at=1)
+    card = ai_page.improve
+    card.propose()
+    card.ai.send_now()
+
+    async def first():
+        while not client.calls:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+
+    loop.run_until_complete(first())
+    card.ai.cancel_button.click()
+    loop.run_until_complete(asyncio.sleep(0.05))
+    return ai_page
+
+
+def saved_text(page, tmp_path, monkeypatch):
+    from featherbox.ui import dialogs
+
+    suggested = []
+
+    def ask(_parent, name, *_args, **_options):
+        suggested.append(Path(name).name)
+        return str(tmp_path / "saida")
+
+    monkeypatch.setattr(dialogs, "ask_save_path", ask)
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: True)
+    (tmp_path / "saida").unlink(missing_ok=True)
+    assert page.save_button.save() == tmp_path / "saida"
+    return suggested[0], (tmp_path / "saida").read_text("utf-8")
+
+
+def test_cancelling_shows_what_arrived_as_partial(cancelled, tmp_path, monkeypatch):
+    from PySide6.QtGui import QGuiApplication
+
+    card = cancelled.improve
+    assert card.correction.missing == (2, 3) and "Cancelado" in card.ai.status.text()
+    assert "incompleta: 2 blocos" in card.status.text()
+    assert all(lines in card.status.text() for lines in card.correction.left_out)
+    assert not card.retry_button.isHidden() and cancelled.text.toPlainText() == LONG
+    card.apply_button.click()
+    assert "incompleta" in card.status.text() and card.status.property("level") == "warn"
+    note = card.correction.partial_note
+    cancelled.copy()
+    copied = QGuiApplication.clipboard().text()
+    assert copied.startswith(note) and "a mesa azul" in copied
+    assert "incompleta" in cancelled.status.text()
+    name, text = saved_text(cancelled, tmp_path, monkeypatch)
+    assert "-parcial" in name and text.startswith(note)
+    cancelled.format.setCurrentIndex(1)
+    name, text = saved_text(cancelled, tmp_path, monkeypatch)
+    assert "-parcial" in name and json.loads(text)["correcao_incompleta"] == note
+    card.undo_button.click()  # sem a correção, o aviso também sai
+    cancelled.copy()
+    assert QGuiApplication.clipboard().text() == LONG
+
+
+def test_only_the_rest_is_asked_with_its_own_preview(cancelled, answers):
+    card = cancelled.improve
+    card.edits.reject_all()
+    card.apply_button.click()
+    card.edits.restore([0])
+    card.apply_button.click()
+    client = cancelled.use(MESA)
+    card.retry_button.click()
+    shown = card.ai.preview.toPlainText()
+    assert not client.calls and "2 pedidos" in card.ai.summary.text()
+    assert "1 de 3 blocos já chegaram" in card.ai.summary.text()
+    cancelled.wait(card.ai.send_now())
+    sent = [messages[-1]["content"] for messages, _, _ in client.calls]
+    assert len(sent) == 2 and all(text in shown for text in sent)
+    result = card.correction
+    assert not result.missing and card.retry_button.isHidden()
+    accepted = card.edits.accepted()
+    assert accepted == [0, 1, 2]
+    card.apply_button.click()
+    assert not answers.asked  # o parcial aplicado não conta como edição à mão
+    assert cancelled.text.toPlainText() == improve_logic.accept(result, accepted)
+    assert card.note == ""
+
+
+def test_what_was_refused_stays_refused(cancelled):
+    card = cancelled.improve
+    card.edits.reject_all()
+    cancelled.use(MESA)
+    card.retry_button.click()
+    cancelled.wait(card.ai.send_now())
+    assert not card.correction.missing and card.edits.accepted() == [1, 2]
+
+
+def test_cancelling_the_fields_does_not_bring_the_correction_back(cancelled, loop):
+    card = cancelled.improve
+    card.mode.setCurrentIndex(1)
+    cancelled.fake = Cancelled(MESA, at=0)
+    card.propose()
+    card.ai.send_now()
+    loop.run_until_complete(asyncio.sleep(0.05))
+    card.ai.cancel_button.click()
+    assert "blocos" not in card.ai.status.text()
+    card.mode.setCurrentIndex(0)
+    card.propose()  # e o que já tinha chegado continua guardado
+    assert "1 de 3 blocos já chegaram" in card.ai.summary.text()
+
+
+def test_proposing_again_also_resumes_but_not_for_another_text(cancelled):
+    card = cancelled.improve
+    card.propose()
+    assert "2 pedidos" in card.ai.summary.text()
+    card.ai.back_button.click()
+    card.ai.mask_box.setChecked(False)
+    card.propose()
+    assert "3 pedidos" in card.ai.summary.text()
+    card.ai.back_button.click()
+    card.retry_button.click()  # o resto vai como foram os primeiros
+    assert "vão mascarados" in card.ai.summary.text()
+    cancelled.text.setPlainText("outro texto")
+    assert card.ai.preview_box.isHidden()
+    card.propose()
+    assert "blocos já chegaram" not in card.ai.summary.text()
+
+
+def test_a_new_reading_forgets_the_partial(cancelled):
+    cancelled.restore_original()
+    card = cancelled.improve
+    assert card.correction is None and card.retry_button.isHidden() and not card.note
+    card.retry()
+    assert card.ai.preview_box.isHidden()
 
 
 def test_fields_say_what_is_in_the_text_and_can_be_saved(ai_page, tmp_path, monkeypatch):

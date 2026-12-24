@@ -73,12 +73,28 @@ class Block:
     start: int
 
 
+@dataclass
+class Received:
+    """O que já voltou, por posição do bloco. Fica no pedido para não ser pago de novo."""
+
+    replies: dict[int, _Reply] = field(default_factory=dict)
+    errors: dict[int, str] = field(default_factory=dict)
+    usage: Usage = Usage()  # inclui as respostas recusadas, que também são cobradas
+    model: str = ""
+
+
 @dataclass(frozen=True)
 class Request:
     original: str
     blocks: tuple[Block, ...]
     protected: tuple[Outgoing, ...]  # o texto e, se houver, os campos desejados
     wanted: str = ""
+    received: Received = field(default_factory=Received, compare=False, repr=False)
+
+    @property
+    def pending(self) -> tuple[int, ...]:
+        """Posições dos blocos ainda sem resposta aproveitável."""
+        return tuple(i for i in range(len(self.blocks)) if i not in self.received.replies)
 
 
 @dataclass(frozen=True)
@@ -92,11 +108,22 @@ class Correction:
     usage: Usage = Usage()
     model: str = ""  # o que respondeu, para calcular o custo
     reasons: Mapping[int, str] = field(default_factory=dict)  # por que cada uma pede conferência
+    left_out: tuple[str, ...] = ()  # as linhas de cada bloco de ``missing``
+
+    @property
+    def partial_note(self) -> str:
+        """Aviso que vai junto do texto copiado ou salvo; vazio se todos os blocos voltaram."""
+        if not self.missing:
+            return ""
+        return f"[Correção por IA incompleta. Sem corrigir: {', '.join(self.left_out)}.]"
 
 
 def preview(request: Request) -> Sending:
-    """O que será enviado, a partir das mesmas mensagens que o cliente recebe."""
-    return sending([block.messages for block in request.blocks], request.protected)
+    """O que será enviado agora, a partir das mesmas mensagens que o cliente recebe."""
+    pending = [request.blocks[index] for index in request.pending]
+    whole = len(pending) == len(request.blocks)
+    protected = request.protected if whole else [block.outgoing for block in pending]
+    return sending([block.messages for block in pending], protected)
 
 
 # -- correção ------------------------------------------------------------------
@@ -147,40 +174,52 @@ async def correct(
     """Envia um bloco por vez; antes de cada um, ``on_progress`` recebe o número dele e o total.
 
     Bloco sem resposta aproveitável fica como estava e entra em ``missing``. Se nenhum voltar,
-    levanta ``AIResponseError``. Nenhum pedido é refeito sozinho.
+    levanta ``AIResponseError``. Nenhum pedido é refeito sozinho. As respostas ficam em ``request``:
+    depois de cancelar, ``assemble`` monta o parcial, e outra chamada só envia o que falta.
     """
     total = len(request.blocks)
-    received: dict[int, _Reply] = {}
-    models = []
+    received, numbers = request.received, request.pending
+    for index in numbers:
+        received.errors.pop(index, None)
 
     def job(index: int, block: Block) -> Callable[[], Any]:
         async def ask() -> tuple[_Reply, Usage]:
             if on_progress:
                 on_progress(index + 1, total)
-            result = await client.chat(block.messages, model=model, json_mode=True)
-            models.append(result.model)
-            data = parse_json(result)  # recusa a resposta interrompida
+            usage = Usage()
             try:
-                return _read_correction(data, block), result.usage
+                result = await client.chat(block.messages, model=model, json_mode=True)
+                usage = result.usage
+                received.model = received.model or result.model
+                reply = _read_correction(parse_json(result), block)
             except (AIResponseError, textdiff.TextTooLargeError) as error:
-                raise AIResponseError(str(error), usage=result.usage) from error
+                usage = getattr(error, "usage", usage) if usage == Usage() else usage
+                received.usage += usage
+                raise AIResponseError(str(error), usage=usage) from error
+            received.usage += usage
+            received.replies[index] = reply
+            return reply, usage
 
         return ask
 
-    run = await run_batch(
-        [job(index, block) for index, block in enumerate(request.blocks)],
-        on_result=lambda index, reply, _usage: received.update({index: reply}),
-    )
-    if not received:
+    run = await run_batch([job(index, request.blocks[index]) for index in numbers])
+    received.errors.update({numbers[index]: text for index, text in run.errors.items()})
+    if not received.replies:
         raise AIResponseError(next(iter(run.errors.values())), usage=run.usage)
+    return assemble(request)
+
+
+def assemble(request: Request) -> Correction:
+    """A correção com o que já voltou; o resto fica como estava e entra em ``missing``."""
+    received, total = request.received, len(request.blocks)
     edits, masked, warnings = [], {}, []
     for index, block in enumerate(request.blocks):
         where = "O texto" if total == 1 else f"O bloco {index + 1} ({_lines(request, block)})"
-        if index not in received:
-            why = run.errors.get(index, "O envio parou antes dele.")
+        if index not in received.replies:
+            why = received.errors.get(index, "O envio parou antes dele.")
             warnings.append(f"{where} ficou como estava. {why}")
             continue
-        reply = received[index]
+        reply = received.replies[index]
         masked |= {len(edits) + position: MASKED for position in reply.masked}
         edits += (
             textdiff.Edit(e.kind, e.before, e.after, e.start + block.start, e.end + block.start)
@@ -199,10 +238,11 @@ async def correct(
         tuple(edits),
         frozenset(reasons),
         tuple(warnings),
-        tuple(index + 1 for index in range(total) if index not in received),
-        run.usage,
-        next(filter(None, models), ""),
+        tuple(index + 1 for index in request.pending),
+        received.usage,
+        received.model,
         reasons,
+        tuple(_lines(request, request.blocks[index]) for index in request.pending),
     )
 
 
@@ -461,9 +501,13 @@ def structured_to_json(result: Structured) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
 
 
-def corrected_json(recognized: str, text: str) -> str:
-    """Junta o texto corrigido ao JSON do reconhecimento, que continua inteiro em "documentos"."""
+def corrected_json(recognized: str, text: str, note: str = "") -> str:
+    """Junta o texto corrigido ao JSON do reconhecimento, que continua inteiro em "documentos".
+
+    ``note`` é o ``partial_note`` da correção: aparece antes do texto.
+    """
     data = {
+        **({"correcao_incompleta": note} if note else {}),
         "aviso": "O texto corrigido não foi lido da imagem: ele foi mudado depois da leitura. Os "
         "trechos, as posições e a confiança são os do reconhecimento original.",
         "texto_corrigido": text,

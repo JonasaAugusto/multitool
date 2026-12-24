@@ -75,6 +75,12 @@ class ImproveCard(Card):
         self.correction: improve.Correction | None = None
         self._expected = ""  # o que a caixa tinha quando a lista valia para ela
         self._undo: str | None = None
+        self.note = ""  # diz que o texto da caixa recebeu uma correção incompleta
+        self._undo_note = ""
+        self._before_note = ""  # a do texto que a IA recebeu
+        self._request: improve.Request | None = None  # guarda os blocos já respondidos
+        self._personal = True
+        self._correcting = False  # o envio em andamento é de correção, não de campos
 
         self.toggle = button("")
         self.toggle.clicked.connect(lambda: self.expand(self.content.isHidden()))
@@ -94,6 +100,7 @@ class ImproveCard(Card):
         layout.addLayout(self.form)
         self.ai = AIPanel(ctx, PRIVACY, "Ver o que será enviado", maskable=True)
         self.ai.run_button.clicked.connect(self.propose)
+        self.ai.cancel_button.clicked.connect(self._cancelled)  # depois do cancelamento
         layout.addWidget(self.ai)
         self.mode.currentIndexChanged.connect(self._mode_changed)
         self.wanted.textChanged.connect(self.ai.withdraw)
@@ -102,6 +109,9 @@ class ImproveCard(Card):
         self.warnings = StatusLabel()
         layout.addWidget(self.status)
         layout.addWidget(self.warnings)
+        self.retry_button = button("Pedir o que falta")
+        self.retry_button.clicked.connect(self.retry)
+        layout.addLayout(row(self.retry_button))
         layout.addWidget(self._build_edits())
         layout.addWidget(self._build_fields())
         self.body.addWidget(self.content)
@@ -179,6 +189,8 @@ class ImproveCard(Card):
         """O texto vai ser trocado por outra leitura: nada do anterior vale mais."""
         self.ai.withdraw()
         self.ai.cancel()
+        self._request = None
+        self.note = ""
         self.clear()
 
     def clear(self) -> None:
@@ -186,6 +198,7 @@ class ImproveCard(Card):
         self.structured = None
         self._undo = None
         self.undo_button.setEnabled(False)
+        self.retry_button.hide()
         self.status.clear()
         self.warnings.clear()
         self.edits.set_rows(())
@@ -204,10 +217,13 @@ class ImproveCard(Card):
         if not self.ai.run_button.isEnabled():
             return
         text, personal = self.text.toPlainText(), self.ai.mask_personal
+        old = self._request
         fields = self.mode.currentData() == "campos"
         try:
             if fields:
                 request = improve.prepare_structure(text, self.wanted.text(), personal=personal)
+            elif self._resumable() and old.original == text and self._personal == personal:
+                request = old  # só os blocos que faltam
             else:
                 request = improve.prepare_correction(text, personal=personal)
         except improve.InputError as error:
@@ -221,29 +237,106 @@ class ImproveCard(Card):
                 model=self.ctx.ai_model,
             )
             return
+        self._propose_correction(request, personal)
+
+    def _resumable(self) -> bool:
+        request = self._request
+        return bool(request and request.received.replies and request.pending)
+
+    def retry(self) -> None:
+        """Só os blocos que faltam na correção mostrada, com a própria prévia."""
+        if self._resumable() and self.ai.run_button.isEnabled():
+            self._propose_correction(self._request, self._personal)
+
+    def _propose_correction(self, request: improve.Request, personal: bool) -> None:
+        def send() -> Any:
+            self._request, self._personal = request, personal
+            self._correcting = True
+            self.retry_button.setEnabled(False)
+            return improve.correct(
+                self.ctx.ai, self.ctx.ai_model, request, on_progress=self.ai.show_progress
+            )
+
         self.ai.propose(
             improve.preview(request),
-            lambda: improve.correct(
-                self.ctx.ai, self.ctx.ai_model, request, on_progress=self.ai.show_progress
-            ),
+            send,
             self._show_correction,
+            lambda _error: self._collect(),
             model=self.ctx.ai_model,
         )
+        lines = []
+        if ready := len(request.received.replies):
+            total = len(request.blocks)
+            lines.append(f"{ready} de {total} blocos já chegaram e não serão pedidos de novo.")
+        if personal != self.ai.mask_personal:
+            state = "mascarados" if personal else "sem máscara"
+            lines.append(f"Os dados pessoais vão {state}, como nos blocos que já chegaram.")
+        self.ai.summary.setText("\n".join([self.ai.summary.text(), *lines]))
+
+    def _cancelled(self) -> None:
+        if self._collect():
+            self.ai.status.show_message(
+                "Cancelado. Os blocos que já tinham chegado estão abaixo.", "warn"
+            )
+
+    def _collect(self) -> bool:
+        """Mostra os blocos que chegaram antes do cancelamento ou da falha."""
+        self.retry_button.setEnabled(True)
+        correcting, self._correcting = self._correcting, False
+        if not correcting or self._request is None or not self._request.received.replies:
+            return False
+        self._show_correction(improve.assemble(self._request))
+        return True
 
     # -- correção --------------------------------------------------------------
     def _show_correction(self, result: improve.Correction) -> None:
+        self._correcting = False
+        decided = self._decisions(result)
+        if decided is None:  # correção de outro texto: o de agora pode já ser um parcial aplicado
+            self._expected = result.before
+            self._before_note = self.note if self.text.toPlainText() == result.before else ""
         self.clear()
-        self.correction, self._expected = result, result.before
+        self.correction = result
         self.edits.set_rows(
             [
                 EditRow(e.before, e.after, result.reasons.get(i, ""), risky=i in result.risky)
                 for i, e in enumerate(result.edits)
             ]
         )
+        if decided is not None:
+            self.edits.restore(*decided)
+        self.retry_button.setVisible(bool(result.missing))
+        self.retry_button.setEnabled(True)
         self.edits_box.setVisible(bool(result.edits))
         self.warnings.show_message("\n".join(result.warnings), "warn")
         self.ai.show_usage(result.usage, result.model or self.ctx.ai_model)
         self._show_status()
+
+    def _decisions(self, result: improve.Correction) -> tuple[list[int], list[int]] | None:
+        """As escolhas já feitas na mesma correção, agora com mais blocos: aceitas e por decidir."""
+        old = self.correction
+        if old is None or old.before != result.before:
+            return None
+        state = dict.fromkeys(range(len(old.edits)), "recusada")
+        state |= dict.fromkeys(self.edits.accepted(), "aceita")
+        state |= dict.fromkeys(self.edits.pending(), "por decidir")
+        known = {
+            (edit.start, edit.end, edit.after): (state[index], index in old.risky)
+            for index, edit in enumerate(old.edits)
+        }
+        accepted, pending = [], []
+        for index, edit in enumerate(result.edits):
+            risky = index in result.risky
+            choice, was_risky = known.get((edit.start, edit.end, edit.after), ("", False))
+            if choice == "recusada":
+                continue
+            if choice == "aceita" and (was_risky or not risky):
+                accepted.append(index)
+            elif risky or choice == "por decidir":
+                pending.append(index)
+            else:
+                accepted.append(index)
+        return accepted, pending
 
     def _show_status(self) -> None:
         result = self.correction
@@ -252,7 +345,8 @@ class ImproveCard(Card):
         if result.missing:
             count = len(result.missing)
             what = "1 bloco ficou" if count == 1 else f"{count} blocos ficaram"
-            self.status.show_message(f"Correção incompleta: {what} sem corrigir.", "warn")
+            where = ", ".join(result.left_out)
+            self.status.show_message(f"Correção incompleta: {what} sem corrigir ({where}).", "warn")
         elif not result.edits:
             self.status.show_message("A IA não mudou nada no texto.", "ok")
         elif waiting := len(self.edits.pending()):
@@ -282,11 +376,15 @@ class ImproveCard(Card):
         accepted = self.edits.accepted()
         self.applied.emit(improve.accept(self.correction, accepted))
         self._undo, self._expected = current, self.text.toPlainText()
+        self._undo_note = self.note
+        self.note = self.correction.partial_note if accepted else self._before_note
         self.undo_button.setEnabled(True)
         left = len(self.edits.pending())
         message = f"Mudanças no texto: {len(accepted)} de {len(self.correction.edits)}."
         if left:
             message += f" Por decidir, fora do texto: {left}."
+        if self.correction.missing:
+            message += f" Correção incompleta: falta {', '.join(self.correction.left_out)}."
         incomplete = bool(left or self.correction.missing)
         self.status.show_message(message, "warn" if incomplete else "ok")
 
@@ -303,6 +401,7 @@ class ImproveCard(Card):
             return
         self.applied.emit(self._undo)
         self._undo, self._expected = None, self.text.toPlainText()
+        self.note = self._undo_note
         self.undo_button.setEnabled(False)
         self.status.show_message("O texto voltou a ser o de antes de aplicar.")
 

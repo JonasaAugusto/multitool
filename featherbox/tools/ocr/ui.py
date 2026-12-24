@@ -322,12 +322,18 @@ class OcrPage(ToolPage):
         if not self.documents:
             return
         fmt = self.format.currentData()
-        content = self.text.toPlainText()
+        note, content = self._partial_note(), self.text.toPlainText()
         if fmt == "json":
             recognized = logic.to_json(self.documents)
-            content = improve.corrected_json(recognized, content) if self.corrected else recognized
+            if self.corrected:
+                content = improve.corrected_json(recognized, content, note)
+            else:
+                content = recognized
+        elif note:
+            content = f"{note}\n\n{content}"
         self.save_button.discard_pending()
-        artifact = self.ctx.files.create(f"{self.stem}.{fmt}", content.encode("utf-8"))
+        stem = f"{self.stem}-parcial" if note else self.stem
+        artifact = self.ctx.files.create(f"{stem}.{fmt}", content.encode("utf-8"))
         self.save_button.set_artifact(artifact)
         self.edited = False
 
@@ -336,8 +342,19 @@ class OcrPage(ToolPage):
             self._publish()
 
     def copy(self) -> None:
-        QGuiApplication.clipboard().setText(self.text.toPlainText())
+        text = self.text.toPlainText()
+        if note := self._partial_note():
+            QGuiApplication.clipboard().setText(f"{note}\n\n{text}")
+            self.status.show_message(
+                "Texto copiado, com o aviso de que a correção está incompleta.", "warn"
+            )
+            return
+        QGuiApplication.clipboard().setText(text)
         self.status.show_message("Texto copiado.", "ok")
+
+    def _partial_note(self) -> str:
+        """Aviso que acompanha o texto se a correção aplicada nele não cobriu tudo."""
+        return self.improve.note if self.corrected else ""
 
     def on_show(self) -> None:
         self._update_buttons()

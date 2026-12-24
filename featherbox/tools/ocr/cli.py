@@ -153,15 +153,21 @@ def _warn(warnings: Sequence[str]) -> None:
 
 
 def _correct(args: argparse.Namespace, client: AIClient, request: improve.Request):
-    """(texto, código de saída). Código 1 se algum bloco ficou sem resposta."""
-    result = asyncio.run(
-        improve.correct(
-            client,
-            args.modelo,
-            request,
-            on_progress=lambda n, total: print(f"Pedido {n} de {total}", file=sys.stderr),
+    """(texto, aviso de incompleto, código de saída). Código 1 se algum bloco ficou sem resposta."""
+    try:
+        result = asyncio.run(
+            improve.correct(
+                client,
+                args.modelo,
+                request,
+                on_progress=lambda n, total: print(f"Pedido {n} de {total}", file=sys.stderr),
+            )
         )
-    )
+    except KeyboardInterrupt:
+        if not request.received.replies:
+            raise
+        print("Cancelado: sai o que já tinha chegado.", file=sys.stderr)
+        result = improve.assemble(request)
     allowed = {risk.NUMBER} if args.aceitar_numeros else set()
     refused = {
         index
@@ -185,7 +191,7 @@ def _correct(args: argparse.Namespace, client: AIClient, request: improve.Reques
         show_usage(result.usage, result.model)
     if result.missing:
         cli.fail("correção incompleta: parte do texto ficou como o OCR leu.")
-    return improve.accept(result, chosen), 1 if result.missing else 0
+    return improve.accept(result, chosen), result.partial_note, 1 if result.missing else 0
 
 
 def _structure(args: argparse.Namespace, client: AIClient, request: improve.Request, fmt: str):
@@ -236,9 +242,11 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
         if not args.corrigir:
             cli.write_output(args, _structure(args, ai, request, fmt))
             return 0
-        corrected, code = _correct(args, ai, request)
+        corrected, note, code = _correct(args, ai, request)
         if fmt == "json":
-            corrected = improve.corrected_json(logic.to_json(documents), corrected)
+            corrected = improve.corrected_json(logic.to_json(documents), corrected, note)
+        elif note:
+            corrected = f"{note}\n\n{corrected}"
         cli.write_output(args, corrected)
         return code
 

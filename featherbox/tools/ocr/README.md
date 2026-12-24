@@ -55,12 +55,18 @@ o resto funciona igual.
   não está no texto aparece como "não encontrado no texto"; campo que não existe fica vazio.
 - **Resposta interrompida** não vale como completa. Texto longo vai em blocos de 12 mil caracteres: o
   bloco que falhou fica como estava e é listado. Nenhum pedido é refeito sozinho.
+- **Cancelar** guarda os blocos que já chegaram e mostra a correção como incompleta, com as linhas que
+  faltam. "Pedir o que falta" envia só o resto, com a própria prévia, e mantém o que você já aceitou ou
+  recusou. As respostas ficam na memória: trocar a leitura ou fechar a tela as perde.
+- **Correção incompleta aplicada** continua marcada: o texto copiado e o arquivo salvo começam com
+  `[Correção por IA incompleta. Sem corrigir: linhas …]`, e o arquivo se chama `…-parcial`. No JSON, o
+  aviso é o campo `correcao_incompleta`. Copiar um trecho com Ctrl+C não leva o aviso.
 - O texto da imagem é tratado como dado. Uma ordem escrita na imagem ainda pode confundir a IA; por isso
   a conferência é feita no computador.
 
 Limites: 100 mil caracteres ou 5 mil linhas por vez. Uma palavra comum trocada por outra quase igual
 ("filhos" e "filhas") entra na lista sem "Confira". Se o OCR leu um número errado, a IA não tem como
-saber: só a imagem diz. Cancelar no meio perde os blocos já recebidos.
+saber: só a imagem diz.
 
 ## Limitações
 
@@ -158,7 +164,8 @@ python -m ocr.cli recibo.jpg --estruturar "data, CNPJ, total" --saida recibo.csv
 `--corrigir` e `--estruturar` enviam o texto à DeepSeek, com a chave da variável `DEEPSEEK_API_KEY`;
 `--ver-envio` só mostra o que sairia. As mudanças que pedem conferência ficam como estavam e são listadas
 no stderr: `--aceitar-numeros` aplica as de números, datas, valores e códigos, e `--aceitar-tudo`, todas.
-Se algum bloco ficar sem resposta, o texto sai mesmo assim, com aviso e código 1.
+Se algum bloco ficar sem resposta, ou com Ctrl+C no meio, sai o que chegou, com o aviso no começo do
+texto (ou em `correcao_incompleta`, no JSON) e código 1.
 
 O andamento e os avisos vão para o stderr. Um arquivo ruim não impede a leitura dos outros; o código
 de saída é 1 se nenhum foi lido. Um destino existente só é trocado com `--substituir`. No PowerShell

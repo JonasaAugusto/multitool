@@ -304,3 +304,70 @@ def test_corrected_json_keeps_the_recognition():
     data = json.loads(improve.corrected_json('[{"arquivo": "a.png"}]', "novo\n"))
     assert data["texto_corrigido"] == "novo\n" and data["documentos"] == [{"arquivo": "a.png"}]
     assert "reconhecimento original" in data["aviso"]
+
+
+# -- cancelar e continuar ------------------------------------------------------
+class Cancelled(FakeAI):
+    """Fica esperando no pedido de número ``at``, como uma resposta que não chegou."""
+
+    def __init__(self, *replies, at):
+        super().__init__(*replies)
+        self.at = at
+
+    async def chat(self, messages, **options):
+        if len(self.calls) == self.at:
+            await asyncio.Event().wait()
+        return await super().chat(messages, **options)
+
+
+def cancel_midway(request, client):
+    async def run():
+        task = asyncio.create_task(improve.correct(client, None, request))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+
+
+def test_cancelling_keeps_what_arrived_and_only_the_rest_is_asked():
+    request = improve.prepare_correction(
+        "".join(f"a rnesa azul {EMAIL} {n}\n" for n in range(1000))
+    )
+    total = len(request.blocks)
+    assert total == 3 and request.pending == (0, 1, 2)
+    fix = swap(("rnesa", "mesa"))
+    cancel_midway(request, Cancelled(fix, at=1))
+    assert request.pending == (1, 2)
+    partial = improve.assemble(request)
+    assert partial.missing == (2, 3) and partial.usage.total_tokens == 15
+    assert partial.after.startswith("a mesa azul") and "a rnesa azul" in partial.after
+    assert len(partial.left_out) == 2
+    assert all(lines in partial.partial_note for lines in partial.left_out)
+    assert "incompleta" in partial.partial_note
+
+    shown = improve.preview(request)
+    client = FakeAI(fix)
+    result = asyncio.run(improve.correct(client, None, request))
+    sent = [sent_text(messages) for messages, _, _ in client.calls]
+    assert len(sent) == 2 and all(text in shown.text for text in sent)
+    assert sent_text(request.blocks[0].messages) not in shown.text and EMAIL not in shown.text
+    assert not result.missing and result.partial_note == "" and "rnesa" not in result.after
+    assert result.usage.total_tokens == 45
+
+
+def test_a_refused_reply_is_charged_and_can_be_asked_again():
+    request = improve.prepare_correction("a rnesa azul\n" * 1500)
+    fix = swap(("rnesa", "mesa"))
+    first = asyncio.run(improve.correct(FakeAI(fix, {"outro": 1}), None, request))
+    assert first.missing == (2,) and first.usage.total_tokens == 30
+    second = asyncio.run(improve.correct(FakeAI(fix), None, request))
+    assert not second.missing and not second.warnings and second.usage.total_tokens == 45
+
+
+def test_json_says_the_correction_is_incomplete():
+    data = json.loads(improve.corrected_json('{"documentos": []}', "x", "[incompleta]"))
+    assert data["correcao_incompleta"] == "[incompleta]"
+    assert "correcao_incompleta" not in json.loads(improve.corrected_json("{}", "x"))
