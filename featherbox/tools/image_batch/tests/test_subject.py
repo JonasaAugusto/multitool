@@ -1,4 +1,5 @@
 import io
+import random
 import zipfile
 
 import pytest
@@ -116,3 +117,80 @@ def test_batch_leaves_out_what_has_no_subject(tmp_path):
     with pytest.raises(logic.ImageError, match="não identificado"):
         logic.run_batch([lost], options, tmp_path, masks=masks)
     assert not (tmp_path / "perdida_editado.png").exists()
+
+
+# -- recorte no assunto ------------------------------------------------------
+def test_subject_at_the_left_is_whole_and_centered(tmp_path):
+    path, mask = _scene(tmp_path / "a.png", box=(60, 100, 160, 200))
+    before = _load(logic.process(path, logic.Options(crop="aspect"))[1])
+    assert RED not in {color for _, color in before.getcolors()}  # o recorte no meio o perde
+    warnings = []
+    options = logic.Options(crop="subject", margin=10)
+    data = logic.process(path, options, mask=mask, warn=warnings.append)[1]
+    image = _load(data).convert("RGB")
+    assert image.size == (120, 120) and not warnings
+    assert dict((color, n) for n, color in image.getcolors())[RED] == 100 * 100
+    assert image.getpixel((10, 10)) == image.getpixel((109, 109)) == RED
+    assert image.getpixel((9, 60)) == image.getpixel((110, 60)) == BLUE
+
+
+@pytest.mark.parametrize(
+    "box,aspect,margin,expected",
+    [
+        ((400, 100, 500, 200), (1, 1), 0, (400, 100, 500, 200)),
+        ((400, 100, 500, 200), (2, 1), 0, (350, 100, 550, 200)),
+        ((0, 0, 100, 100), (1, 1), 50, (0, 0, 200, 200)),  # encosta no canto
+        ((800, 200, 900, 300), (1, 1), 50, (700, 100, 900, 300)),
+        ((400, 20, 660, 280), (1, 1), 50, (380, 0, 680, 300)),  # a folga diminui
+        ((100, 100, 700, 200), (1, 1), 0, (250, 0, 550, 300)),  # não cabe
+    ],
+)
+def test_crop_around(box, aspect, margin, expected):
+    assert logic.crop_around((900, 300), box, aspect, margin) == expected
+
+
+def test_subject_that_fits_is_never_cut():
+    draw = random.Random(7)
+    for _ in range(3000):
+        size = draw.randint(1, 300), draw.randint(1, 300)
+        left, top = draw.randrange(size[0]), draw.randrange(size[1])
+        box = left, top, draw.randint(left + 1, size[0]), draw.randint(top + 1, size[1])
+        aspect = draw.choice([(1, 1), (16, 9), (4, 5), (9, 16), (3, 2)])
+        x, y, right, bottom = logic.crop_around(size, box, aspect, draw.randint(0, 100))
+        assert 0 <= x < right <= size[0] and 0 <= y < bottom <= size[1]
+        limit = logic.crop_box(size, logic.Options(crop="aspect", aspect=aspect))
+        if box[2] - left <= limit[2] - limit[0] and box[3] - top <= limit[3] - limit[1]:
+            assert x <= left and y <= top and right >= box[2] and bottom >= box[3]
+
+
+def test_subject_larger_than_the_crop_is_told(tmp_path):
+    path, mask = _scene(tmp_path / "a.png", box=(100, 100, 700, 200))
+    options = logic.Options(crop="subject")
+    result = logic.run_batch([path], options, tmp_path, masks={path: mask})
+    assert result.count == 1 and not result.errors
+    [warning] = result.warnings
+    assert warning.startswith("a.png: o assunto não cabe")
+    assert _load(result.path.read_bytes()).size == (300, 300)
+    both = logic.run_batch([path, path], options, tmp_path, masks={path: mask})
+    assert both.count == 2 and both.warnings == [warning] * 2
+
+
+def test_background_crop_and_size_together(tmp_path):
+    path, mask = _scene(tmp_path / "a.png", box=(60, 100, 160, 200))
+    options = logic.Options(
+        background="#00ff00", crop="subject", margin=50, resize="exact", width=50, height=50
+    )
+    image = _load(logic.process(path, options, mask=mask)[1])
+    assert image.size == (50, 50)
+    assert image.getpixel((2, 2)) == GREEN and image.getpixel((25, 25)) == RED
+
+
+def test_crop_needs_a_subject(tmp_path):
+    path, _ = _scene(tmp_path / "a.png")
+    options = logic.Options(crop="subject")
+    with pytest.raises(logic.ImageError, match="^a.png: assunto não identificado"):
+        logic.process(path, options, mask=Mask(10, 10, bytes(100)))
+    with pytest.raises(logic.ImageError, match="falta separar"):
+        logic.process(path, options)
+    with pytest.raises(logic.ImageError, match="folga"):
+        logic.Options(crop="subject", margin=101).validate()

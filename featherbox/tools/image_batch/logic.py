@@ -6,7 +6,7 @@ import io
 import re
 import zipfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 IMAGE_TYPES = ("png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff")
 RESIZE_MODES = ("none", "fit", "exact", "percent")
-CROP_MODES = ("none", "aspect", "margins")
+CROP_MODES = ("none", "aspect", "margins", "subject")
 POSITIONS = (
     "top-left",
     "top",
@@ -74,6 +74,7 @@ class Options:
     format: str = "keep"
     quality: int = 90
     background: str = "keep"
+    margin: int = 5  # em crop "subject": folga em % do lado maior do assunto
 
     @property
     def has_watermark(self) -> bool:
@@ -82,7 +83,7 @@ class Options:
     @property
     def needs_mask(self) -> bool:
         """Se é preciso separar o assunto antes, com ``background.masks``."""
-        return self.background != "keep"
+        return self.background != "keep" or self.crop == "subject"
 
     def validate(self) -> None:
         if self.crop not in CROP_MODES or self.resize not in RESIZE_MODES:
@@ -91,8 +92,10 @@ class Options:
             raise ImageError("Formato ou posição inválida.")
         if not (1 <= self.opacity <= 100 and 1 <= self.size <= 100 and 1 <= self.quality <= 100):
             raise ImageError("Opacidade, tamanho da marca ou qualidade fora de 1 a 100.")
-        if self.crop == "aspect" and min(self.aspect) < 1:
+        if self.crop in ("aspect", "subject") and min(self.aspect) < 1:
             raise ImageError("Proporção de recorte inválida.")
+        if not 0 <= self.margin <= 100:
+            raise ImageError("A folga em volta do assunto vai de 0 a 100%.")
         if self.crop == "margins" and (min(self.margins) < 0 or not any(self.margins)):
             raise ImageError("Informe quantos pixels cortar de cada lado.")
         if not (0 <= self.width <= MAX_SIDE and 0 <= self.height <= MAX_SIDE):
@@ -117,6 +120,36 @@ class Options:
 
 
 # -- operações --------------------------------------------------------------
+def _largest(size: tuple[int, int], aspect: tuple[int, int]) -> tuple[int, int]:
+    (width, height), (ratio_w, ratio_h) = size, aspect
+    if width * ratio_h > height * ratio_w:  # larga demais: corta as laterais
+        return max(1, round(height * ratio_w / ratio_h)), height
+    return width, max(1, round(width * ratio_h / ratio_w))
+
+
+def crop_around(
+    size: tuple[int, int], box: tuple[int, int, int, int], aspect: tuple[int, int], margin: int
+) -> tuple[int, int, int, int]:
+    """Recorte na proporção pedida, centrado no assunto e sem sair da imagem.
+
+    Perto da borda, encosta nela. Se faltar espaço, a folga diminui; o assunto só é cortado se for
+    maior que o maior recorte possível nessa proporção.
+    """
+    (left, top, right, bottom), (ratio_w, ratio_h) = box, aspect
+    gap = 2 * round(max(right - left, bottom - top) * margin / 100)
+    width, height = right - left + gap, bottom - top + gap
+    if width * ratio_h >= height * ratio_w:
+        height = -(-width * ratio_h // ratio_w)
+    else:
+        width = -(-height * ratio_w // ratio_h)
+    limit = _largest(size, aspect)
+    if width > limit[0] or height > limit[1]:
+        width, height = limit
+    x = min(max(0, (left + right - width) // 2), size[0] - width)
+    y = min(max(0, (top + bottom - height) // 2), size[1] - height)
+    return x, y, x + width, y + height
+
+
 def crop_box(size: tuple[int, int], options: Options) -> tuple[int, int, int, int]:
     width, height = size
     if options.crop == "margins":
@@ -125,11 +158,7 @@ def crop_box(size: tuple[int, int], options: Options) -> tuple[int, int, int, in
             raise ImageError(f"O recorte é maior que a imagem ({width} x {height}).")
         return left, top, width - right, height - bottom
     if options.crop == "aspect":
-        ratio_w, ratio_h = options.aspect
-        if width * ratio_h > height * ratio_w:  # larga demais: corta as laterais
-            new_width, new_height = max(1, round(height * ratio_w / ratio_h)), height
-        else:
-            new_width, new_height = width, max(1, round(width * ratio_h / ratio_w))
+        new_width, new_height = _largest(size, options.aspect)
         left, top = (width - new_width) // 2, (height - new_height) // 2
         return left, top, left + new_width, top + new_height
     return 0, 0, width, height
@@ -289,12 +318,18 @@ def _cut_out(image, mask: Mask, color: str):
 
 
 def process(
-    path: Path, options: Options, logo: Any = None, mask: Mask | str | None = None
+    path: Path,
+    options: Options,
+    logo: Any = None,
+    mask: Mask | str | None = None,
+    *,
+    warn: Callable[[str], None] | None = None,
 ) -> tuple[str, bytes]:
     """Aplica as operações a uma imagem e devolve (nome sugerido, bytes).
 
     ``mask`` é a resposta de ``background.masks`` para esta imagem, exigida por
     ``options.needs_mask``. Se for texto, é o motivo da falha, e vira o erro.
+    ``warn`` recebe o que saiu diferente do pedido.
     """
     from PIL import Image
 
@@ -319,7 +354,21 @@ def process(
     try:
         if options.background != "keep":
             image = _cut_out(image, mask, options.background)
-        box = crop_box(image.size, options)
+        if options.crop == "subject":
+            subject = mask.box(image.size)
+            if subject is None:
+                raise ImageError("assunto não identificado.")
+            box = crop_around(image.size, subject, options.aspect, options.margin)
+            fits = (
+                box[0] <= subject[0]
+                and box[1] <= subject[1]
+                and box[2] >= subject[2]
+                and box[3] >= subject[3]
+            )
+            if warn and not fits:
+                warn(f"{path.name}: o assunto não cabe inteiro nessa proporção e foi cortado.")
+        else:
+            box = crop_box(image.size, options)
         if box != (0, 0, *image.size):
             image = image.crop(box)
         size = target_size(image.size, options)
@@ -367,6 +416,7 @@ class BatchResult:
     path: Path | None  # arquivo gerado dentro de out_dir; None se nada deu certo
     count: int
     errors: list[str]
+    warnings: list[str] = field(default_factory=list)  # imagens geradas, mas com ressalva
 
 
 def _unique(name: str, used: set[str]) -> str:
@@ -398,11 +448,13 @@ def run_batch(
         raise ImageError(f"Limite de {MAX_FILES} imagens por lote.")
     logo = load_logo(options.logo) if options.logo else None
     masks = masks or {}
+    warnings: list[str] = []
     out_dir = Path(out_dir)
     if len(paths) == 1:
-        name, data = process(paths[0], options, logo, masks.get(Path(paths[0])))
+        mask = masks.get(Path(paths[0]))
+        name, data = process(paths[0], options, logo, mask, warn=warnings.append)
         (out_dir / name).write_bytes(data)
-        return BatchResult(out_dir / name, 1, [])
+        return BatchResult(out_dir / name, 1, [], warnings)
     target = out_dir / "imagens-editadas.zip"
     errors: list[str] = []
     used: set[str] = set()
@@ -410,7 +462,8 @@ def run_batch(
     with zipfile.ZipFile(target, "w", zipfile.ZIP_STORED) as archive:
         for index, path in enumerate(paths, 1):
             try:
-                name, data = process(path, options, logo, masks.get(Path(path)))
+                mask = masks.get(Path(path))
+                name, data = process(path, options, logo, mask, warn=warnings.append)
                 archive.writestr(_unique(name, used), data)
             except ImageError as error:
                 errors.append(str(error))
@@ -419,4 +472,4 @@ def run_batch(
     if not used:
         target.unlink()
         return BatchResult(None, 0, errors)
-    return BatchResult(target, len(used), errors)
+    return BatchResult(target, len(used), errors, warnings)
