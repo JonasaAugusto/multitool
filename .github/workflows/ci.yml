@@ -51,7 +51,11 @@ jobs:
         run: python -m pytest -q -rs
         env:
           QT_QPA_PLATFORM: offscreen
+      # Única exceção: CVE-2026-137940, falha no ImageMath do Pillow, ainda sem versão corrigida.
+      # O Featherbox não usa o ImageMath (tests/test_imagens.py garante). Remova o --ignore-vuln
+      # das duas auditorias assim que o Pillow publicar a correção e os locks forem atualizados.
       - name: Auditoria de vulnerabilidades (app)
-        run: pip-audit --require-hashes --disable-pip -r requirements.txt
+        run: pip-audit --require-hashes --disable-pip --ignore-vuln CVE-2026-137940 -r requirements.txt
       - name: Auditoria de vulnerabilidades (ferramentas de desenvolvimento)
-        run: pip-audit --require-hashes --disable-pip -r requirements-dev.txt
+        if: ${{ !cancelled() }}  # roda mesmo que a auditoria do app reprove
+        run: pip-audit --require-hashes --disable-pip --ignore-vuln CVE-2026-137940 -r requirements-dev.txt

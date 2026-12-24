@@ -55,3 +55,14 @@ def test_the_guard_sees_the_usual_ways_to_open():
         assert [limited for _, limited in _calls(code)] == [False], code
     assert [limited for _, limited in _calls("Image.open(p, formats=FORMATS)")] == [True]
     assert not list(_calls("path.open()\nopen(p)"))
+
+
+def test_imagemath_is_never_used():
+    """A auditoria do CI ignora a CVE-2026-137940 (ImageMath) porque nada aqui usa esse módulo."""
+    used = [
+        file.relative_to(ROOT).as_posix()
+        for folder in ("featherbox", "scripts", "packaging")
+        for file in (ROOT / folder).rglob("*")
+        if file.suffix in (".py", ".spec") and "ImageMath" in file.read_text("utf-8")
+    ]
+    assert not used, f"Remova o uso ou a exceção no .github/workflows/ci.yml: {used}"
