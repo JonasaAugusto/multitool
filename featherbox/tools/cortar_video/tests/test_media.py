@@ -182,6 +182,24 @@ def test_from_the_beginning_and_to_the_end(videos, tmp_path, name):
     assert kept == original[-len(kept) :] and 80 <= len(kept) <= 95
 
 
+def test_original_that_already_hides_a_part(videos, tmp_path):
+    hiding = tmp_path / "escondido.mp4"
+    ffmpeg("-ss", "3", "-i", videos("mp4"), "-map", "0:v", "-map", "0:a", "-c", "copy", hiding)
+    hidden = len(frames(hiding, hidden=True)) - len(frames(hiding))
+    assert hidden > 20  # o ffmpeg guardou o que veio antes
+    with pytest.raises(logic.CutError, match="corte exato"):
+        cut(hiding, tmp_path / "nao.mp4", 0, 2)
+    output = tmp_path / "corte.mp4"
+    _, chosen = cut(hiding, output, 0, 4, snap="seguinte")
+    assert 0.9 < chosen.start < 1.1
+    assert frames(output, hidden=True) == frames(output)
+    assert set(frames(output)) <= set(frames(hiding))
+    assert loudness(output, OUTSIDE) < 0.02
+    exact = tmp_path / "exato.mp4"
+    cut(hiding, exact, 0, 2, exact=True)
+    assert len(frames(exact, hidden=True)) in (59, 60)
+
+
 def test_original_that_hides_only_sound(videos, tmp_path):
     hiding = tmp_path / "som.mp4"
     key = logic.plan(logic.open_source(videos("mp4")), START, END).start
@@ -244,6 +262,66 @@ def test_wrong_keyframe_with_the_right_length_is_refused(videos, tmp_path, monke
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("name", ["mp4", "gop-aberto-ts"])
+def test_exact_cut(videos, tmp_path, name):
+    path, output = videos(name), tmp_path / "exato.mp4"
+    before = digest(path)
+    source, _ = cut(path, output, exact=True)
+    found = media.probe(TOOLS, output)
+    assert found.duration == pytest.approx(END - START, abs=0.05)
+    assert len(frames(output, hidden=True)) in (59, 60)
+    assert digest(path) == before
+    # O primeiro e o último quadro são os do trecho pedido, sem partir do quadro-chave.
+    shown = sorted(t for t in source.times if 0 <= t < math.inf)
+    wanted = [n for n, t in enumerate(shown) if START <= t < END]
+    original, kept = gray(path), gray(output)
+    for frame, place in ((kept[0], wanted[0]), (kept[-1], wanted[-1])):
+        nearest = min(range(len(original)), key=lambda n: distance(original[n], frame))
+        assert nearest in wanted and abs(nearest - place) <= 1
+    # O som é o do original entre os dois instantes; depois disso, só silêncio do codificador.
+    expected, sound = samples(path, START, END), samples(output)
+    assert len(sound) <= len(expected) + RATE // 20
+    assert sum(abs(a - b) for a, b in zip(sound, expected, strict=False)) / len(expected) < 0.01
+    assert max(map(abs, sound[len(expected) + 8 :]), default=0) < 0.02
+
+
+def samples(path: Path, start: float = 0, end: float = LENGTH) -> array:
+    options = ("-ss", start, "-to", end, "-map", "0:a:0", "-ac", "1", "-ar", RATE, "-f", "f32le")
+    return array("f", ffmpeg("-i", path, *options, "-"))
+
+
+def gray(path: Path) -> list[bytes]:
+    options = ("-fps_mode", "passthrough", "-vf", "scale=80:60", "-pix_fmt", "gray")
+    raw = ffmpeg("-i", path, "-map", "0:v:0", *options, "-f", "rawvideo", "-")
+    return [raw[n : n + 4800] for n in range(0, len(raw), 4800)]
+
+
+def distance(first: bytes, second: bytes) -> int:
+    return sum(abs(a - b) for a, b in zip(first[::5], second[::5], strict=True))
+
+
+def test_avi_only_exact_and_odd_size(tmp_path):
+    path = tmp_path / "a.avi"
+    size = "testsrc2=s=161x121:r=25:d=3"
+    ffmpeg("-f", "lavfi", "-i", size, "-c:v", "ffv1", path)
+    assert logic.open_source(path).copy_problem
+    cut(path, tmp_path / "b.mp4", 1, 2, exact=True)
+    found = media.probe(TOOLS, tmp_path / "b.mp4")
+    assert (found.video.width, found.video.height) == (160, 120)
+    assert found.duration == pytest.approx(1, abs=0.05)
+
+
+def test_variable_frame_rate(videos, tmp_path):
+    path = tmp_path / "a.mp4"
+    few = "select='lt(n,60)+not(mod(n,20))'"  # depois de 2 s, um quadro a cada 0,67 s
+    ffmpeg("-i", videos("mp4"), "-vf", few, "-fps_mode", "vfr", "-g", "4", *H264, "-sn", path)
+    for exact in (False, True):
+        output = tmp_path / f"b{exact}.mp4"
+        source, chosen = cut(path, output, 3.5, 6.5, exact=exact)
+        inside = [t for t in source.times if chosen.start - 0.001 <= t < chosen.end - 0.001]
+        assert 3 <= len(frames(output, hidden=True)) == len(inside)
+
+
 def test_names_with_symbols(videos, tmp_path):
     path = tmp_path / "vídeo d'água [1] 100%.mp4"
     path.write_bytes(videos("mp4").read_bytes())
@@ -252,7 +330,7 @@ def test_names_with_symbols(videos, tmp_path):
     assert output.is_file() and len(list(tmp_path.iterdir())) == 2
 
 
-@pytest.mark.parametrize("stage", ["Cortando", "Conferindo"])
+@pytest.mark.parametrize("stage", ["Cortando", "Conferindo", "Recodificando"])
 def test_cancel_leaves_nothing(videos, tmp_path, stage):
     cancel = threading.Event()
 
@@ -264,7 +342,8 @@ def test_cancel_leaves_nothing(videos, tmp_path, stage):
 
     before = digest(videos("mp4"))
     with pytest.raises(logic.Cancelled):
-        cut(videos("mp4"), tmp_path / "a.mp4", cancel=cancel, status=Watcher())
+        exact = stage == "Recodificando"
+        cut(videos("mp4"), tmp_path / "a.mp4", cancel=cancel, status=Watcher(), exact=exact)
     assert not list(tmp_path.iterdir()) and digest(videos("mp4")) == before
 
 

@@ -24,6 +24,8 @@ from featherbox_kit.files import same_file
 SNAPS = ("anterior", "seguinte")
 _MARGIN = 0.001  # os tempos são mostrados em milésimos
 _SLACK = 0.002  # arredondamento dos instantes, que em MKV têm só milésimos
+_EXACT_SLACK = 0.2
+_KEYFRAMES_BACK = 4
 _USE_EXACT = "Use o corte exato."
 
 # Extensão: parte do nome do contêiner na leitura e formato de gravação.
@@ -277,9 +279,8 @@ def cut(
         # Recodificado, o trecho pode ficar maior que o original.
         needed = source.info.size * share * (2 if plan.exact else 1)
         media.check_space(partial.parent, int(needed))
-        if plan.exact:
-            raise CutError("O corte exato ainda não está disponível.")
-        notes = _copy_cut(source, plan, partial, tools, status, cancel)
+        work = _exact_cut if plan.exact else _copy_cut
+        notes = work(source, plan, partial, tools, status, cancel)
         duration = media.probe(tools, partial, cancel).duration
     return Result(partial, plan.start, duration, (*plan.notes, *notes))
 
@@ -468,3 +469,42 @@ def _content(
                     end = start + int(duration) * base
                     found[int(number)].append(_Packet(start, end, int(size), digest.strip()))
     return found
+
+
+# -- corte exato --------------------------------------------------------------
+def _exact_cut(
+    source: Source,
+    plan: Plan,
+    partial: Path,
+    tools: media.Tools,
+    status: Status,
+    cancel: threading.Event | None,
+) -> tuple[str, ...]:
+    # O salto pode parar num quadro-chave adiante (visto em TS). Por isso salta para bem antes e
+    # descarta o resto depois de decodificar.
+    earlier = [k for k in source.keyframes if k <= plan.start]
+    jump = earlier[-_KEYFRAMES_BACK] if len(earlier) >= _KEYFRAMES_BACK else 0.0
+    before = ["-ss", f"{jump:.6f}", "-to", f"{plan.end:.6f}"] if jump else []
+    media.run(
+        tools,
+        [
+            *media.input_arguments(source.info.path, *before),
+            *("-ss", f"{plan.start - jump:.6f}", "-to", f"{plan.end - jump:.6f}"),
+            *_maps(subtitles=False),
+            *("-map_chapters", "-1", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"),
+            *("-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p"),
+            *("-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"),
+            str(partial.resolve()),
+        ],
+        total=plan.end - plan.start,
+        on_progress=_progress(status, "Recodificando"),
+        cancel=cancel,
+    )
+    result = media.probe(tools, partial, cancel)
+    if result.video is None:
+        raise CutError("Não há imagem no trecho escolhido; nada foi salvo.")
+    # O último quadro conta pelo instante em que aparece: a duração dele pode ser longa.
+    shown = [t for t, _ in media.packets(tools, partial, result.video, cancel) if t is not None]
+    if not shown or max(shown) - result.start > plan.end - plan.start + _EXACT_SLACK:
+        raise CutError("O ffmpeg não cortou no ponto previsto; nada foi salvo.")
+    return ()
