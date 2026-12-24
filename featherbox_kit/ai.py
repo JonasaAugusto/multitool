@@ -7,8 +7,8 @@ Para cancelar uma chamada, cancele a tarefa do asyncio: ``task.cancel()``.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 
@@ -154,3 +154,46 @@ async def ask_json(
     if data is None or data in ({}, [], ""):
         raise AIResponseError("A IA devolveu uma resposta vazia.", usage=result.usage)
     return JsonResult(data, result.usage)
+
+
+@dataclass
+class BatchRun:
+    """O que um lote devolveu. ``usage`` inclui as respostas recusadas, que também são cobradas."""
+
+    results: list[Any] = field(default_factory=list)  # só os que deram certo, na ordem
+    errors: dict[int, str] = field(default_factory=dict)  # posição do pedido e mensagem
+    usage: Usage = Usage()
+    stopped: bool = False  # parou antes do fim: sem chave, saldo, conexão...
+
+
+async def run_batch(
+    jobs: Sequence[Callable[[], Awaitable[tuple[Any, Usage]]]],
+    *,
+    on_result: Callable[[int, Any, Usage], None] | None = None,
+    skip: Collection[int] = (),
+) -> BatchRun:
+    """Faz um pedido por vez. Resposta ruim não impede os próximos; outro ``AIError`` para o lote.
+
+    Guarde em ``on_result`` cada resultado assim que chega: se o lote for cancelado, é só ali que
+    eles ficam. Para retomar sem pagar de novo, passe em ``skip`` as posições já recebidas.
+    Nenhum pedido é refeito sozinho.
+    """
+    run = BatchRun()
+    for index, job in enumerate(jobs):
+        if index in skip:
+            continue
+        try:
+            value, usage = await job()
+        except AIResponseError as error:
+            run.errors[index] = str(error)
+            run.usage += error.usage
+        except AIError as error:
+            run.errors[index] = str(error)
+            run.stopped = True
+            break
+        else:
+            run.results.append(value)
+            run.usage += usage
+            if on_result:
+                on_result(index, value, usage)
+    return run

@@ -35,6 +35,7 @@ from featherbox_kit.ai import (
     parse_json,
     require_complete,
     require_key,
+    run_batch,
 )
 from featherbox_kit.deepseek import DeepSeekClient
 
@@ -145,6 +146,79 @@ def test_usage_can_be_added():
 @pytest.mark.parametrize("value", [0, False])
 def test_ask_json_keeps_falsy_values_that_are_not_empty(value):
     assert asyncio.run(ask_json(FakeAI(json.dumps(value)), MESSAGES)).data == value
+
+
+# -- lotes ---------------------------------------------------------------------
+def batch_of(third, calls):
+    """Cinco pedidos; o terceiro devolve ou levanta ``third``."""
+
+    async def ask_one(index):
+        calls.append(index)
+        if index == 2 and isinstance(third, BaseException):
+            raise third
+        result = await ask_json(FakeAI(third if index == 2 else f'"r{index}"'), MESSAGES)
+        return result.data, result.usage
+
+    return [lambda index=index: ask_one(index) for index in range(5)]
+
+
+def test_batch_goes_on_after_a_bad_reply():
+    calls, received = [], []
+    jobs = batch_of("{cortado", calls)
+    run = asyncio.run(run_batch(jobs, on_result=lambda *item: received.append(item)))
+    assert run.results == ["r0", "r1", "r3", "r4"]
+    assert run.errors == {2: "A IA não devolveu um JSON válido."}
+    assert run.usage == Usage(5, 10, 15)  # a recusada também foi cobrada
+    assert not run.stopped and calls == [0, 1, 2, 3, 4]
+    assert received[2] == (3, "r3", Usage(1, 2, 3))
+
+
+@pytest.mark.parametrize(
+    "error", [AIError("Saldo insuficiente."), MissingKeyError("Sem chave."), RateLimitError("429")]
+)
+def test_batch_stops_when_the_next_would_fail_too(error):
+    calls = []
+    run = asyncio.run(run_batch(batch_of(error, calls)))
+    assert run.stopped and run.errors == {2: str(error)}
+    assert run.results == ["r0", "r1"] and run.usage == Usage(2, 4, 6)
+    assert calls == [0, 1, 2]
+
+
+def test_resumed_batch_does_not_pay_twice():
+    calls, received = [], {}
+
+    def keep(index, value, _usage):
+        received[index] = value
+
+    asyncio.run(run_batch(batch_of(AIConnectionError("caiu"), calls), on_result=keep))
+    calls.clear()
+    run = asyncio.run(run_batch(batch_of('"r2"', calls), on_result=keep, skip=received))
+    assert calls == [2, 3, 4] and run.usage == Usage(3, 6, 9)
+    assert received == {index: f"r{index}" for index in range(5)}
+
+
+def test_cancelled_batch_already_delivered_what_came():
+    received, calls = [], []
+
+    async def scenario():
+        waiting = asyncio.Event()
+
+        async def hang():
+            waiting.set()
+            await asyncio.Event().wait()
+
+        jobs = batch_of("0", calls)
+        jobs[2] = hang
+        task = asyncio.create_task(
+            run_batch(jobs, on_result=lambda index, value, _: received.append((index, value)))
+        )
+        await waiting.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    assert received == [(0, "r0"), (1, "r1")] and calls == [0, 1]
 
 
 @pytest.mark.parametrize("content", [["a"], 7, {"a": 1}, None, "", "  "])
