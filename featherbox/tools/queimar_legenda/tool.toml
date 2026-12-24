@@ -1,0 +1,12 @@
+id = "queimar_legenda"
+name = "Queimar legenda no vídeo"
+description = "Grave a legenda na imagem do vídeo, vendo antes como ela vai ficar."
+category = "Mídia"
+icon = "video"
+entry = "ui:BurnPage"
+order = 200
+keywords = ["legenda", "legendar", "srt", "vtt", "ass", "ssa", "embutir", "queimar", "gravar legenda", "hardsub", "vídeo", "mp4", "mkv"]
+output_types = ["arquivo:mp4", "arquivo:mkv"]
+
+[params]
+posicao = { type = "string", enum = ["base", "topo"], description = "Onde a legenda aparece na imagem: embaixo (base) ou em cima (topo)" }
