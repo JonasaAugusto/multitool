@@ -137,13 +137,13 @@ python -m review_sentiment.cli --resumir analise.json
 
 `--ver-envio` mostra o texto exato e sai sem enviar nem exigir chave. `--completar` pede de novo, uma
 única vez, só o que faltou. `--sem-cabecalho` diz que a primeira linha já é comentário, e `--sem-mascara`
-libera os dados pessoais. O custo da entrada aparece antes do envio; com outro
-endereço de API ou modelo sem preço conhecido, só os tokens.
+libera os dados pessoais. O custo da entrada aparece antes do envio; com outro endereço de API ou modelo
+sem preço conhecido, só os tokens. Se faltar classificação, o código de saída é 0, com aviso. Ctrl+C
+entrega o que já chegou e sai com 1.
 
 O resumo geral só é pedido com `--resumir`, a partir da análise gravada em `json`, que contém os
 comentários. `--ver-envio` mostra antes o texto dele; só os códigos sorteados dos marcadores mudam de uma
-execução para outra. Com `--formato csv`, esse resultado traz só id, comentário, sentimento e temas. Se faltar classificação, o código de saída é 0, com aviso. Ctrl+C entrega o que já chegou e sai
-com 1.
+execução para outra. Com `--formato csv`, esse resultado traz só id, comentário, sentimento e temas.
 
 A saída padrão traz só o resultado; avisos, tokens e erros vão para o stderr. Um arquivo existente só
 é trocado com `--substituir`. `--modelo` troca o modelo e
