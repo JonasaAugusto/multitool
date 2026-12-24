@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from featherbox import app, cli
+from featherbox import app, cli, install_check
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,6 +36,7 @@ def test_help_is_in_portuguese(opened, capsys, option):
         (["exporta", "qr_code"], "exporta"),
         ([""], ""),
         (["--autoteste", "pasta", "sobra"], "sobra"),
+        (["--conferir-instalacao", "sobra"], "sobra"),
     ],
 )
 def test_unknown_argument_is_refused(opened, capsys, args, unknown):
@@ -105,6 +106,51 @@ def test_windowed_program_with_output_uses_it(opened, monkeypatch, capsys):
     monkeypatch.setattr(cli, "_show_box", lambda *_a, **_k: pytest.fail("não devia abrir caixa"))
     assert cli.window_main(["--help"]) == 0
     assert "Uso: featherbox" in capsys.readouterr().out and not opened
+
+
+# -- conferência feita pelo instalador ---------------------------------------------
+def test_help_does_not_mention_the_internal_command():
+    assert "conferir" not in cli.HELP
+
+
+def test_installation_check_has_no_window_network_or_data(tmp_path):
+    script = """
+import sys
+used = []
+watched = ("socket.connect", "socket.getaddrinfo", "subprocess.Popen", "os.mkdir")
+sys.addaudithook(lambda event, _: used.append(event) if event in watched else None)
+sys.stdout = sys.stderr = None  # como no executável, sem console
+from featherbox import cli
+cli._show_box = lambda *_a, **_k: used.append("caixa")
+code = cli.window_main(["--conferir-instalacao"])
+from PySide6.QtGui import QGuiApplication
+sys.exit(code or (3 if used else 0) or (0 if QGuiApplication.platformName() == "offscreen" else 4))
+"""
+    data = tmp_path / "dados"
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        env={**os.environ, "FEATHERBOX_DATA_DIR": str(data), "LOCALAPPDATA": str(tmp_path)},
+        timeout=120,
+    )
+    assert done.returncode == 0
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("error", [ImportError("falta"), OSError("DLL"), SystemExit(0)])
+def test_installation_check_fails_only_by_the_exit_code(boxes, monkeypatch, error):
+    def broken():
+        raise error
+
+    monkeypatch.setattr(install_check, "PARTS", (lambda: None, broken))
+    assert run_without_console(monkeypatch, ["--conferir-instalacao"]) == 1
+    assert not boxes
+
+
+def test_installation_check_that_does_not_load_is_also_a_failure(boxes, monkeypatch):
+    monkeypatch.setitem(sys.modules, "featherbox.install_check", None)
+    assert run_without_console(monkeypatch, ["--conferir-instalacao"]) == 1
+    assert not boxes
 
 
 def test_both_windowed_programs_use_the_safe_entry(monkeypatch):

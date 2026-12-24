@@ -26,6 +26,9 @@ Opções:
   --autoteste [pasta]              testa o app com dados temporários e grava o relatório na pasta
 """
 
+# Só o instalador usa; por isso não aparece na ajuda.
+INSTALL_CHECK = "--conferir-instalacao"
+
 
 def _opens_window(args: list[str]) -> bool:
     return not args or (args[0] == "--autoteste" and len(args) <= 2)
@@ -37,6 +40,8 @@ def main(argv: list[str] | None = None) -> int:
         from featherbox.export import run  # sem Qt: o app nem é carregado
 
         return run(args[1:])
+    if args == [INSTALL_CHECK]:
+        return _check_installation()
 
     # Decidido antes de carregar o app: um engano não pode abrir a janela nem os dados do usuário.
     if not _opens_window(args):
@@ -46,7 +51,9 @@ def main(argv: list[str] | None = None) -> int:
         if args[0] in ("-h", "--help"):
             print(HELP, end="")
             return 0
-        unknown = args[2] if args[0] == "--autoteste" else args[0]
+        # O primeiro argumento que sobra: os dois comandos abaixo existem, com menos argumentos.
+        known = {"--autoteste": 2, INSTALL_CHECK: 1}.get(args[0], 0)
+        unknown = args[known]
         print(f"Argumento desconhecido: {unknown}. Ajuda: featherbox -h", file=sys.stderr)
         return 2
 
@@ -55,11 +62,19 @@ def main(argv: list[str] | None = None) -> int:
     return open_app(args)
 
 
+def _check_installation() -> int:
+    try:
+        from featherbox.install_check import run
+    except Exception:  # nem o módulo carrega: a resposta é a mesma, e sem caixa de erro
+        return 1
+    return run()
+
+
 def window_main(argv: list[str] | None = None) -> int:
     """Como ``main``, para os programas sem console."""
     multiprocessing.freeze_support()  # no executável, os processos filhos também entram por aqui
     args = list(sys.argv[1:] if argv is None else argv)
-    if _opens_window(args) or (sys.stdout and sys.stderr):
+    if _opens_window(args) or args == [INSTALL_CHECK] or (sys.stdout and sys.stderr):
         return main(args)
     text = io.StringIO()
     with contextlib.redirect_stdout(text), contextlib.redirect_stderr(text):
