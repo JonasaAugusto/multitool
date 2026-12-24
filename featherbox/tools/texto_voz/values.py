@@ -17,7 +17,10 @@ from .rules import Rule
 _S = r"[ \t\u00a0\u2009\u202f]{0,3}"
 _START = r"(?<!\w)(?<![0-9][.,/:])"
 _END = r"(?!\w)(?![.,/:][0-9])"
-_SIGN = r"(?:(?<![\w)\]%.,/:$°-])(?P<sign>[-−])(?=[0-9])|(?<!\w)(?<![0-9][.,/:]))"
+_SIGN = (
+    r"(?:(?<![\w)\]%.,/:$°-])(?P<sign>[-−])(?=[0-9])|"
+    r"(?:(?<!\w)|(?<=[0-9][xX]))(?<![0-9][.,/:]))"
+)
 _NUMBER = r"(?:[1-9][0-9]{0,2}(?:\.[0-9]{3}){1,4}|[0-9]{1,15})(?:,[0-9]{1,15})?"
 
 
@@ -36,10 +39,12 @@ def _rule(
         if not after:
             return None
         before, following = _neighbors(match)
-        # algarismo vizinho também é trocado e já põe o próprio espaço
+        # o algarismo vizinho também é trocado: só um dos dois põe o espaço
+        last = match.group()[-1]
+        spaced_ahead = following.isdigit() and last.isalnum() and not last.isdigit()
         if before.isalnum() and not before.isdigit() and after[0].isalnum():
             after = " " + after
-        if following.isalnum() and after[-1].isalnum():
+        if following.isalnum() and not spaced_ahead and after[-1].isalnum():
             after += " "
         return after
 
@@ -136,7 +141,7 @@ _GLYPHS = {"½": (1, 2), "¼": (1, 4), "¾": (3, 4), "⅓": (1, 3), "⅔": (2, 3
 # Depois destas palavras, "12/2026" é número de documento, não mês e ano.
 _DOCUMENT = re.compile(
     r"(?:\bn\.?[º°o]\.?|\b(?:lei|edital|processo|decreto|portaria|resolução|contrato|pregão|ofício|"
-    r"protocolo|súmula|apto\.?|apartamento|bloco|sala|versão))\s{0,3}$",
+    r"protocolo|súmula|apto\.?|apartamento|bloco|sala|versão|nota))\s{0,3}$",
     re.IGNORECASE,
 )
 
@@ -275,6 +280,14 @@ _TIMES = (
         rf"(?:(?P<m>[0-5][0-9])(?:{_S}min|m)?|{_S}(?P<m2>[0-5]?[0-9]){_S}min)"
         rf"(?:{_S}(?P<s>[0-5]?[0-9]){_S}(?:seg|s))?)?" + _END,
         _hours,
+    ),
+    _rule(
+        "hora",
+        _START + rf"(?P<m>[0-9]{{1,3}}){_S}min{_S}(?P<s>[0-5]?[0-9]){_S}(?:seg|s)" + _END,
+        lambda match: (
+            f"{_count(int(match['m']), 'minuto', 'minutos')} e "
+            f"{_count(int(match['s']), 'segundo', 'segundos')}"
+        ),
     ),
     _rule(
         "hora",
