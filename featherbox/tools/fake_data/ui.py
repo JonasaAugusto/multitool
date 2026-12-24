@@ -13,9 +13,11 @@ from featherbox_kit.qt.widgets import Card, SaveButton, StatusLabel, ToolPage, b
 from . import logic
 
 NOTICE = (
-    "Ao clicar em Enviar, sua mensagem (e os dados gerados antes, nos ajustes) sai deste "
-    "computador e vai para a API da DeepSeek. Não cole dados reais, senhas ou chaves."
+    "Ao clicar em Enviar, sua mensagem sai deste computador e vai para a API da DeepSeek. Nos "
+    "ajustes vão também o primeiro pedido e os nomes e tipos dos campos; os registros são gerados "
+    "aqui e não são enviados. Não cole dados reais, senhas ou chaves."
 )
+SHOWN = 20  # registros mostrados na conversa; a exportação leva todos
 
 
 class FakeDataPage(ToolPage):
@@ -86,7 +88,7 @@ class FakeDataPage(ToolPage):
         self._set_busy(True)
         self.status.show_message("Gerando com a DeepSeek…", "busy")
         self.task = self.ctx.run_async(
-            logic.generate(client, self.ctx.ai_model, messages),
+            logic.generate(client, self.ctx.ai_model, messages, self.conversation),
             lambda reply: self._done(text, reply),
             self._failed,
         )
@@ -96,15 +98,25 @@ class FakeDataPage(ToolPage):
         self.conversation.remember(prompt, reply)
         block = f"Você: {prompt}\n\nDeepSeek: {reply.message}"
         if reply.records:
-            block += f"\n{logic.to_json(reply.records)}"
+            total = logic.show_number(len(reply.records))
+            block += f"\n{logic.to_json(reply.records[:SHOWN])}"
+            if len(reply.records) > SHOWN:
+                block += f"\n(os {SHOWN} primeiros de {total}; o arquivo exportado leva todos)"
             self.save_button.set_artifact(None)
+        for warning in reply.warnings:
+            block += f"\nAviso: {warning}"
         self.transcript.appendPlainText(block + "\n")
         self.export_button.setEnabled(bool(self.conversation.records))
         self.prompt.clear()
         if reply.records:
-            self.status.show_message(f"{len(reply.records)} registro(s).", "ok")
+            text, level = f"{total} registro(s).", "ok"
+        elif self.conversation.records:
+            text, level = "Nenhum registro novo; o conjunto anterior foi mantido.", ""
         else:
-            self.status.show_message("Nenhum registro novo; o conjunto anterior foi mantido.")
+            text, level = "Nenhum registro foi gerado.", ""
+        if reply.warnings:
+            text, level = f"{text} Atenção: {' '.join(reply.warnings)}", "warn"
+        self.status.show_message(text, level)
 
     def _failed(self, error: Exception) -> None:
         self._set_busy(False)

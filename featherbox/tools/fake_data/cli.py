@@ -33,7 +33,7 @@ def _parser() -> argparse.ArgumentParser:
         metavar="DADOS.json",
         help="conjunto já gerado em JSON, que o pedido vai ajustar",
     )
-    add_ai(parser, "o pedido e os dados de --anterior")
+    add_ai(parser, "o pedido e, com --anterior, só os nomes e tipos dos campos")
     cli.add_output(parser)
     return parser
 
@@ -43,7 +43,7 @@ def _check_destination(args: argparse.Namespace) -> None:
     reads_file = args.anterior not in (None, "-")
     if reads_file and args.saida is not None and same_file(Path(args.anterior), args.saida):
         raise logic.FakeDataError(
-            "--saida é o mesmo arquivo de --anterior, e o resultado pode vir incompleto. "
+            "--saida é o mesmo arquivo de --anterior, e o conjunto de entrada não é trocado. "
             "Escolha outro nome em --saida; o conjunto anterior não foi alterado."
         )
     cli.check_output(args)
@@ -64,12 +64,16 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
             conversation = logic.Conversation(_PREVIOUS_PROMPT, records)
         prompt = cli.read_text("-") if args.pedido == "-" else args.pedido
         messages = logic.build_messages(prompt, conversation)
-        reply = asyncio.run(logic.generate(client_or_env(client), args.modelo, messages))
+        reply = asyncio.run(
+            logic.generate(client_or_env(client), args.modelo, messages, conversation)
+        )
         if args.uso:
             show_usage(reply.usage)
         if not reply.records:
             raise logic.FakeDataError(f"nenhum registro foi gerado. Resposta: {reply.message}")
         print(reply.message, file=sys.stderr)
+        for warning in reply.warnings:
+            print(f"Aviso: {warning}", file=sys.stderr)
         cli.write_output(args, logic.export(reply.records, args.formato))
 
     return cli.run(action, logic.FakeDataError, AIError)

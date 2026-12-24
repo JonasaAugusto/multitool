@@ -4,7 +4,7 @@ import pytest
 
 from featherbox.ui import dialogs
 
-from .test_logic import REPLY
+from .test_logic import FIELDS, REPLY, answer
 
 
 @pytest.fixture
@@ -40,7 +40,8 @@ def test_page_chat_export_and_save(loop, make_page, fake_deepseek, tmp_path, mon
     page.send()
     assert not page.send_button.isEnabled()
     finish(loop, page)
-    assert "Ana Exemplo" in page.transcript.toPlainText()
+    names = [record["nome"] for record in page.conversation.records]
+    assert len(names) == 2 and all(name in page.transcript.toPlainText() for name in names)
     assert page.send_button.isEnabled() and not page.prompt.toPlainText()
     request = fake_deepseek.requests[0]
     assert request["model"] == "deepseek-flash"
@@ -52,10 +53,33 @@ def test_page_chat_export_and_save(loop, make_page, fake_deepseek, tmp_path, mon
     target = tmp_path / "saida" / "dados.csv"
     monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: str(target))
     assert page.save_button.save() == target
-    assert "Bia Teste" in target.read_text("utf-8-sig")
+    assert names[1] in target.read_text("utf-8-sig")
 
     page.reset()
     assert not page.transcript.toPlainText() and not page.export_button.isEnabled()
+
+
+def test_page_shows_the_first_records_and_exports_all(loop, make_page, fake_deepseek):
+    page = make_page()
+    fake_deepseek.reply = answer(quantidade=1000)
+    page.prompt.setPlainText("1000 clientes")
+    page.send()
+    finish(loop, page)
+    text = page.transcript.toPlainText()
+    assert page.status.text() == "1.000 registro(s)." and page.status.property("level") == "ok"
+    assert text.count('"email"') == 20 and "20 primeiros de 1.000" in text
+    before = page.conversation.records
+
+    fake_deepseek.reply = answer(FIELDS[:3], quantidade=900)
+    page.prompt.setPlainText("900 e sem valor")
+    page.send()
+    finish(loop, page)
+    sent = str(fake_deepseek.requests[1]["messages"])
+    assert not any(record["email"] in sent for record in before)
+    assert [r["email"] for r in page.conversation.records] == [r["email"] for r in before[:900]]
+    assert "100 registros do conjunto anterior ficaram de fora" in page.status.text()
+    assert page.status.property("level") == "warn"
+    assert "Aviso: Colunas que saíram: valor." in page.transcript.toPlainText()
 
 
 def test_page_without_key_sends_nothing(make_page, fake_deepseek):

@@ -10,9 +10,11 @@ import pytest
 from featherbox_kit.ai import AIConnectionError, Usage
 
 from .. import cli, logic
-from .test_logic import REPLY, ChatOnly
+from ..generator import build_records
+from ..schema import parse_schema
+from .test_logic import REPLY, ChatOnly, answer
 
-RECORDS = json.loads(REPLY)["registros"]
+RECORDS = [{"nome": "Ana Exemplo"}, {"nome": "Bia Teste"}]
 PACKAGE = cli.__name__.rpartition(".")[0]
 ROOT = Path(__file__).parents[PACKAGE.count(".") + 2]
 
@@ -29,29 +31,32 @@ def client():
 
 
 @pytest.mark.parametrize("fmt", logic.FORMATS)
-def test_same_bytes_as_the_export_of_the_screen(client, capsysbinary, fmt):
+def test_same_bytes_as_the_export_of_the_screen(client, capsysbinary, monkeypatch, fmt):
+    monkeypatch.setattr(logic, "new_seed", lambda: 7)
+    schema = parse_schema(json.loads(REPLY))
     assert cli.main(["2 leads", "--formato", fmt], client) == 0
     out, err = capsysbinary.readouterr()
-    assert out == logic.export(RECORDS, fmt)
+    assert out == logic.export(build_records(schema, 7), fmt)
     assert err.decode("utf-8").strip() == "Dois leads."
     messages, model, json_mode, _ = client.calls[0]
     assert [m["role"] for m in messages] == ["system", "user"]
     assert "2 leads" in messages[1]["content"] and model is None and json_mode
 
 
-def test_continues_from_previous_records(client, tmp_path):
-    previous = tmp_path / "dados.json"
-    assert cli.main(["2 leads", "--saida", str(previous)], client) == 0
-    changed = ChatOnly('{"registros": [{"nome": "Ana Exemplo", "cidade": "Recife"}]}')
-    target = tmp_path / "ajustado.json"
-    args = ["adicione cidade", "--anterior", str(previous), "--saida", str(target)]
-    assert cli.main(args, changed) == 0
-    messages = changed.calls[0][0]
-    assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
-    assert json.loads(messages[2]["content"]) == {"registros": RECORDS}
-    assert "adicione cidade" in messages[3]["content"]
-    assert json.loads(target.read_bytes())[0]["cidade"] == "Recife"
+def test_continues_from_previous_records(tmp_path, capsys):
+    previous, target = tmp_path / "dados.json", tmp_path / "ajustado.json"
+    previous.write_bytes(logic.export(RECORDS, "json"))
+    fields = [{"nome": "nome", "tipo": "nome", "manter": True}, {"nome": "uf", "tipo": "uf"}]
+    client = ChatOnly(answer(fields))
+    args = ["adicione a uf", "--anterior", str(previous), "--saida", str(target)]
+    assert cli.main(args, client) == 0
+    records = json.loads(target.read_bytes())
+    assert [r["nome"] for r in records] == ["Ana Exemplo", "Bia Teste"]
+    assert all(r["uf"] for r in records)
+    sent = str(client.calls[0][0])
+    assert "Ana" not in sent and "Bia" not in sent and "adicione a uf" in sent
     assert json.loads(previous.read_bytes()) == RECORDS
+    assert "Aviso" not in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("link", [False, True])
@@ -119,8 +124,8 @@ def test_failures_do_not_write(tmp_path, capsys):
     for client, expected in (
         (Offline(), "Sem conexão"),
         (ChatOnly("{}"), "formato esperado"),
-        (ChatOnly('{"registros": [', finish_reason="length"), "menos registros"),
-        (ChatOnly('{"mensagem": "Só gero dados.", "registros": []}'), "Só gero dados."),
+        (ChatOnly('{"campos": [', finish_reason="length"), "menos campos"),
+        (ChatOnly(answer([], mensagem="Só gero dados.")), "Só gero dados."),
     ):
         assert cli.main(["x", "--saida", str(target)], client) == 1
         assert expected in capsys.readouterr().err and not target.exists()

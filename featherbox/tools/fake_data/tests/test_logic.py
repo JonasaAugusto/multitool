@@ -5,13 +5,24 @@ import json
 
 import pytest
 
-from featherbox_kit.ai import AIConnectionError, AIError, AIResponseError, ChatResult, Usage
+from featherbox_kit.ai import AIConnectionError, AIError, ChatResult, Usage
 
 from .. import logic
+from ..schema import TYPES, parse_schema, to_dict
 
-REPLY = json.dumps(
-    {"mensagem": "Dois leads.", "registros": [{"nome": "Ana Exemplo"}, {"nome": "Bia Teste"}]}
-)
+FIELDS = [
+    {"nome": "id", "tipo": "sequencia"},
+    {"nome": "nome", "tipo": "nome"},
+    {"nome": "email", "tipo": "email", "unico": True},
+    {"nome": "valor", "tipo": "decimal", "minimo": 10, "maximo": 500},
+]
+
+
+def answer(fields=FIELDS, **extra):
+    return json.dumps({"mensagem": "Clientes.", "campos": fields, "nao_atendido": [], **extra})
+
+
+REPLY = answer(FIELDS[:2], mensagem="Dois leads.", quantidade=2)
 
 
 class ChatOnly:
@@ -26,16 +37,194 @@ class ChatOnly:
         return self.result
 
 
-def test_messages_wrap_input_and_keep_history():
+def ask(prompt, content, conversation=None, **options):
+    """Um pedido completo; devolve a resposta e tudo o que foi enviado à IA."""
+    conversation = conversation or logic.Conversation()
+    client = ChatOnly(content)
+    messages = logic.build_messages(prompt, conversation)
+    reply = asyncio.run(logic.generate(client, None, messages, conversation, **options))
+    sent = "\n".join(m["content"] for m in client.calls[0][0])
+    conversation.remember(prompt, reply)
+    return reply, sent
+
+
+def start(count=400):
     conversation = logic.Conversation()
-    first = logic.build_messages("20 leads", conversation)
+    ask("clientes", answer(quantidade=count), conversation, seed=5)
+    return conversation
+
+
+def test_a_short_answer_gives_all_the_records():
+    reply, sent = ask("1000 clientes", answer(quantidade=1000))
+    assert len(reply.records) == 1000 and reply.warnings == ()
+    assert "JSON" in sent and "1000 clientes" in sent
+    again = logic.regenerate(reply.schema, seed=reply.seed)
+    assert again.records == reply.records
+
+
+def test_quantity_of_the_user_wins():
+    for wrong in (3, 0, 99_999, "x", None):
+        reply, _ = ask("clientes", answer(quantidade=wrong), count=1000)
+        assert len(reply.records) == 1000
+    assert len(ask("clientes", answer())[0].records) == 10
+
+
+@pytest.mark.parametrize("count", [0, -1, 10_001, True])
+def test_bad_quantity_sends_nothing(count):
+    client = ChatOnly(answer())
+    with pytest.raises(logic.FakeDataError, match="10.000|a partir de 1"):
+        asyncio.run(logic.generate(client, None, [], count=count))
+    assert not client.calls
+
+
+def test_quantity_above_the_limit_is_an_error_not_a_cut():
+    with pytest.raises(logic.FakeDataError, match="limite é de 10.000"):
+        ask("20 mil clientes", answer(quantidade=20_000))
+
+
+@pytest.mark.parametrize(
+    "prompt,count,warns",
+    [
+        ("1000 clientes", 100, True),
+        ("1.000 clientes", 1000, False),
+        ("2 mil clientes", 2000, False),
+        ("clientes", 10, False),
+        ("5 clientes de 18 a 60 anos", 5, False),
+    ],
+)
+def test_warns_when_the_ai_chose_another_quantity(prompt, count, warns):
+    reply, _ = ask(prompt, answer(quantidade=count))
+    assert len(reply.records) == count
+    assert bool(reply.warnings) == warns
+    if warns:
+        assert "entendeu que eram 100 registros" in reply.warnings[0]
+
+
+def test_adjustment_keeps_the_values_and_sends_none_of_them():
+    conversation = start()
+    before = conversation.records
+    fields = [*({**item, "manter": True} for item in FIELDS), {"nome": "cidade", "tipo": "cidade"}]
+    reply, sent = ask("adicione a cidade", answer(fields), conversation)
+    assert [{k: v for k, v in r.items() if k != "cidade"} for r in reply.records] == before
+    assert len(reply.records) == 400 and all(r["cidade"] for r in reply.records)
+    for record in before:
+        assert record["nome"] not in sent and record["email"] not in sent
+    assert "sequencia" in sent and "clientes" in sent and "adicione a cidade" in sent
+    assert reply.warnings == ()
+
+
+def test_unchanged_fields_stay_even_if_the_ai_forgets_to_say():
+    conversation = start(20)
+    before = conversation.records
+    changed = {"nome": "valor", "tipo": "inteiro", "minimo": 1000, "maximo": 2000}
+    reply, _ = ask("valor inteiro", answer([*FIELDS[:3], changed]), conversation)
+    assert [r["email"] for r in reply.records] == [r["email"] for r in before]
+    assert all(r["valor"] >= 1000 for r in reply.records)
+    assert reply.warnings == ("Colunas com valores novos: valor.",) and reply.seed == 5
+
+
+def test_new_values_can_be_asked_for_the_same_field():
+    conversation = start(20)
+    before = conversation.records
+    fields = [FIELDS[0], {**FIELDS[1], "manter": False}, *FIELDS[2:]]
+    reply, _ = ask("outros nomes", answer(fields), conversation)
+    assert [r["nome"] for r in reply.records] != [r["nome"] for r in before]
+    assert [r["email"] for r in reply.records] == [r["email"] for r in before]
+
+
+def test_model_follows_the_column_that_changed():
+    conversation = logic.Conversation()
+    model = {"nome": "codigo", "tipo": "modelo", "modelo": "{n}-x"}
+    ask("a", answer([{"nome": "n", "tipo": "sequencia"}, model]), conversation)
+    changed = {"nome": "n", "tipo": "sequencia", "minimo": 500}
+    reply, _ = ask("comece no 500", answer([changed, model]), conversation)
+    assert reply.records[0] == {"n": 500, "codigo": "500-x"}
+
+
+def test_new_field_inside_an_object_keeps_the_others():
+    conversation = logic.Conversation()
+    inner = {"nome": "nome", "tipo": "nome"}
+    ask("a", answer([{"nome": "dono", "tipo": "objeto", "campos": [inner]}]), conversation)
+    before = conversation.records
+    fields = [{"nome": "dono", "tipo": "objeto", "manter": True, "campos": [inner, FIELDS[3]]}]
+    reply, _ = ask("valor no dono", answer(fields), conversation)
+    assert [r["dono"]["nome"] for r in reply.records] == [r["dono"]["nome"] for r in before]
+    assert all(r["dono"]["valor"] for r in reply.records)
+
+
+def test_what_is_left_out_is_reported():
+    conversation = start()
+    reply, _ = ask("só 300, sem valor", answer(FIELDS[:3], quantidade=300), conversation)
+    assert len(reply.records) == 300
+    assert reply.warnings == (
+        "100 registros do conjunto anterior ficaram de fora.",
+        "Colunas que saíram: valor.",
+    )
+    reply, _ = ask("mais 1", answer(FIELDS[:3], quantidade=299), conversation)
+    assert "1 registro do conjunto anterior ficou de fora." in reply.warnings
+
+
+def test_unmet_requests_and_ignored_options_are_warnings():
+    fields = [{"nome": "x", "tipo": "inteiro", "soma": "y"}]
+    reply, _ = ask("x", answer(fields, nao_atendido=["Somar as colunas", 3, ""]))
+    assert reply.warnings[0] == "Não atendido: Somar as colunas"
+    assert '"soma"' in reply.warnings[1] and len(reply.warnings) == 2
+
+
+def test_subject_out_of_scope_gives_only_the_message():
+    conversation = start(5)
+    before = conversation.records
+    reply, _ = ask("conte uma piada", answer([], mensagem="Só gero dados."), conversation)
+    assert reply.message == "Só gero dados." and not reply.records and reply.schema is None
+    assert conversation.records is before
+
+
+def test_previous_values_are_not_sent():
+    records = [{"nome": "Zuleica Real", "cpf": "529.982.247-25", "dados": {"obs": "vip-secreto"}}]
+    conversation = logic.Conversation("dados", logic.load_records(json.dumps(records)))
+    fields = [
+        {"nome": "nome", "tipo": "nome", "manter": True},
+        {"nome": "cpf", "tipo": "cpf", "manter": True},
+        {
+            "nome": "dados",
+            "tipo": "objeto",
+            "manter": True,
+            "campos": [{"nome": "obs", "tipo": "texto"}],
+        },
+        {"nome": "uf", "tipo": "uf"},
+    ]
+    reply, sent = ask("adicione uf", answer(fields), conversation)
+    for value in ("Zuleica", "529", "vip-secreto"):
+        assert value not in sent
+    assert {k: v for k, v in reply.records[0].items() if k != "uf"} == records[0]
+
+
+def test_large_schema_is_refused_before_sending():
+    choices = [f"{i:0400d}" for i in range(200)]
+    reply, _ = ask("x", answer([{"nome": "x", "tipo": "opcao", "opcoes": choices}]))
+    conversation = logic.Conversation("x", reply.records, reply.schema, reply.seed)
+    with pytest.raises(logic.FakeDataError, match="nada foi enviado"):
+        logic.build_messages("mais", conversation)
+
+
+def test_messages_isolate_everything_from_outside():
+    first = logic.build_messages("20 leads", logic.Conversation())
     assert [m["role"] for m in first] == ["system", "user"]
-    tag = first[1]["content"].split(">", 1)[0].lstrip("<")
-    assert tag in first[0]["content"]
-    conversation.remember("20 leads", logic.Reply("ok", [{"nome": "Ana"}]))
-    second = logic.build_messages("adicione cidade", conversation)
-    assert [m["role"] for m in second] == ["system", "user", "assistant", "user"]
-    assert "20 leads" in second[1]["content"] and "Ana" in second[2]["content"]
+    nonce = first[1]["content"].split(">", 1)[0].rpartition("-")[2]
+    assert len(nonce) == 16 and f"-{nonce}>" in first[0]["content"]
+    second = logic.build_messages("mais", start(3))
+    assert [m["role"] for m in second] == ["system", "user", "user"]
+    assert "<esquema-atual-" in second[1]["content"] and "<pedido-inicial-" in second[1]["content"]
+    assert "manter" not in second[1]["content"]
+
+
+def test_example_of_the_instructions_is_a_valid_schema():
+    text = logic._SYSTEM
+    example = text[text.index('{"mensagem"') : text.index("\n\nTipos e opções")]
+    schema = parse_schema(json.loads(example))
+    assert schema.count == 1000 and not schema.notes
+    assert len(logic.regenerate(schema).records) == 1000
+    assert all(kind in text for kind in TYPES)
 
 
 @pytest.mark.parametrize("prompt", ["", "   ", "x" * (logic.MAX_PROMPT_CHARS + 1)])
@@ -44,25 +233,25 @@ def test_rejects_bad_prompt(prompt):
         logic.build_messages(prompt, logic.Conversation())
 
 
-@pytest.mark.parametrize(
-    "data",
-    [[], "x", {}, {"registros": "x"}, {"registros": [1]}, {"registros": [{}]}],
-)
+@pytest.mark.parametrize("data", [[], "x", {}, {"campos": "x"}, {"campos": {}}])
 def test_rejects_unexpected_shape(data):
-    with pytest.raises(logic.FakeDataError):
+    with pytest.raises(logic.FakeDataError, match="formato esperado"):
         logic.parse_reply(data)
 
 
-def test_parse_limits_and_cleans():
-    reply = logic.parse_reply({"registros": [{"a": "\ud800"}] * (logic.MAX_RECORDS + 5)})
-    assert len(reply.records) == logic.MAX_RECORDS and "primeiros" in reply.message
-    reply.records[0]["a"].encode("utf-8")
+def test_ready_made_records_are_refused():
+    with pytest.raises(logic.FakeDataError, match="registros prontos"):
+        ask("x", '{"registros": [{"nome": "Ana"}]}')
 
 
-def test_history_is_bounded():
-    records = [{"texto": "x" * 1000} for _ in range(300)]
-    messages = logic.build_messages("mais", logic.Conversation("a", records))
-    assert len(messages[2]["content"]) <= logic.MAX_HISTORY_CHARS
+def test_schema_file():
+    schema = parse_schema({"campos": FIELDS, "quantidade": 30})
+    text = logic.dump_schema(schema, 7)
+    assert logic.load_schema(text) == (schema, 7)
+    assert logic.load_schema(json.dumps(to_dict(schema)))[1] is None
+    for bad in ("[", "[]", '{"campos": []}', "x" * 1_000_001, text.replace("7", '"7"', 1)):
+        with pytest.raises(logic.FakeDataError):
+            logic.load_schema(bad)
 
 
 def test_csv_escapes_formulas_and_nested():
@@ -76,13 +265,8 @@ def test_csv_escapes_formulas_and_nested():
 
 
 def test_truncated_reply_has_hint():
-    class Client:
-        async def chat(self, messages, **kwargs):
-            raise AIResponseError("A resposta foi cortada antes de terminar.")
-
-    for client in (Client(), ChatOnly('{"registros": [', finish_reason="length")):
-        with pytest.raises(logic.FakeDataError, match="menos registros"):
-            asyncio.run(logic.generate(client, "m", []))
+    with pytest.raises(logic.FakeDataError, match="menos campos"):
+        asyncio.run(logic.generate(ChatOnly('{"campos": [', finish_reason="length"), "m", []))
 
 
 def test_generate_with_any_client():
@@ -90,7 +274,7 @@ def test_generate_with_any_client():
     messages = logic.build_messages("2 leads", logic.Conversation())
     reply = asyncio.run(logic.generate(client, None, messages))
     assert client.calls == [(messages, None, True, {})]
-    assert [r["nome"] for r in reply.records] == ["Ana Exemplo", "Bia Teste"]
+    assert [r["id"] for r in reply.records] == [1, 2]
     assert reply.message == "Dois leads." and reply.usage == Usage(10, 5, 15)
 
 
@@ -125,7 +309,7 @@ def test_exported_json_can_be_loaded_again():
         ("[]", "lista de registros"),
         ('{"registros": []}', "lista de registros"),
         ('[{"a": 1}, {}]', "lista de registros"),
-        (json.dumps([{"a": 1}] * (logic.MAX_RECORDS + 1)), "500"),
+        (json.dumps([{"a": 1}] * (logic.MAX_RECORDS + 1)), "10.000"),
     ],
     ids=["csv", "nan", "profundo", "vazio", "objeto", "registro-vazio", "grande"],
 )
