@@ -217,6 +217,13 @@ def test_keep_copies_by_position():
     assert make(fields, 3, previous=previous) == records[:3]
 
 
+def test_new_rows_after_the_kept_ones_do_not_repeat_the_first():
+    before = make(BASE, 50)
+    records = make([{**item, "manter": True} for item in BASE], 100, previous=before)
+    assert records[:50] == before and [r["id"] for r in records] == list(range(1, 101))
+    assert not {r["nome"] for r in before} & {r["nome"] for r in records[50:]}
+
+
 def test_new_city_follows_the_kept_state():
     fields = [{"nome": "cidade", "tipo": "cidade"}, {"nome": "uf", "tipo": "uf", "manter": True}]
     records = make(fields, 4, previous=[{"uf": "PE"}] * 4)

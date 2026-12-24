@@ -141,11 +141,13 @@ def _column(
     done: dict[str, list[Any]],
     budget: _Budget,
 ) -> list[Any]:
-    path = f"{parent}:{item.name}"
     values: list[Any] = [None] * len(previous)
     kept: list[Any] = []
     open_rows = []
     keep = item.keep and any(row is not None and item.name in row for row in previous)
+    if keep:  # sem isto, as linhas novas repetiriam os valores das primeiras
+        parent += f":+{sum(row is not None for row in previous)}"
+    path = f"{parent}:{item.name}"
     nulls = random.Random(f"{path}:nulos") if item.nulls else None
     for index, row in enumerate(previous):
         if keep and row is not None:
