@@ -544,7 +544,7 @@ def marker(request, kind):
 
 def test_private_data_stays_here_and_comes_back():
     request = logic.prepare(PRIVATE, f"resposta para {EMAIL}")
-    sent = json.dumps(request.messages, ensure_ascii=False)
+    sent = "\n".join(message["content"] for message in request.messages)
     assert not any(value in sent for value in (CPF, EMAIL, SECRET))
     result = reply_to(request, lambda text: text.replace("Nos vamos a", "Nós vamos à"))
     assert result.text == PRIVATE.replace("Nos vamos a", "Nós vamos à")
