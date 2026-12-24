@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from featherbox_kit import cli_ai
 from featherbox_kit.ai import Usage
 
 from .. import cli, logic
@@ -21,6 +22,11 @@ OUTPUT = (
 ).encode()
 PACKAGE = cli.__name__.rpartition(".")[0]
 ROOT = Path(__file__).parents[PACKAGE.count(".") + 2]
+
+
+def run(args, client=None):
+    """Como num script, com --sim. A pergunta antes do envio tem um teste próprio, no fim."""
+    return cli.main([*args, "--sim"], client)
 
 
 @pytest.fixture(autouse=True)
@@ -43,7 +49,7 @@ def client():
 
 def test_prints_only_the_report(source, client, capsysbinary):
     args = [source, "--tipo", "sql", "--dialeto", "SQLite", "--contexto", "tabela grande"]
-    assert cli.main(args, client) == 0
+    assert run(args, client) == 0
     out, err = capsysbinary.readouterr()
     assert out == OUTPUT and err == b""
     assert out.index(b"[ALTA]") < out.index(b"[BAIXA]")
@@ -56,25 +62,25 @@ def test_prints_only_the_report(source, client, capsysbinary):
 def test_final_line_break_is_not_part_of_the_regex(tmp_path, client):
     file = tmp_path / "expressao.txt"
     file.write_bytes(b"^a+ $\r\n")
-    assert cli.main([str(file)], client) == 0
+    assert run([str(file)], client) == 0
     assert ">\n^a+ $\n</trecho-" in client.calls[0][0][1]["content"]
 
 
 def test_without_a_suggestion_the_section_is_omitted(source, capsys):
-    assert cli.main([source], ChatOnly('{"resumo": "ok", "problemas": []}')) == 0
+    assert run([source], ChatOnly('{"resumo": "ok", "problemas": []}')) == 0
     out = capsys.readouterr().out
     assert "não garante" in out and "VERSÃO SUGERIDA" not in out
 
 
 def test_unknown_option_is_a_usage_error(source, client):
     with pytest.raises(SystemExit) as stop:
-        cli.main([source, "--tipo", "perl"], client)
+        run([source, "--tipo", "perl"], client)
     assert stop.value.code == 2 and not client.calls
 
 
 def test_standard_input_model_and_usage(monkeypatch, client, capsysbinary):
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(TEXT.encode()), "cp1252"))
-    assert cli.main(["-", "--modelo", "outro", "--uso"], client) == 0
+    assert run(["-", "--modelo", "outro", "--uso"], client) == 0
     out, err = capsysbinary.readouterr()
     assert out == OUTPUT and client.calls[0][1] == "outro"
     assert TEXT in client.calls[0][0][1]["content"]
@@ -84,10 +90,10 @@ def test_standard_input_model_and_usage(monkeypatch, client, capsysbinary):
 def test_existing_file_is_refused_before_sending(source, client, tmp_path, capsys):
     target = tmp_path / "analise.txt"
     target.write_text("meu")
-    assert cli.main([source, "--saida", str(target)], client) == 1
+    assert run([source, "--saida", str(target)], client) == 1
     assert target.read_text() == "meu" and not client.calls
     assert "--substituir" in capsys.readouterr().err
-    assert cli.main([source, "--saida", str(target), "--substituir"], client) == 0
+    assert run([source, "--saida", str(target), "--substituir"], client) == 0
     assert target.read_bytes() == OUTPUT and capsys.readouterr().out == ""
 
 
@@ -96,7 +102,7 @@ def test_input_errors_send_nothing(tmp_path, client, capsys):
     empty.write_text(" \n")
     latin.write_bytes(b"a\xe7\xe3o")
     for file, expected in ((empty, "Cole"), (latin, "UTF-8"), (tmp_path / "nada", "ler")):
-        assert cli.main([str(file)], client) == 1
+        assert run([str(file)], client) == 1
         out, err = capsys.readouterr()
         assert out == "" and err.startswith("Erro: ") and expected in err
     assert not client.calls
@@ -104,7 +110,7 @@ def test_input_errors_send_nothing(tmp_path, client, capsys):
 
 def test_bad_reply(source, tmp_path, capsys):
     target = tmp_path / "analise.txt"
-    assert cli.main([source, "--saida", str(target)], ChatOnly("{}")) == 1
+    assert run([source, "--saida", str(target)], ChatOnly("{}")) == 1
     assert "formato esperado" in capsys.readouterr().err and not target.exists()
 
 
@@ -138,12 +144,12 @@ def test_preview_shows_what_is_sent_and_sends_nothing(tmp_path, client, capsysbi
     file.write_text(SQL, encoding="utf-8")
     sample.write_text("exemplo que fica aqui", encoding="utf-8")
     args = [str(file), "--tipo", "sql", "--contexto", "bia@x.com.br", "--exemplo", str(sample)]
-    assert cli.main([*args, "--ver-envio"]) == 0
+    assert run([*args, "--ver-envio"]) == 0
     out, err = capsysbinary.readouterr()
     assert not client.calls and "nada foi enviado" in err.decode()
     codes.clear()
     monkeypatch.setattr("featherbox_kit.outgoing._recent", [])
-    assert cli.main(args, client) == 0
+    assert run(args, client) == 0
     system, user = client.calls[0][0]
     assert out.decode() == user["content"] and system["content"] in err.decode()
     assert "fica aqui" not in user["content"] + system["content"]
@@ -170,11 +176,11 @@ def files(tmp_path):
 def test_suggestion_is_checked_with_the_examples(files, capsys):
     regex, good, bad = files(regex=r"\d+\n", devem="12\n345\n", nao="a\n1\n")
     args = [regex, "--tipo", "regex", "--devem", good, "--nao-devem", bad]
-    assert cli.main(args, regex_reply(r"\d{2,}")) == 0
+    assert run(args, regex_reply(r"\d{2,}")) == 0
     out, err = capsys.readouterr()
     assert "passou nos 4 exemplo(s)" in out and "VERSÃO SUGERIDA\n" in out and not err
     client = regex_reply(r"\d{3}")
-    assert cli.main(args, client) == 0
+    assert run(args, client) == 0
     out, err = capsys.readouterr()
     assert "Deveria casar e não casou: “12”" in out and "RECUSADA" in out and "1 de 4" in err
     sent = re.sub(r"trecho-[0-9a-f]+", "", client.calls[0][0][1]["content"])  # marca sorteada
@@ -183,9 +189,9 @@ def test_suggestion_is_checked_with_the_examples(files, capsys):
 
 def test_bad_examples_are_refused_before_sending(source, client, files):
     (many,) = files(devem="a\n" * 101)
-    assert cli.main([source, "--devem", many], client) == 1
-    assert cli.main([source, "--exemplo", many + "x"], client) == 1
-    assert cli.main([source, "--opcoes", "z"], client) == 1
+    assert run([source, "--devem", many], client) == 1
+    assert run([source, "--exemplo", many + "x"], client) == 1
+    assert run([source, "--opcoes", "z"], client) == 1
     assert not client.calls
 
 
@@ -233,7 +239,7 @@ def test_nothing_to_test_is_a_usage_error():
 def test_file_named_testar(tmp_path, client, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "testar").write_text("^a$")
-    assert cli.main(["./testar"], client) == 0 and len(client.calls) == 1
+    assert run(["./testar"], client) == 0 and len(client.calls) == 1
 
 
 def test_as_a_program(files):
@@ -245,3 +251,16 @@ def test_as_a_program(files):
     )  # fmt: skip
     assert done.returncode == 0, done.stderr
     assert done.stdout.decode("utf-8") == "2-6\tação\n"
+
+
+@pytest.mark.parametrize("typed,sent", [("s\n", True), ("\n", False), (None, False)])
+def test_nothing_leaves_without_a_yes(source, client, monkeypatch, capsys, typed, sent):
+    """``None``: ninguém no terminal, como num script sem --sim."""
+    monkeypatch.setattr(cli_ai, "someone_is_there", lambda: typed is not None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(typed or "s\n"))
+    assert cli.main([source], client) == (0 if sent else 1)
+    out, err = capsys.readouterr()
+    assert len(client.calls) == sent and bool(out) == sent
+    assert ("[s/N]" in err) == (typed is not None) and ("nada foi enviado" in err) != sent
+    if sent:  # o que foi mostrado é o que saiu
+        assert all(message["content"] in err for message in client.calls[0][0])

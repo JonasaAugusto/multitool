@@ -125,8 +125,12 @@ Pela linha de comando, com a DeepSeek e a chave na variável de ambiente `DEEPSE
 
 ```text
 python -m regex_sql_review.cli consulta.sql --tipo sql --dialeto PostgreSQL
-python -m regex_sql_review.cli - --tipo regex --saida analise.txt --uso < expressao.txt
+python -m regex_sql_review.cli - --tipo regex --saida analise.txt --uso --sim < expressao.txt
 ```
+
+Antes de enviar, o comando mostra no terminal as instruções e o texto exatos, já mascarados, e só envia se
+você responder `s`. Sem ninguém no terminal, como num script ou com a entrada redirecionada, nada sai sem
+`--sim`, que dispensa a prévia e a pergunta.
 
 A saída padrão traz a análise e, se houver, a versão sugerida e a conferência dela; tokens e erros
 vão para o stderr. `--ver-envio` mostra o que sairia, sem enviar nem pedir chave. `--devem`,

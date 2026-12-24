@@ -14,8 +14,10 @@ from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
 from featherbox_kit.cli_ai import (
     add_ai,
+    add_confirmation,
     add_preview,
     client_or_env,
+    confirm_sending,
     deepseek_client,
     show_sending,
     show_usage,
@@ -72,6 +74,7 @@ def _parser() -> argparse.ArgumentParser:
     _add_flags(parser)
     _add_examples(parser)
     add_preview(parser)
+    add_confirmation(parser)
     add_ai(parser, "o trecho, o dialeto, as opções e o contexto")
     cli.add_output(parser)
     return parser
@@ -163,7 +166,9 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
             show_sending(request.sending())
             return
         examples, sample = _examples(args)
-        result = asyncio.run(logic.review(client_or_env(client), args.modelo, request))
+        ready = client_or_env(client)
+        confirm_sending(request.sending(), yes=args.sim)
+        result = asyncio.run(logic.review(ready, args.modelo, request))
         verdict = suggestion.verify(
             result, request.code, examples, sample, request.flags, args.dialeto
         )
