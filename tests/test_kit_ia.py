@@ -514,12 +514,13 @@ def test_sending_waits_for_a_yes(monkeypatch, capsys, typed, accepted):
     monkeypatch.setattr(cli_ai, "someone_is_there", lambda: True)
     monkeypatch.setattr(sys, "stdin", io.StringIO(typed))
     if accepted:
-        cli_ai.confirm_sending(_to_send())
+        cli_ai.confirm_sending(_to_send(), note="Custo máximo: um\x1b[2J.")
     else:
         with pytest.raises(cli_ai.SendingRefused, match="nada foi enviado"):
             cli_ai.confirm_sending(_to_send())
     out, err = capsys.readouterr()
     assert out == "" and err.endswith("[s/N] ")
+    assert ("Custo máximo: um\\u001b[2J.\nEnviar à DeepSeek?" in err) == accepted
     assert "Regras." in err and "Pedido 2 de 2" in err and "EMAIL 1" in err and "2 pedidos" in err
     # O que mexeria no terminal aparece como código.
     assert "\\u202e" in err and "\\u001b[2J" in err and "\x1b" not in err and "\u202e" not in err

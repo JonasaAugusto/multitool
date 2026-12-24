@@ -111,12 +111,12 @@ def someone_is_there() -> bool:
     return all(stream is not None and stream.isatty() for stream in (sys.stdin, sys.stderr))
 
 
-def confirm_sending(sending: Sending, *, yes: bool = False) -> None:
+def confirm_sending(sending: Sending, *, yes: bool = False, note: str = "") -> None:
     """Mostra no stderr tudo o que vai sair e só volta se a pessoa disser sim.
 
     ``sending`` precisa vir das mesmas mensagens que serão enviadas. Com ``yes``, volta sem mostrar
     nem perguntar. Sem ``yes`` e sem ninguém no terminal, ou com outra resposta, levanta
-    ``SendingRefused``.
+    ``SendingRefused``. ``note`` é uma frase a mais logo antes da pergunta, como o custo máximo.
     """
     if yes:
         return
@@ -132,7 +132,7 @@ def confirm_sending(sending: Sending, *, yes: bool = False) -> None:
         f"Mascarados: {masked}. Nomes de pessoas e endereços não são reconhecidos: confira.\n"
         f"{count}, com cerca de {sending.tokens} tokens de entrada (estimativa); a resposta é "
         "cobrada à parte.\n"
-    )
+    ) + (note and f"{note}\n")
     shown = _HIDDEN.sub(lambda match: f"\\u{ord(match[0]):04x}", text)
     print(f"{shown}Enviar à DeepSeek? [s/N] ", end="", file=sys.stderr, flush=True)
     if sys.stdin.readline().strip().lower() not in ("s", "sim"):
