@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from featherbox.core import images
+
 MAX_VALUE = 500
 MAX_PDF_BYTES = 300 * 1024 * 1024
 IMAGE_TYPES = ("jpg", "jpeg", "png", "webp", "tif", "tiff", "gif", "bmp")
@@ -168,7 +170,7 @@ def _image(path: Path) -> Report:
 
     report = Report(path.name, "imagem")
     try:
-        with Image.open(path) as image:
+        with Image.open(path, formats=images.FORMATS) as image:
             basic = Section("Imagem")
             basic.add("Formato", image.format)
             basic.add("Dimensões", f"{image.width} x {image.height} px")
@@ -219,7 +221,7 @@ def _image(path: Path) -> Report:
     except Image.DecompressionBombError as error:
         raise MetadataError("Imagem grande demais.") from error
     except Exception as error:  # arquivos corrompidos geram exceções variadas no Pillow
-        raise MetadataError("Não foi possível ler a imagem (corrompida ou inválida).") from error
+        raise MetadataError(f"Não foi possível ler a imagem. {images.HINT}") from error
     return report
 
 
