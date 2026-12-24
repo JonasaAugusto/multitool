@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QTimer
-from PySide6.QtGui import QFontDatabase
-from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QFontDatabase, QPixmap
+from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QLabel
 
 from featherbox_kit import media
 from featherbox_kit.files import FileError
@@ -29,6 +32,9 @@ from . import logic, subtitles
 _log = logging.getLogger(__name__)
 _VIDEOS = ("mp4", "m4v", "mov", "mkv", "webm", "ts", "mts", "m2ts", "avi", "flv", "wmv", "mpg")
 _VIDEOS += ("mpeg", "3gp")
+_WAIT = 300  # ms sem mudanças antes de desenhar a prévia
+_PICTURE = (640, 400)  # espaço da prévia, em pixels
+_EMPTY = "Escolha o vídeo e a legenda para ver como vai ficar."
 _KINDS = {"srt": "SRT", "vtt": "VTT", "ass": "ASS"}
 
 
@@ -59,6 +65,34 @@ def _beside(video: Path) -> Path | None:
     return next((path for path in options if path.is_file()), None)
 
 
+class _Picture(QLabel):
+    """O quadro com a legenda, ou o texto que explica por que ele não está ali."""
+
+    def __init__(self) -> None:
+        super().__init__(_EMPTY)
+        self.setAccessibleName("Prévia da legenda sobre o vídeo")
+        self.setFixedSize(*_PICTURE)  # fixo: a tela não pula a cada prévia
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setWordWrap(True)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setProperty("role", "muted")
+
+    def show_png(self, data: bytes) -> bool:
+        picture = QPixmap()
+        if not picture.loadFromData(data, "PNG"):
+            self.setText("A imagem não pôde ser mostrada.")
+            return False
+        ratio = self.devicePixelRatioF()
+        picture = picture.scaled(
+            self.size() * ratio,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        picture.setDevicePixelRatio(ratio)
+        self.setPixmap(picture)
+        return True
+
+
 class BurnPage(ToolPage):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(ctx, parent)
@@ -72,9 +106,22 @@ class BurnPage(ToolPage):
         self._reading: object | None = None  # leitura que ainda interessa; outra resposta é velha
 
         self._fonts: Iterator[str] | None = None
+        self._cue = 0
+        # Cada prévia tem o próprio cancelamento; acionado, a resposta dela é descartada.
+        self._looking: threading.Event | None = None
+        self._seen = False  # há uma prévia destes arquivos com este estilo
+        self._started = 0.0
+        self._wait = QTimer(self)
+        self._wait.setSingleShot(True)
+        self._wait.setInterval(_WAIT)
+        self._wait.timeout.connect(self._look)
+        self._clock = QTimer(self)
+        self._clock.setInterval(200)
+        self._clock.timeout.connect(self._tick)
 
         self._build_files()
         self._build_style()
+        self._build_preview()
         self.body.addStretch(1)
 
         self._font_timer = QTimer(self)
@@ -145,6 +192,28 @@ class BurnPage(ToolPage):
         self.example = muted("")
         card.body.addWidget(self.example)
         self.body.addWidget(card)
+
+    def _build_preview(self) -> None:
+        self.preview_card = card = Card("Prévia")
+        self.picture = _Picture()
+        self.previous = button("Fala anterior")
+        self.next = button("Próxima fala")
+        self.previous.clicked.connect(lambda: self._move(-1))
+        self.next.clicked.connect(lambda: self._move(1))
+        self.cue_label = QLabel()
+        self.cue_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.look_status = StatusLabel()
+        self.stop_looking = button("Cancelar prévia", icon="stop")
+        self.stop_looking.clicked.connect(self.cancel_preview)
+        self.look_again = button("Desenhar de novo", icon="refresh")
+        self.look_again.clicked.connect(self._schedule)
+        self.notes = StatusLabel()
+        card.body.addWidget(self.picture)
+        card.body.addLayout(row(self.previous, self.next, self.cue_label))
+        card.body.addWidget(self.look_status)
+        card.body.addLayout(row(self.stop_looking, self.look_again))
+        card.body.addWidget(self.notes)
+        self.body.addWidget(card)
         self._style_changed()
 
     # -- ffmpeg ---------------------------------------------------------------
@@ -156,7 +225,7 @@ class BurnPage(ToolPage):
             self._font_timer.start()
 
     def _add_fonts(self) -> None:
-        """Um punhado por vez, para a lista de fontes não travar a tela: conferir todas passa de meio segundo."""
+        """Um punhado por vez: conferir todas passa de meio segundo e travaria a tela."""
         for _ in range(8):
             name = next(self._fonts, None)
             if name is None:
@@ -179,6 +248,7 @@ class BurnPage(ToolPage):
         def done(tools: media.Tools) -> None:
             self.tools = tools
             finish("")
+            self._schedule()
 
         def finish(problem: str) -> None:
             self._checking = False
@@ -203,10 +273,11 @@ class BurnPage(ToolPage):
             self._set_video(videos[0], look=not texts)
         if texts:
             self._read_subtitle(texts[0])
-        self._update_buttons()
+        self._schedule()
 
     def _set_video(self, path: Path, *, look: bool) -> None:
         self.video, self.suggestion = path, None
+        self._forget_preview()
         self.video_label.setText(f"Vídeo: {path.name}")
         if look:
 
@@ -225,7 +296,10 @@ class BurnPage(ToolPage):
 
     def _read_subtitle(self, path: Path) -> None:
         self.subtitle = self.subtitle_path = self.suggestion = None
+        self._forget_preview()
         self.subtitle_label.setText(f"Legenda: {path.name}")
+        self._started = time.monotonic()
+        self._clock.start()
         self.read_status.show_message("Lendo a legenda…", "busy")
         ticket = self._reading = object()
 
@@ -252,7 +326,7 @@ class BurnPage(ToolPage):
         self._update_buttons()
 
     def _show_subtitle(self, path: Path, subtitle: logic.Subtitle) -> None:
-        self.subtitle, self.subtitle_path = subtitle, path
+        self.subtitle, self.subtitle_path, self._cue = subtitle, path, 0
         total = len(subtitle.cues)
         self.subtitle_label.setText(
             f"Legenda: {path.name}\n{_KINDS[subtitle.kind]}, {total} "
@@ -286,6 +360,88 @@ class BurnPage(ToolPage):
             f"Exemplo: {size:.1f}% dá letras de {1080 * size / 100:.0f} pixels de altura num vídeo "
             "de 1920 por 1080, deitado ou em pé.".replace(".", ",", 1)
         )
+        self._seen = False
+        self._schedule()
+
+    # -- prévia ---------------------------------------------------------------
+    def _forget_preview(self) -> None:
+        self._stop_preview()
+        self._seen = False
+        self.picture.setText(_EMPTY)
+        self.look_status.clear()
+        self.notes.clear()
+
+    def _stop_preview(self) -> None:
+        self._wait.stop()
+        if self._looking:
+            self._looking.set()
+            self._looking = None
+
+    def _move(self, step: int) -> None:
+        if self.subtitle and 0 <= self._cue + step < len(self.subtitle.cues):
+            self._cue += step
+            self._schedule()
+
+    def _schedule(self) -> None:
+        """Pede uma prévia nova; a anterior, se ainda estiver em andamento, é encerrada."""
+        self._stop_preview()
+        if self.tools and self.video and self.subtitle:
+            self.look_status.show_message("Desenhando a prévia…", "busy")
+            self._wait.start()
+        self._update_buttons()
+
+    def _look(self) -> None:
+        cancel = self._looking = threading.Event()
+        start, end = self.subtitle.cues[self._cue]
+        # A pasta é aberta aqui e fechada na thread, só depois de o ffmpeg sair dela.
+        stack = contextlib.ExitStack()
+        try:
+            folder = stack.enter_context(self.ctx.files.temp_dir())
+        except OSError as error:
+            self._looking = None
+            self._look_failed(error)
+            return
+        self._started = time.monotonic()
+        self._clock.start()
+
+        def work(video, subtitle, style, tools) -> tuple[bytes, tuple[str, ...]]:
+            with stack:
+                return logic.preview(
+                    video, subtitle, style, (start + end) / 2, folder, tools=tools, cancel=cancel
+                )
+
+        def done(result: tuple[bytes, tuple[str, ...]]) -> None:
+            if self._looking is cancel:
+                self._looking = None
+                self._show_preview(*result)
+
+        def failed(error: Exception) -> None:
+            if self._looking is cancel:
+                self._looking = None
+                self._look_failed(error)
+
+        self.ctx.run_async(
+            asyncio.to_thread(work, self.video, self.subtitle, self.style_chosen(), self.tools),
+            done,
+            failed,
+        )
+        self._update_buttons()
+
+    def _show_preview(self, image: bytes, notes: tuple[str, ...]) -> None:
+        self.look_status.clear()
+        self._seen = self.picture.show_png(image)
+        self.notes.show_message("\n".join(notes), "warn")
+        self._update_buttons()
+
+    def _look_failed(self, error: Exception) -> None:
+        self.picture.setText("Sem prévia.")
+        self.notes.clear()
+        self.look_status.show_message(_explain(error), "error")
+        self._update_buttons()
+
+    def cancel_preview(self) -> None:
+        self._stop_preview()
+        self.look_status.show_message("Prévia cancelada.")
         self._update_buttons()
 
     # -- estado ---------------------------------------------------------------
@@ -295,10 +451,34 @@ class BurnPage(ToolPage):
     def _update_buttons(self) -> None:
         self.stop_reading.setVisible(self._reading is not None)
         self.suggest.setVisible(self.suggestion is not None and self._reading is None)
+        looking = self._looking is not None or self._wait.isActive()
+        ready = bool(self.tools and self.video and self.subtitle)
+        self.stop_looking.setVisible(looking)
+        self.look_again.setVisible(ready and not looking and not self._seen)
+        cues = self.subtitle.cues if self.subtitle else ()
+        self.previous.setEnabled(ready and self._cue > 0)
+        self.next.setEnabled(ready and self._cue + 1 < len(cues))
+        if cues:
+            start, end = map(media.format_time, cues[self._cue])
+            self.cue_label.setText(f"Fala {self._cue + 1} de {len(cues)}: {start} a {end}")
+        else:
+            self.cue_label.clear()
+
+    def _tick(self) -> None:
+        """Nem a leitura nem a prévia informam porcentagem: aparece o tempo decorrido."""
+        elapsed = f"{int(time.monotonic() - self._started)} s"
+        if self._reading is not None:
+            self.read_status.show_message(f"Lendo a legenda… {elapsed}", "busy")
+        elif self._looking is not None:
+            self.look_status.show_message(f"Desenhando a prévia… {elapsed}", "busy")
+        elif not self._wait.isActive():
+            self._clock.stop()
 
     def shutdown(self) -> None:
         self._reading = None
+        self._stop_preview()
         self._font_timer.stop()
+        self._clock.stop()
 
 
 if __name__ == "__main__":  # python -m queimar_legenda.ui

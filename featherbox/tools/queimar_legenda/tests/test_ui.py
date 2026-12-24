@@ -63,7 +63,8 @@ def context(tool_context):
 
 
 @pytest.fixture
-def page(qtbot, context):
+def page(qtbot, context, monkeypatch):
+    monkeypatch.setattr(ui, "_WAIT", 20)
     page = ui.BurnPage(context)
     qtbot.addWidget(page)
     page.resize(900, 1100)
@@ -82,6 +83,23 @@ async def until(condition, limit=30.0):
 def write(path, content, encoding="utf-8"):
     path.write_bytes(content.encode(encoding))
     return path
+
+
+async def choose(page, *paths):
+    page.open_files(list(paths))
+    await until(lambda: page._seen)
+
+
+def fake_preview(monkeypatch, page, answer):
+    """Troca o desenho por ``answer(estilo, instante, cancelamento)``."""
+    page.tools = media.Tools("ffmpeg", "ffprobe")
+    monkeypatch.setattr(
+        logic,
+        "preview",
+        lambda video, subtitle, style, seconds, folder, *, tools, cancel: answer(
+            style, seconds, cancel
+        ),
+    )
 
 
 # -- arquivos --
@@ -224,3 +242,100 @@ def test_font_list_leaves_out_what_does_not_serve(page, monkeypatch):
     names = [page.font_box.itemData(n) for n in range(3)]
     assert names == ["Noto Sans", "Arial", "Zeta"]
     assert page.font_box.itemText(0) == "Noto Sans (acompanha a ferramenta)"
+
+
+# -- prévia --
+@needs_ffmpeg
+def test_preview_follows_the_line_and_the_style(page, files, monkeypatch):
+    asked, real = [], logic.preview
+    monkeypatch.setattr(
+        logic, "preview", lambda *a, **k: asked.append((a[2], a[3])) or real(*a, **k)
+    )
+
+    async def scenario():
+        await choose(page, *files)
+        assert asked == [(logic.Style(), 1.5)] and "Fala 1 de 2" in page.cue_label.text()
+        assert not page.previous.isEnabled() and page.notes.isHidden()
+        size = page.picture.pixmap().deviceIndependentSize()  # inteira, sem corte
+        assert (size.width(), size.height()) == (640, 360)
+        first = page.picture.pixmap().toImage()
+
+        page.next.click()
+        await until(lambda: page._looking is None and not page._wait.isActive())
+        assert asked[1:] == [(logic.Style(), 3.5)] and not page.next.isEnabled()
+        assert page.picture.pixmap().toImage() != first
+
+        page.previous.click()
+        page.size_box.setValue(9)
+        page.apply_params({"posicao": "topo"})
+        assert not page._seen
+        await until(lambda: page._seen)
+        assert asked[2:] == [(logic.Style(size=9, position="topo"), 1.5)]  # três mudanças, uma vez
+        assert page.picture.pixmap().toImage() != first
+
+    asyncio.run(scenario())
+
+
+@needs_ffmpeg
+def test_wide_word_and_missing_font_are_told_before_saving(page, files):
+    write(files[1], SRT.replace("Segunda", "W" * 80))
+
+    async def scenario():
+        await choose(page, *files)
+        assert "palavra mais larga que a imagem" in page.notes.text()
+        page.font_box.addItem("x", "Fonte Que Não Existe")
+        page.font_box.setCurrentIndex(page.font_box.count() - 1)
+        await until(lambda: page._seen)
+        assert "não foi encontrada" in page.notes.text()
+
+    asyncio.run(scenario())
+
+
+def test_late_previews_are_thrown_away(page, monkeypatch, tmp_path):
+    gate, cancels = threading.Event(), []
+
+    def answer(style, seconds, cancel):
+        cancels.append(cancel)
+        if style.size == 5.5:
+            gate.wait(5)
+        raise logic.BurnError(f"tamanho {style.size}")
+
+    fake_preview(monkeypatch, page, answer)
+
+    async def scenario():
+        page.open_files([write(tmp_path / "a.mp4", ""), write(tmp_path / "a.srt", SRT)])
+        await until(lambda: cancels)
+        page.size_box.setValue(7)
+        assert cancels[0].is_set()
+        await until(lambda: page.look_status.text() == "tamanho 7.0")
+        gate.set()
+        await asyncio.sleep(0.1)
+        assert page.look_status.text() == "tamanho 7.0" and not page._seen
+        assert not page.look_again.isHidden()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("closing", [False, True])
+def test_cancel_the_preview(page, context, monkeypatch, tmp_path, closing):
+    cancels, ended = [], []
+
+    def answer(style, seconds, cancel):
+        cancels.append(cancel)
+        cancel.wait(5)
+        ended.append(True)
+        raise logic.Cancelled("Operação cancelada.")
+
+    fake_preview(monkeypatch, page, answer)
+
+    async def scenario():
+        page.open_files([write(tmp_path / "a.mp4", ""), write(tmp_path / "a.srt", SRT)])
+        await until(lambda: cancels)
+        page.shutdown() if closing else page.stop_looking.click()
+        await until(lambda: ended)
+        await asyncio.sleep(0.05)
+        if not closing:
+            assert page.look_status.text() == "Prévia cancelada."
+        assert not list(context.files._trash.temp_root.glob("*queimar_legenda*"))
+
+    asyncio.run(scenario())
