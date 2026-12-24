@@ -15,6 +15,8 @@ from dataclasses import asdict, dataclass, field
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlsplit
 
+from . import roles
+
 MAX_COLORS = 200
 MAX_FONTS = 100
 MAX_VARIABLES = 200
@@ -24,7 +26,8 @@ MAX_VARIABLES = 200
 @dataclass
 class PageSources:
     styles: list[str] = field(default_factory=list)  # blocos <style> (ou o próprio CSS)
-    inline: list[str] = field(default_factory=list)  # atributos style=""
+    # atributos style=""; o de <html> e o de <body> vêm como regra, "body{...}"
+    inline: list[str] = field(default_factory=list)
     links: list[str] = field(default_factory=list)  # folhas de estilo referenciadas
     base: str = ""
     title: str = ""
@@ -41,7 +44,8 @@ class _PageParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = {name: value or "" for name, value in attrs}
         if values.get("style"):
-            self.sources.inline.append(values["style"])
+            style = values["style"]
+            self.sources.inline.append(f"{tag}{{{style}}}" if tag in ("html", "body") else style)
         if tag in ("style", "title"):
             self._inside, self._buffer = tag, []
         elif tag == "link":
@@ -110,8 +114,12 @@ _TOKEN = re.compile(
 
 
 def statements(css: str) -> Iterator[tuple[str, tuple[str, ...]]]:
-    """(declaração ou regra @, blocos que a envolvem)."""
+    """(declaração ou regra @, blocos que a envolvem: os 4 de fora e os 3 de dentro)."""
     context: list[str] = []
+
+    def around() -> tuple[str, ...]:
+        return (*context[:4], *context[max(4, len(context) - 3) :])
+
     buffer: list[str] = []
     depth = 0
     for match in _TOKEN.finditer(css):
@@ -126,7 +134,7 @@ def statements(css: str) -> Iterator[tuple[str, tuple[str, ...]]]:
         if token == "}" or (token == ";" and depth == 0):
             text = "".join(buffer).strip()
             if text:
-                yield text, tuple(context[-3:])
+                yield text, around()
             buffer, depth = [], 0
             if token == "}" and context:
                 context.pop()
@@ -138,7 +146,7 @@ def statements(css: str) -> Iterator[tuple[str, tuple[str, ...]]]:
         buffer.append(token)
     text = "".join(buffer).strip()
     if text:
-        yield text, tuple(context[-3:])
+        yield text, around()
 
 
 _IMPORT = re.compile(r"@import\s+(?:url\(\s*)?[\"']?([^\"')\s;]{1,2000})", re.I)
@@ -409,14 +417,25 @@ class Palette:
     theme_color: str = ""
     stylesheets: int = 0
     warnings: list[str] = field(default_factory=list)
+    roles: tuple[roles.Role, ...] = ()
+
+
+_PAGE = {"body", "html"}
+_ROLE_PROPERTIES = {"background", "background-color", "color", "accent-color"}
+
+
+def _selector(context: tuple[str, ...]) -> str:
+    return " ".join(block for block in context if not block.startswith("@"))
 
 
 def analyze(
     sheets: Iterable[str], inline: Iterable[str] = (), google: Iterable[str] = ()
 ) -> Palette:
-    declarations: list[tuple[str, str, bool]] = []  # (propriedade, valor, dentro de @font-face)
+    declarations: list[tuple[str, str, tuple[str, ...], int]] = []
     variables: dict[str, str] = {}
-    for css in [*sheets, *(f"x{{{style}}}" for style in inline)]:
+    defaults: dict[str, str] = {}  # as que valem na página inteira, sem condição
+    sources = [(css, False) for css in sheets] + [(f"x{{{style}}}", True) for style in inline]
+    for css, in_attribute in sources:
         for text, context in statements(css):
             parsed = declaration(text)
             if parsed is None:
@@ -424,8 +443,16 @@ def analyze(
             name, value = parsed
             if name.startswith("--"):
                 variables.setdefault(name, value)  # a primeira definição costuma ser a padrão
-            else:
-                declarations.append((name, value, bool(context) and context[-1] == "@font-face"))
+                if not roles.condition(context) and roles.kinds(_selector(context)) & _PAGE:
+                    defaults.setdefault(name, value)
+                continue
+            strength = roles.NORMAL
+            if in_attribute:
+                context, strength = context[1:], roles.INLINE
+            elif _IMPORTANT.search(text[-40:]):
+                strength = roles.IMPORTANT
+            declarations.append((name, value, context, strength))
+    variables.update(defaults)
 
     colors: dict[str, Counter] = {}
     fonts: Counter = Counter()
@@ -448,7 +475,8 @@ def analyze(
         for color in found if _COLOR.search(resolved) else []:
             add_color(color, "variável")
 
-    for name, value, in_font_face in declarations:
+    uses: list[roles.Use] = [roles.Use(c, name, "") for name, c in tokens if name in defaults]
+    for name, value, context, strength in declarations:
         if name in ("font-family", "font"):
             stack = value
             if name == "font":
@@ -457,7 +485,7 @@ def analyze(
             family = first_family(_resolve(stack, variables))
             if not family:
                 continue
-            if in_font_face:
+            if context and context[-1] == "@font-face":
                 declared.add(font_key(family))
             else:
                 fonts[font_key(family)] += 1
@@ -465,6 +493,13 @@ def analyze(
         takes = _takes_color(name)
         for color in _colors_in(_resolve(value, variables), named=takes):
             add_color(color, _category(name))
+        if name in _ROLE_PROPERTIES:
+            # Variável definida só em um tema ou componente não diz a cor da página.
+            resolved = _resolve(value, defaults)
+            found = list(_colors_in(resolved, named=True))
+            if len(found) == 1 and "gradient(" not in resolved.lower():
+                condition = roles.condition(context)
+                uses.append(roles.Use(found[0], name, _selector(context), condition, strength))
 
     from_google = {font_key(name) for name in google}
     all_fonts = set(fonts) | declared | from_google
@@ -472,9 +507,12 @@ def analyze(
         FontUse(spelling[key], fonts[key], key in declared, key in from_google) for key in all_fonts
     ]
     font_list.sort(key=lambda f: (-f.count, f.name.casefold()))
-    color_list = [ColorUse(c, sum(uses.values()), dict(uses)) for c, uses in colors.items()]
+    color_list = [ColorUse(c, sum(places.values()), dict(places)) for c, places in colors.items()]
     color_list.sort(key=lambda c: (-c.count, c.value))
-    return Palette(color_list[:MAX_COLORS], font_list[:MAX_FONTS], tokens[:MAX_VARIABLES])
+    palette = Palette(color_list[:MAX_COLORS], font_list[:MAX_FONTS], tokens[:MAX_VARIABLES])
+    shown = {color.value for color in palette.colors}
+    palette.roles = roles.assign([use for use in uses if use.color in shown])
+    return palette
 
 
 def analyze_html(text: str) -> Palette:
