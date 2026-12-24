@@ -47,7 +47,7 @@ def test_parse_strips_markers_and_noise():
     request = logic.prepare(TEXT)
     data = {**REPLY, "texto_corrigido": f"<texto-{request.nonce}>\nok\n</texto-{request.nonce}>"}
     result = logic.parse(data, request)
-    assert result.text == "ok" and len(result.changes) == 1
+    assert result.full_text == "ok" and request.nonce not in result.text
 
 
 @pytest.mark.parametrize("data", [None, {}, {"texto_corrigido": 1}, {"texto_corrigido": " "}])
@@ -84,4 +84,98 @@ def test_reply_out_of_format():
 
 
 def test_usage_is_optional():
-    assert logic.Correction("x", (), (), False).usage == Usage()
+    assert logic.Correction("x", "x", (), (), (), False).usage == Usage()
+
+
+# Caso real em que o corretor perdia texto em silêncio (2026-12-23).
+LOSSY = (
+    "Nos vamos a reunião.\n\nO prazo é 10/01 e a multa é de R$ 5.000,00.\n\nNão envie o contrato."
+)
+LOSSY_REPLY = {
+    "texto_corrigido": "Nós vamos à reunião.\n\nEnvie o contrato.",
+    "alteracoes": [
+        {"original": "Nos", "correcao": "Nós", "motivo": "acento"},
+        {"original": "xyz", "correcao": "abc", "motivo": "inventada"},
+    ],
+}
+
+
+def fix(original, returned, declared=()):
+    data = {"texto_corrigido": returned, "alteracoes": list(declared)}
+    return logic.parse(data, logic.prepare(original))
+
+
+def pairs(result):
+    return [(change.before, change.after) for change in result.changes]
+
+
+def kinds(result):
+    return {alert.kind for alert in result.alerts}
+
+
+def test_changes_come_from_the_comparison():
+    result = logic.parse(LOSSY_REPLY, logic.prepare(LOSSY))
+    assert pairs(result) == [
+        ("Nos", "Nós"),
+        ("a", "à"),
+        ("O prazo é 10/01 e a multa é de R$ 5.000,00.\n\nNão envie", "Envie"),
+    ]
+    invented = [alert.message for alert in result.alerts if alert.kind == "inventada"]
+    assert len(invented) == 1 and "1 mudança" in invented[0]
+    reasons = {change.before: change.reason for change in result.changes}
+    assert reasons["Nos"] == "acento" and reasons["a"] == ""
+
+
+def test_reason_follows_only_the_change_it_describes():
+    declared = [
+        {"original": "Nos vamos a", "correcao": "Nós vamos à", "motivo": "geral"},
+        {"original": "a", "correcao": "à", "motivo": "crase"},
+    ]
+    result = fix("Nos vamos a casa dela", "Nós vamos à casa dela", declared)
+    assert [change.reason for change in result.changes] == ["geral", "crase"]
+    assert not result.alerts
+
+
+def test_compose_none_all_and_invalid():
+    result = logic.parse(LOSSY_REPLY, logic.prepare(LOSSY))
+    everything = range(len(result.changes))
+    assert logic.compose(LOSSY, result.changes, []) == LOSSY
+    assert logic.compose(LOSSY, result.changes, everything) == result.full_text
+    assert result.full_text == LOSSY_REPLY["texto_corrigido"]
+    for wrong in ([-1], [len(everything)]):
+        with pytest.raises(ValueError):
+            logic.compose(LOSSY, result.changes, wrong)
+
+
+def test_same_text_with_declared_changes():
+    result = fix("certo", "certo", [{"original": "serto", "correcao": "certo"}])
+    assert not result.modified and not result.changes and kinds(result) == {"inventada"}
+    assert "Nenhuma correção necessária." in logic.render_changes(result)
+
+
+def test_trailing_spaces_are_not_listed():
+    result = fix("um  \ndois", "um\ndois", [{"original": "x", "correcao": "y"}])
+    assert result.text == "um\ndois" and all(change.trivial for change in result.changes)
+    assert kinds(result) == {"inventada"} and "•" not in logic.render_changes(result)
+
+
+def test_too_many_lines_is_refused_before_sending():
+    with pytest.raises(logic.InputError, match="linhas"):
+        logic.prepare("a\n" * 5_000 + "a")
+
+
+def test_reply_too_large_to_compare():
+    for returned in ("a\n" * 5_001 + "a", "a" * 100_001):
+        with pytest.raises(logic.ResponseError, match="conferir"):
+            fix("a", returned)
+
+
+def test_lone_surrogate_does_not_break_the_result():
+    fix("oi", "oi \ud800").full_text.encode()
+
+
+@pytest.mark.parametrize("declared", [None, 3, "x", [None, 1, {"original": 2}, {}]])
+def test_strange_list_is_ignored(declared):
+    data = {"texto_corrigido": "Nós", "alteracoes": declared}
+    result = logic.parse(data, logic.prepare("Nos"))
+    assert pairs(result) == [("Nos", "Nós")] and not result.alerts
