@@ -1,1 +1,6 @@
-# Só a biblioteca padrão. O cliente da DeepSeek é do kit, que declara a dependência dele.
+# O cliente da DeepSeek e a transcrição são do kit, que declara as dependências deles.
+# Voz: detectar a fala neste computador (Silero VAD).
+numpy==2.5.4
+onnxruntime==1.31.1
+# Só para baixar o modelo.
+httpx==0.28.1
