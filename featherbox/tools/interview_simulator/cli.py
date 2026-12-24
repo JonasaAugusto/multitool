@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import sys
 from collections.abc import Coroutine
+from pathlib import Path
 from typing import Any
 
 from featherbox_kit import cli
@@ -18,9 +19,10 @@ from featherbox_kit.cli_ai import (
     show_sending,
     show_usage,
 )
+from featherbox_kit.data import JsonData
 from featherbox_kit.outgoing import sending
 
-from . import logic
+from . import history, logic
 
 __all__ = ["deepseek_client", "main"]  # a tela avulsa (ui.py) usa o mesmo cliente
 
@@ -33,7 +35,7 @@ def _parser() -> argparse.ArgumentParser:
         epilog=f"As respostas são lidas da entrada padrão, uma por linha. {END} ou o fim da "
         "entrada encerra e pede a avaliação.",
     )
-    parser.add_argument("tema", help="tema da entrevista: vaga, banca, assunto")
+    parser.add_argument("tema", nargs="?", help="tema da entrevista: vaga, banca, assunto")
     parser.add_argument(
         "--contexto",
         metavar="ARQUIVO",
@@ -41,8 +43,59 @@ def _parser() -> argparse.ArgumentParser:
     )
     add_ai(parser, "o tema, o contexto e as respostas")
     add_preview(parser)
+    group = parser.add_argument_group("entrevistas guardadas", "Sem --guardar, nada é guardado.")
+    group.add_argument(
+        "--dados",
+        type=Path,
+        metavar="ARQUIVO",
+        help="arquivo JSON das entrevistas guardadas; NÃO é cifrado: quem o abrir lê tudo",
+    )
+    group.add_argument(
+        "--guardar",
+        action="store_true",
+        help="guarda esta entrevista em --dados ao terminar; o contexto não é guardado",
+    )
+    action = group.add_mutually_exclusive_group()
+    action.add_argument(
+        "--historico", action="store_true", help="mostra as entrevistas de --dados e sai"
+    )
+    action.add_argument(
+        "--apagar-historico",
+        action="store_true",
+        help="apaga todas as entrevistas de --dados, sem perguntar, e sai",
+    )
     cli.add_output(parser)
     return parser
+
+
+def _check_usage(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    stored = args.historico or args.apagar_historico
+    if args.contexto == "-":
+        parser.error("--contexto precisa ser um arquivo: a entrada padrão é das respostas")
+    if stored and (args.tema is not None or args.guardar or args.ver_envio):
+        parser.error("--historico e --apagar-historico não fazem entrevista: use só com --dados")
+    if not stored and args.tema is None:
+        parser.error("diga o tema da entrevista")
+    if (stored or args.guardar) and args.dados is None:
+        parser.error("--guardar, --historico e --apagar-historico precisam de --dados")
+    if args.dados and args.saida and args.dados.resolve() == args.saida.resolve():
+        parser.error("--dados e --saida precisam ser arquivos diferentes")
+
+
+def _show_history(args: argparse.Namespace, data: JsonData) -> None:
+    cli.check_output(args)
+    found = [logic.render_saved(interview) for _, interview in history.saved(data)]
+    if lost := history.unreadable(data):
+        _note(f"Aviso: {lost} registro(s) não puderam ser lidos e continuam no arquivo.")
+    if found:
+        cli.write_output(args, f"\n\n{'=' * 60}\n\n".join(found) + "\n")
+    else:
+        _note("Nenhuma entrevista guardada.")
+
+
+def _save(session: _Session, data: JsonData) -> None:
+    history.save(data, logic.to_record(session.interview, session.summary))
+    _note(f"Entrevista guardada em {data.path}. O arquivo não é cifrado: quem o abrir lê tudo.")
 
 
 def _note(message: str) -> None:
@@ -61,6 +114,7 @@ class _Session:
         self.pending = ""  # resposta que a IA ainda não recebeu
         self.blocks: list[str] = []
         self.usage = Usage()
+        self.summary: logic.Summary | None = None
         # Com --saida o resultado é o arquivo; a conversa vira andamento.
         self.stream = sys.stdout if args.saida is None else sys.stderr
 
@@ -125,8 +179,8 @@ class _Session:
             raise logic.InputError("nenhuma resposta chegou à IA; não há o que avaliar.")
         if self.pending:
             _note("Aviso: a última resposta não chegou à IA e fica fora da avaliação.")
-        summary = self._ask(runner, self.interview.finish(self.client, self.model))
-        self.say("Avaliação final", logic.render_summary(summary))
+        self.summary = self._ask(runner, self.interview.finish(self.client, self.model))
+        self.say("Avaliação final", logic.render_summary(self.summary))
 
     def transcript(self) -> str:
         """A conversa como na tela, mais a resposta que não chegou a ser enviada."""
@@ -138,10 +192,14 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
     cli.setup_streams()
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.contexto == "-":
-        parser.error("--contexto precisa ser um arquivo: a entrada padrão é das respostas")
+    _check_usage(parser, args)
+    data = JsonData(args.dados) if args.dados else None
 
     def action() -> None:
+        if args.historico:
+            return _show_history(args, data)
+        if args.apagar_historico:
+            return _note(f"Entrevistas apagadas: {history.clear(data)}.")
         # Antes do envio, para não gastar tokens com um resultado que não poderia ser gravado.
         cli.check_output(args)
         context = cli.read_text(args.contexto) if args.contexto else ""
@@ -150,7 +208,9 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
             request = interview.start_request()
             show_sending(sending([request.messages], request.protected))
             _note("\nCada resposta gera outro pedido, com a conversa até ali.")
-            return
+            return None
+        if args.guardar:
+            history.saved(data)  # um arquivo ilegível é recusado antes de gastar tokens
         session = _Session(interview, client_or_env(client), args)
         try:
             session.run()
@@ -158,8 +218,13 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
             # Mesmo com falha ou Ctrl+C, o que já foi respondido não se perde.
             if args.uso:
                 show_usage(session.usage)
-            if args.saida and (session.interview.answers or session.pending):
-                cli.write_output(args, session.transcript())
+            try:
+                if args.saida and (session.interview.answers or session.pending):
+                    cli.write_output(args, session.transcript())
+            finally:
+                if args.guardar and session.interview.answers:
+                    _save(session, data)
+        return None
 
     return cli.run(action, logic.InputError, AIError)
 

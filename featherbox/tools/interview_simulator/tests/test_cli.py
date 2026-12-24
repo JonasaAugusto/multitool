@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from featherbox_kit.ai import AIConnectionError
+from featherbox_kit.data import JsonData
 
 from .. import cli, logic
 from .test_logic import FINAL, FIRST, NEXT, Script
@@ -201,3 +202,70 @@ def test_personal_data_is_masked_when_sent(typed, capsys):
     client = Script(FIRST, NEXT, FINAL)
     assert cli.main(["Vaga"], client) == 0
     assert "ana@" not in str(client.calls)
+
+
+def test_nothing_is_kept_unless_asked(typed, tmp_path):
+    target = tmp_path / "dados.json"
+    typed("resposta\n/fim\n")
+    assert cli.main(["Vaga", "--dados", str(target)], Script(FIRST, NEXT, FINAL)) == 0
+    assert not list(tmp_path.iterdir())
+
+
+def test_save_list_and_erase(typed, tmp_path, capsys):
+    target = tmp_path / "dados.json"
+    stored = ["--dados", str(target)]
+    for theme in ("Primeira", "Segunda"):
+        typed(f"{ANSWER}\n/fim\n")
+        client = Script(FIRST, {**NEXT, "notas": notes()}, {**FINAL, "notas": notes()})
+        assert cli.main([theme, "--guardar", *stored], client) == 0
+        assert "não é cifrado" in capsys.readouterr().err
+    data = JsonData(target)
+    data.add("entrevistas", {"versao": 2})
+    assert cli.main(["--historico", *stored]) == 0  # sem chave e sem IA
+    out, err = capsys.readouterr()
+    assert out.index("Segunda") < out.index("Primeira") and out.count(ANSWER) == 2
+    assert "Média: 7,0 (4 de 4 critérios)" in out and "1 registro(s) não puderam" in err
+    assert cli.main(["--apagar-historico", *stored]) == 0
+    assert "apagadas: 3" in capsys.readouterr().err
+    assert "atendimento" not in target.read_text("utf-8")
+    assert cli.main(["--historico", *stored]) == 0
+    assert "Nenhuma entrevista guardada" in capsys.readouterr().err
+
+
+def test_interrupted_interview_is_saved_as_incomplete(typed, tmp_path, capsys):
+    target = tmp_path / "dados.json"
+    typed("resposta\n")
+    client = Script(FIRST, NEXT, OFFLINE)
+    assert cli.main(["Vaga", "--guardar", "--dados", str(target)], client) == 1
+    capsys.readouterr()
+    assert cli.main(["--historico", "--dados", str(target)]) == 0
+    assert "Vaga (incompleta" in capsys.readouterr().out
+
+
+def test_unreadable_data_file_is_refused_before_sending(typed, tmp_path):
+    target = tmp_path / "dados.json"
+    target.write_text("meu texto")
+    typed("resposta\n")
+    client = Script(FIRST)
+    assert cli.main(["Vaga", "--guardar", "--dados", str(target)], client) == 1
+    assert not client.calls and target.read_text() == "meu texto"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        [],
+        ["Vaga", "--guardar"],
+        ["--historico"],
+        ["--apagar-historico"],
+        ["Vaga", "--apagar-historico", "--dados", "x.json"],
+        ["--historico", "--apagar-historico", "--dados", "x.json"],
+        ["Vaga", "--guardar", "--dados", "x.json", "--saida", "./x.json"],
+    ],
+)
+def test_wrong_usage(args, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    client = Script()
+    with pytest.raises(SystemExit) as stop:
+        cli.main(args, client)
+    assert stop.value.code == 2 and not client.calls and not list(tmp_path.iterdir())
