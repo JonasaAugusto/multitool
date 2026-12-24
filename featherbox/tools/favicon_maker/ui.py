@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from featherbox.tools.favicon_maker import logic
+from featherbox.tools.favicon_maker.svg import self_contained
 from featherbox.ui.api import (
     Card,
     FileDropArea,
@@ -55,7 +56,7 @@ def render_svg(path: Path) -> bytes:
         data = path.read_bytes()
     except OSError as error:
         raise logic.IconError("Não foi possível ler o SVG.") from error
-    renderer = QSvgRenderer(QByteArray(data))
+    renderer = QSvgRenderer(QByteArray(self_contained(data)))
     size = renderer.defaultSize()
     if not renderer.isValid() or size.isEmpty():
         raise logic.IconError("SVG inválido ou sem tamanho definido.")
