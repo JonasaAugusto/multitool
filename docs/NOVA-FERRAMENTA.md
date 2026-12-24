@@ -57,6 +57,7 @@ icon = "code"                       # ou "icon.svg"
 order = 100                         # menor aparece antes
 keywords = ["termos", "de", "busca"]
 output_types = ["arquivo:pdf"]      # arquivo:<ext> | texto | json | tarefas | imagem
+accepts = ["audio"]                 # só se a tela tiver receive_file
 ai_model = "flash"                  # só se usar DeepSeek: "flash" ou "pro"
 service = "service:MeuServico"      # opcional
 tray_toggle = "Meu serviço"         # opcional: liga/desliga na bandeja (exige service)
@@ -221,6 +222,7 @@ Dentro do app a tela recebe o contexto do Featherbox; fora dele, um
 | `ctx.files.temp_dir()` | pasta para intermediários, apagada ao fim do `with` |
 | `ctx.files.get(id)`, `.save_to(id, destino)`, `.discard(id)` | itens criados pela ferramenta |
 | `ctx.files.saving_to(destino, replace=False)` | grava direto no destino; veja [abaixo](#gravação-direta-no-destino) |
+| `ctx.can_send("audio")`, `.send_file("audio", caminho, nome)` | [entrega um arquivo](#entregar-um-arquivo-a-outra-ferramenta) a quem o recebe |
 | `ctx.unsaved_note` | frase que diz o que acontece com o arquivo não salvo; mostre-a perto do Salvar |
 | `ctx.data` | [dados salvos](#dados-salvos): no app, cifrados; fora, na memória ou num JSON |
 | `ctx.data_restored` | evento: um backup trocou os dados; `subscribe(função)` devolve quem cancela |
@@ -281,6 +283,47 @@ resolveria o problema. Ela, e só ela, pode mexer nos arquivos no lugar, e apena
 
 Outra ferramenta que precise disso exige mudar este contrato antes do código.
 
+### Entregar um arquivo a outra ferramenta
+
+Uma ferramenta pode mandar um arquivo para outra sem conhecê-la: quem envia só diz o tipo, e o app
+escolhe quem recebe pelo manifesto. O único tipo, por enquanto, é `"audio"` (som, ou vídeo com som).
+
+```python
+# Quem envia
+self.send_button.setVisible(self.ctx.can_send("audio"))  # em on_show e ao atualizar a tela
+
+
+def send(self) -> None:  # clique do botão
+    try:
+        self.ctx.send_file("audio", self.path, "Entrevista.m4a")
+    except HandoffError as error:
+        self.status.show_message(str(error), "warn")
+
+
+# Quem recebe; no tool.toml, antes de [params]: accepts = ["audio"]
+def receive_file(self, offer: FileOffer) -> None:
+    if self._busy():
+        raise HandoffError("Já há um trabalho em andamento. Espere terminar ou cancele.")
+    self.set_source(offer.path, offer.name)
+```
+
+- **Só por clique.** `send_file` troca de tela: nunca o chame de `apply_params`, de um serviço ou
+  depois que o usuário já saiu da sua tela.
+- **Receber só preenche.** `receive_file` não inicia, não baixa e não envia nada. O app não impede:
+  teste isso na ferramenta.
+- **O arquivo continua de quem ofereceu.** Quem recebe só lê, não move nem apaga, e confere de novo
+  ao usar, porque ele pode ter sumido. Quem envia o mantém enquanto puder estar em uso; não ofereça
+  um arquivo de `temp_dir()`, que some no fim do `with`.
+- **Recusa é `HandoffError`**, com a mensagem pronta para mostrar: trabalho em andamento, resultado
+  que se perderia, formato não aceito. A tela de quem enviou volta a aparecer, e o arquivo continua
+  lá. Qualquer outro erro vira uma mensagem genérica.
+- **Não cite a outra ferramenta** no código nem no manifesto. Na tela, diga o que acontece, como
+  "Transcrever o áudio".
+- Se mais de uma aceitar o tipo, recebe a de menor `order`. Sem ninguém para receber, `can_send` é
+  falso: esconda o botão. Fora do app é sempre assim, a menos que `StandaloneContext` ganhe um
+  `on_file`.
+- Nome e caminho não vão para o log; o `repr` do `FileOffer` já os omite.
+
 ## O kit
 
 `featherbox_kit` acompanha a ferramenta exportada, só com os módulos que ela usa.
@@ -297,6 +340,7 @@ Outra ferramenta que precise disso exige mudar este contrato antes do código.
 | `programs` | `find_program` e `run_program`: ffmpeg e outros executáveis, com andamento e cancelamento. No Windows terminam junto com o app, mesmo se ele cair: não use para abrir algo que deva continuar depois, como o Explorer |
 | `download` | `fetch`: modelos com revisão fixa, retomada, espaço em disco e SHA-256 |
 | `files` | `FileError`, `saving_to` (não deixa arquivo pela metade), `check_destination`, `same_file`, `exclusive` (trava entre programas) |
+| `handoff` | `FileOffer` e `HandoffError`: arquivo oferecido a outra tela, conferido ao ser criado |
 | `cli` | entrada, saída, erros e andamento da linha de comando |
 | `cli_ai` | `--modelo`, `--uso`, `--ver-envio`, `--sim`, confirmação do envio (`confirm_sending`), aviso de privacidade e cliente com a chave do ambiente |
 | `data` | `DataStore`, `MemoryData` e `JsonData`: dados salvos |
