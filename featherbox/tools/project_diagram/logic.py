@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -88,8 +88,18 @@ def to_mermaid(graph: Graph) -> str:
     return "\n".join(lines) + "\n"
 
 
-def to_markdown(graph: Graph, title: str = "Arquitetura") -> str:
-    return f"## {title}\n\n```mermaid\n{to_mermaid(graph)}```\n"
+def to_markdown(graph: Graph, title: str = "Arquitetura", notes: str = "") -> str:
+    """``notes`` são os avisos da conferência: vão num bloco de código, onde nada vira link."""
+    text = f"## {title}\n\n```mermaid\n{to_mermaid(graph)}```\n"
+    if notes.strip():
+        text += "\n### Conferência\n\n```text\n" + notes.replace("`", "'").strip() + "\n```\n"
+    return text
+
+
+def notes_text(warnings: Sequence[str], details: str = "") -> str:
+    """Avisos e detalhes num texto só, para a tela e para o Markdown."""
+    lines = "\n".join(("Avisos:", *(f"- {warning}" for warning in warnings))) if warnings else ""
+    return "\n\n".join(filter(None, (lines, details.strip())))
 
 
 # -- IA ---------------------------------------------------------------------

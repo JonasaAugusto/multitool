@@ -51,6 +51,17 @@ def test_labels_cannot_configure_mermaid():
     assert lines[1].count('"') == 2 and lines[1].endswith('"]')
 
 
+def test_notes_in_markdown_are_inert():
+    graph = logic.Graph("TD", [logic.Node("n0", "API")])
+    assert logic.notes_text(()) == "" and logic.to_markdown(graph) == logic.to_markdown(
+        graph, notes=" "
+    )
+    notes = logic.notes_text(["Faltou algo."], "```\n[x](http://exemplo.com) <b>")
+    text = logic.to_markdown(graph, notes=notes)
+    assert text.count("```") == 4 and text.endswith("<b>\n```\n")
+    assert "### Conferência\n\n```text\nAvisos:\n- Faltou algo.\n" in text
+
+
 def test_parse_graph_is_defensive():
     parsed = logic.parse_graph(
         {
