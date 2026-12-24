@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import multiprocessing
-import os
 import sys
 import threading
 from pathlib import Path
@@ -26,7 +25,7 @@ from featherbox_kit.download import (
 from featherbox_kit.files import FileError, check_destination, same_file, saving_to
 from featherbox_kit.transcription import model
 
-from . import audio, export, minutes, saved, transcript
+from . import audio, export, logic, minutes, saved, transcript
 
 TEXTS = (".txt", ".srt", ".vtt")
 MAX_PROGRESS = 200_000_000  # bytes
@@ -91,13 +90,6 @@ def _parser() -> argparse.ArgumentParser:
     cli_ai.add_ai(parser, "para fazer a ata, os textos da transcrição")
     cli.add_output(parser)
     return parser
-
-
-def default_models_dir() -> Path:
-    """Pasta própria, fora do app; quem procura o modelo olha antes a comum. Não cria nada."""
-    local = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_DATA_HOME")
-    base = Path(local) if local else Path.home() / ".local" / "share"
-    return base / "ata_reuniao" / "modelos"
 
 
 def _show(text: str) -> None:
@@ -250,7 +242,7 @@ def _check_paths(args: argparse.Namespace) -> None:
 
 def _run(args: argparse.Namespace, client: AIClient | None) -> int:
     source: Path | None = args.arquivo
-    models_dir = args.modelos or default_models_dir()
+    models_dir = args.modelos or logic.default_models_dir()
     if source is None:
         _download(models_dir)
         return 0

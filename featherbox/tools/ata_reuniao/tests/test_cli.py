@@ -372,8 +372,6 @@ def test_minutes_of_a_cut_transcript_say_so(tmp_path, capsys):
     assert cli.main([str(cut_file)], client=ai) == 0
     out, err = capsys.readouterr()
     assert "Transcrição incompleta" in out.replace("\\", "") and "incompleta" in err
-    assert "Transcrição incompleta" not in json.dumps(
-        ai.sent[0], ensure_ascii=False
-    )
+    assert "Transcrição incompleta" not in json.dumps(ai.sent[0], ensure_ascii=False)
     assert cli.main([str(cut_file), ONLY]) == 0  # e continua no texto entregue
     assert capsys.readouterr().out.startswith("# Aviso: Transcrição incompleta")
