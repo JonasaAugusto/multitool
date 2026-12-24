@@ -5,10 +5,10 @@ import threading
 import time
 
 import pytest
-from PySide6.QtCore import QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
+from .. import tester
 from .test_logic import PASSWORD, REPLY, SQL
 from .test_tester import BAD, TRAP, alive
 
@@ -198,27 +198,28 @@ def wait_death(pid):
     assert not alive(pid)
 
 
-def test_screen_answers_during_the_worst_regex(loop, make_page):
+def test_the_worst_regex_never_runs_in_the_screen(loop, make_page, monkeypatch):
+    """Fora do processo da tela e com a espera em outra thread; medir pausas falharia em máquina
+    ocupada."""
     page = make_page()
     page.code.setPlainText(BAD)
     page.sample.setPlainText(TRAP)
-    ticks = []
-    timer = QTimer()
-    timer.timeout.connect(lambda: ticks.append(time.monotonic()))
-    timer.start(20)
+    threads, real = [], tester.run_process
 
-    async def pump():
-        page.test_button.click()
-        assert page.stop_button.isEnabled() and not page.test_button.isEnabled()
-        while page._stop is not None:
-            QApplication.processEvents()
-            await asyncio.sleep(0.002)
+    def watched(*args, **options):
+        threads.append(threading.current_thread())
+        return real(*args, **options)
 
-    loop.run_until_complete(asyncio.wait_for(pump(), 30))
-    timer.stop()
+    def here(*_args):
+        raise AssertionError("a regex rodou no processo da tela")
+
+    monkeypatch.setattr(tester, "run_process", watched)
+    monkeypatch.setattr(tester, "_find", here)  # o processo filho importa o módulo sem a troca
+    page.test_button.click()
+    assert page.stop_button.isEnabled() and not page.test_button.isEnabled()
+    settle(loop, page)
     assert "passou de 2 segundos" in page.test_status.text()
-    gaps = [after - before for before, after in zip(ticks, ticks[1:], strict=False)]
-    assert len(ticks) > 40 and max(gaps) < 0.5
+    assert len(threads) == 1 and threading.main_thread() not in threads
     assert not multiprocessing.active_children()
 
 
