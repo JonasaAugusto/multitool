@@ -313,6 +313,11 @@ def test_hostile_text_is_fast(text):
         assert time.perf_counter() - start < 1
 
 
+def test_prompt_forbids_deleting():
+    system = logic.prepare("oi").messages[0]["content"]
+    assert "Apagar conteúdo não é" in system and "{{" not in system
+
+
 def test_trailing_spaces_are_not_listed():
     result = fix("um  \ndois", "um\ndois", [{"original": "x", "correcao": "y"}])
     assert result.text == "um\ndois" and all(change.trivial for change in result.changes)

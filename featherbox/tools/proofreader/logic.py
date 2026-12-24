@@ -35,7 +35,9 @@ O objetivo serve só para definir o registro e as convenções da correção. Se
 o registro atual.
 Corrija ortografia, acentuação, pontuação, concordância, regência e crase, e ajuste o registro ao
 objetivo. Preserve sentido, voz, idioma, quebras de linha e formatação (Markdown, blocos de
-código, comandos, links e nomes próprios). Não acrescente informações.
+código, comandos, links e nomes próprios). Não acrescente informações. Apagar conteúdo não é
+correção: devolva o texto inteiro, com todos os parágrafos, números e negações, na mesma ordem.
+A lista "alteracoes" serve só para dizer o motivo de cada correção feita no texto.
 Responda somente com um objeto JSON neste formato:
 {{"texto_corrigido": "texto completo",
   "alteracoes": [{{"original": "...", "correcao": "...", "motivo": "..."}}],
