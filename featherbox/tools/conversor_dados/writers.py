@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from .model import FORMATS, MAX_DEPTH, DataError, Moment, Notice, Number, Value
+from .model import FORMATS, MAX_DEPTH, MAX_NODES, DataError, Moment, Notice, Number, Value
 from .readers import _path
 
 MAX_OUTPUT = 20 * 1024 * 1024
@@ -427,14 +427,134 @@ def _render_toml(value: Value, options: WriteOptions, out: _Output) -> None:
     tomli_w.dump(_toml_value(value), out, indent=options.indent)
 
 
+# CSV e XML: os dois só guardam texto
+
+
+class _TextAdapter(_Adapter):
+    """``scalar`` transforma qualquer valor simples em texto e avisa o tipo que se perde."""
+
+    def scalar(self, value: Value) -> str:
+        if value is None:
+            return self.empty()
+        if isinstance(value, bool):
+            self._note_type()
+            return "true" if value else "false"
+        if isinstance(value, Moment):
+            self.note("data-texto", _DATE_LOSS, loss=True)
+            return value.text
+        if isinstance(value, Number):
+            if value.text in ("nan", "inf", "-inf"):
+                message = "NaN ou infinito virou texto: o formato de destino não tem números"
+                self.note("nao-numero", message, loss=True)
+            else:
+                self._note_type()
+            return value.text
+        return self.text(value)
+
+    def empty(self) -> str:
+        raise NotImplementedError
+
+    def _note_type(self) -> None:
+        message = "Número ou verdadeiro/falso virou texto: o formato de destino não guarda tipos"
+        self.note("tipo-texto", message)
+
+
+_CSV_SHAPE = (
+    "O CSV precisa de uma lista de objetos, um por linha, como "
+    '[{"nome": "Ana"}, {"nome": "Bia"}], ou de um objeto que só contenha essa lista'
+)
+_CSV_NUMBER = re.compile(r"[-+]?[0-9]+(?:[.,][0-9]+)?(?:[eE][-+]?[0-9]+)?")
+
+
+class _CsvAdapter(_TextAdapter):
+    def root(self, value: Value) -> Value:
+        rows = self._find_rows(value)
+        columns = list(dict.fromkeys(key for row in rows for key in row))
+        if not columns:
+            raise DataError("Não há nenhuma coluna para escrever no CSV")
+        for name in columns:
+            if not name.strip():
+                raise self.refuse("O CSV não aceita coluna sem nome")
+            self._note_formula(self.text(name))
+        # Objetos com chaves todas diferentes dariam uma tabela enorme e quase vazia.
+        if 1 + len(rows) * (1 + len(columns)) > MAX_NODES:
+            raise DataError(f"A tabela teria {len(rows)} linhas e {len(columns)} colunas: é demais")
+        return [self._row(index, row, columns) for index, row in enumerate(rows)]
+
+    def _find_rows(self, value: Value) -> list[dict[str, Value]]:
+        while isinstance(value, dict) and len(value) == 1:
+            [(key, value)] = value.items()
+            self._path.append(key)
+        if not isinstance(value, list) or not all(isinstance(row, dict) for row in value):
+            raise DataError(_CSV_SHAPE)
+        if not value:
+            raise DataError("A lista está vazia: não há colunas nem linhas para o CSV")
+        if self._path:
+            message = "Nome da lista descartado: o CSV só guarda as linhas"
+            self.note("nome-da-lista", message, loss=True)
+        return value
+
+    def _row(self, index: int, row: dict[str, Value], columns: list[str]) -> dict[str, Value]:
+        self._path.append(index)
+        if list(row) != [name for name in columns if name in row]:
+            self.note("ordem-chaves", _ORDER)
+        result: dict[str, Value] = {}
+        for name in columns:
+            self._path.append(name)
+            result[name] = self._cell(row.get(name))
+            self._path.pop()
+        self._path.pop()
+        return result
+
+    def _cell(self, value: Value) -> str:
+        if isinstance(value, dict | list):
+            self.note("celula-json", "Lista ou objeto escrito como JSON dentro da célula")
+            nested = _JsonAdapter(self._options)
+            nested.notices, nested._path = self.notices, self._path
+            out = _Output()
+            _json_value(nested.adapt(value), 0, 0, out)
+            return "".join(out.pieces)
+        text = self.scalar(value)
+        self._note_formula(text)
+        return text
+
+    def _note_formula(self, text: str) -> None:
+        if text.startswith(("=", "+", "-", "@", "\t", "\r")) and not _CSV_NUMBER.fullmatch(text):
+            message = (
+                "Célula que começa com =, +, - ou @: a planilha pode executá-la como fórmula. "
+                "O dado não foi alterado"
+            )
+            self.note("formula", message)
+
+    def empty(self) -> str:
+        message = "Campo nulo ou ausente virou célula vazia, igual à de um texto vazio"
+        self.note("celula-vazia", message, loss=True)
+        return ""
+
+
+def _render_csv(value: Value, options: WriteOptions, out: _Output) -> None:
+    delimiter = "\t" if options.delimiter == "tab" else options.delimiter
+    # Também entre aspas: BOM no começo do arquivo, e espaço nas pontas, que alguns programas tiram.
+    special = re.compile(rf'[{re.escape(delimiter)}"\r\n\ufeff]|^\s|\s\Z')
+
+    def field(text: str) -> str:
+        return '"' + text.replace('"', '""') + '"' if special.search(text) else text
+
+    for row in [list(value[0]), *(row.values() for row in value)]:
+        line = delimiter.join(map(field, row))
+        out.write((line or '""') + "\r\n")  # linha vazia seria ignorada na leitura
+
+
 _ADAPTERS: dict[str, Callable[[WriteOptions], Any]] = {
     "json": _JsonAdapter,
     "yaml": _YamlAdapter,
     "toml": _TomlAdapter,
+    "csv": _CsvAdapter,
 }
 
 _RENDERERS: dict[str, Callable[[Value, WriteOptions, _Output], None]] = {
     "json": _render_json,
     "yaml": _render_yaml,
     "toml": _render_toml,
+    "csv": _render_csv,
 }

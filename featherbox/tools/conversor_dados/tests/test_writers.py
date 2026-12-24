@@ -1,3 +1,5 @@
+import csv
+import io
 import json
 import tomllib
 
@@ -7,7 +9,7 @@ import yaml
 from .. import writers
 from ..model import MAX_DEPTH, DataError, Moment, Number
 from ..model import group as group_notices
-from ..readers import read
+from ..readers import ReadOptions, read
 from ..writers import WriteOptions, write
 
 BIG = Number("12345678901234567890123", True)
@@ -259,3 +261,92 @@ def test_toml_mixed_list_has_a_notice():
     value = {"a": ["x", True], "b": [Number("1", True), PRICE], "c": [PRICE, PRICE]}
     assert read(text(value, "toml"), "toml").value == value
     assert notices(value, "toml") == {"lista-mista": (False, 2, "a, b")}
+
+
+# CSV
+
+
+def test_csv_is_read_by_another_parser():
+    value = [
+        {"nome": 'Ana "A", S.', "obs;": "linha 1\r\nlinha 2\n", " c ": "ação 😀"},
+        {"nome": " x ", "obs;": "\x00\t", " c ": "'"},
+    ]
+    for delimiter, char in ((",", ","), (";", ";"), ("tab", "\t"), ("|", "|")):
+        result = text(value, "csv", delimiter=delimiter)
+        assert list(csv.DictReader(io.StringIO(result, newline=""), delimiter=char)) == value
+        assert read(result, "csv", ReadOptions(delimiter=delimiter)).value == value
+        assert notices(value, "csv", delimiter=delimiter) == {}
+
+
+def test_csv_layout():
+    assert text([{"a": "1", "b": "x"}], "csv") == "a,b\r\n1,x\r\n"
+    assert text([{"\ufeffa": ""}, {"\ufeffa": "b"}], "csv") == '"\ufeffa"\r\n""\r\nb\r\n'
+
+
+def test_csv_null_and_missing_become_the_same_empty_cell_with_loss():
+    value = [{"a": None, "b": ""}, {"b": "x"}, {"c": "y"}]
+    assert text(value, "csv") == "a,b,c\r\n,,\r\n,x,\r\n,,y\r\n"
+    assert notices(value, "csv") == {
+        "celula-vazia": (True, 6, "[0].a, [0].c, [1].a, [1].c, [2].a, …"),
+    }
+
+
+def test_csv_types_become_text():
+    value = [{"i": BIG, "d": PRICE, "b": True, "dia": DAY, "n": Number("nan", False)}]
+    assert text(value, "csv") == (
+        "i,d,b,dia,n\r\n12345678901234567890123,1.10,true,2026-12-23,nan\r\n"
+    )
+    assert notices(value, "csv") == {
+        "tipo-texto": (False, 3, "[0].i, [0].d, [0].b"),
+        "data-texto": (True, 1, "[0].dia"),
+        "nao-numero": (True, 1, "[0].n"),
+    }
+
+
+def test_csv_nested_value_is_json_in_the_cell():
+    value = [{"a": ["x", {"b": Number("nan", False)}], "c": {}}]
+    [row] = csv.DictReader(io.StringIO(text(value, "csv"), newline=""))
+    assert json.loads(row["a"]) == ["x", {"b": None}]
+    assert row["c"] == "{}"
+    assert notices(value, "csv") == {
+        "celula-json": (False, 2, "[0].a, [0].c"),
+        "nao-numero": (True, 1, "[0].a[1].b"),
+    }
+
+
+def test_csv_formula_has_a_notice_and_is_not_changed():
+    cells = ["=1+1", "+cmd", "-2+3", "@SUM(A1)", "\t=1", "-5", "+1,5", "1=1"]
+    value = [{"a": cell} for cell in cells]
+    assert read(text(value, "csv"), "csv", ReadOptions(delimiter=",")).value == value
+    assert notices(value, "csv") == {
+        "formula": (False, 5, "[0].a, [1].a, [2].a, [3].a, [4].a"),
+    }
+
+
+def test_csv_column_order_has_a_notice():
+    value = [{"a": "1", "b": "2"}, {"b": "3", "a": "4"}]
+    assert text(value, "csv") == "a,b\r\n1,2\r\n4,3\r\n"
+    assert notices(value, "csv") == {"ordem-chaves": (False, 1, "[1]")}
+
+
+def test_csv_list_inside_an_object_loses_the_name_with_a_notice():
+    value = {"clientes": {"cliente": [{"a": "1"}]}}
+    assert text(value, "csv") == "a\r\n1\r\n"
+    assert notices(value, "csv") == {"nome-da-lista": (True, 1, "clientes.cliente")}
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ({"a": "1"}, "lista de objetos"),
+        ({"a": [{"b": "1"}], "c": "2"}, "lista de objetos"),
+        (["x"], "lista de objetos"),
+        (None, "lista de objetos"),
+        ([], "vazia"),
+        ([{}, {}], "nenhuma coluna"),
+        ([{" ": "1"}], "sem nome"),
+        ([{str(index): "x"} for index in range(1000)], "1000 colunas"),
+    ],
+)
+def test_csv_other_shapes_are_refused_with_the_reason(value, message):
+    assert message in fails(value, "csv")
