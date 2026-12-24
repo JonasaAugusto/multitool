@@ -10,8 +10,10 @@ from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
 from featherbox_kit.cli_ai import (
     add_ai,
+    add_confirmation,
     add_preview,
     client_or_env,
+    confirm_sending,
     deepseek_client,
     show_sending,
     show_usage,
@@ -52,6 +54,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     add_ai(parser, "o texto, o contexto e os termos do glossário que aparecem nele")
     add_preview(parser)
+    add_confirmation(parser)
     cli.add_output(parser)
     return parser
 
@@ -88,9 +91,9 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
         if args.ver_envio:
             show_sending(logic.preview(job))
             return 0
-        result = asyncio.run(
-            logic.translate(client_or_env(client), args.modelo, job, on_start=progress)
-        )
+        ready = client_or_env(client)
+        confirm_sending(logic.preview(job), yes=args.sim)
+        result = asyncio.run(logic.translate(ready, args.modelo, job, on_start=progress))
         for warning in result.warnings:
             print(f"Aviso: {warning}", file=sys.stderr)
         cli.write_output(args, result.text if result.text.endswith("\n") else f"{result.text}\n")

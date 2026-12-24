@@ -139,8 +139,12 @@ Pela linha de comando, com a DeepSeek e a chave na variável de ambiente `DEEPSE
 ```text
 python -m tech_translator.cli LEIAME.md --direcao pt-en --saida README.md
 python -m tech_translator.cli LEIAME.md --ver-envio
-python -m tech_translator.cli - --glossario termos.txt --traduzir-comentarios --uso < texto.txt
+python -m tech_translator.cli - --glossario termos.txt --traduzir-comentarios --uso --sim < texto.txt
 ```
+
+Antes de enviar, o comando mostra no terminal as instruções e o texto exatos, já mascarados, e só envia se
+você responder `s`. Sem ninguém no terminal, como num script ou com a entrada redirecionada, nada sai sem
+`--sim`, que dispensa a prévia e a pergunta.
 
 A saída padrão traz só a tradução; avisos, tokens e erros vão para o stderr. `--ver-envio` mostra o que
 sairia e termina, sem chave e sem enviar. Se faltar algum bloco, o texto parcial é entregue e o código de
