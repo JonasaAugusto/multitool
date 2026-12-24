@@ -248,10 +248,14 @@ SCENES: dict[str, Callable[[Studio], Awaitable[None]]] = {
 
 
 # -- conferência e gravação ----------------------------------------------------
-def private_terms() -> list[str]:
-    """O que não pode aparecer: o nome de usuário do Windows e as pastas deste computador."""
+def private_terms(work: Path) -> list[str]:
+    """O que não pode aparecer: o nome de usuário do Windows e as pastas deste computador.
+
+    A pasta de trabalho entra para um caminho à vista ser recusado onde quer que ela fique.
+    """
     home_dir = Path.home()
-    return [os.environ.get("USERNAME") or home_dir.name, str(home_dir), "\\Users\\", "AppData"]
+    user = os.environ.get("USERNAME") or home_dir.name
+    return [user, str(home_dir), "\\Users\\", "AppData", str(work)]
 
 
 def leaks(text: str, terms: list[str]) -> list[str]:
@@ -267,23 +271,29 @@ def leaks(text: str, terms: list[str]) -> list[str]:
 
 
 def shown_text(window) -> str:
-    """Todo o texto da janela, inclusive o que está fora da parte visível e nas dicas."""
+    """Todo o texto da janela, inclusive o que está fora da parte visível.
+
+    Dicas e colunas escondidas ficam de fora: a imagem não as mostra, e em renomear elas trazem a
+    pasta dos arquivos.
+    """
     from PySide6 import QtWidgets as widgets
     from PySide6.QtCore import Qt
 
     texts = []
     for item in window.findChildren(widgets.QWidget):
-        texts.append(item.toolTip())
         for name in ("text", "toPlainText", "placeholderText", "currentText", "title"):
             if callable(read := getattr(item, name, None)):
                 texts.append(str(read()))
+        if isinstance(item, widgets.QHeaderView):
+            continue  # usa o modelo da tabela, e leria de novo até as colunas escondidas
         if isinstance(item, widgets.QAbstractItemView) and (model := item.model()):
+            hidden = getattr(item, "isColumnHidden", None)
             columns = 1 if isinstance(item, widgets.QListView) else model.columnCount()
             texts += [
-                str(model.index(row, column).data(role) or "")
+                str(model.index(row, column).data(Qt.ItemDataRole.DisplayRole) or "")
                 for row in range(model.rowCount())
                 for column in range(columns)
-                for role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole)
+                if not (hidden and hidden(column))
             ]
     return "\n".join(texts)
 
@@ -310,7 +320,7 @@ def write_png(pixels, file: Path) -> None:
 async def _shoot(window, services, output: Path, mode: str, work: Path) -> None:
     from PySide6.QtWidgets import QApplication
 
-    studio, terms = Studio(window, services, work), private_terms()
+    studio, terms = Studio(window, services, work), private_terms(work)
     window.show()
     for name, scene in SCENES.items():
         await scene(studio)

@@ -6,6 +6,7 @@ import importlib.util
 import re
 import struct
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,29 @@ def test_private_text_is_noticed_and_common_words_are_not():
     assert capturas.leaks("d:\\users\\outra", terms) == ["\\Users\\"]
 
 
+def test_folder_on_screen_is_noticed_wherever_it_is_and_hidden_text_is_not(qapp):
+    from PySide6.QtWidgets import QLabel, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+
+    work = Path("D:/trabalho/arquivos-light")
+    window, table, label = QWidget(), QTableWidget(1, 2), QLabel("Prévia")
+    layout = QVBoxLayout(window)
+    layout.addWidget(table)
+    layout.addWidget(label)
+    cell = QTableWidgetItem("IMG_0001")
+    cell.setToolTip(str(work / "Fotos"))
+    table.setItem(0, 0, cell)
+    table.setItem(0, 1, QTableWidgetItem(str(work)))
+    table.setColumnHidden(1, True)
+    terms = capturas.private_terms(work)
+    assert "IMG_0001" in capturas.shown_text(window)
+    assert capturas.leaks(capturas.shown_text(window), terms) == []
+    table.setColumnHidden(1, False)
+    assert str(work) in capturas.leaks(capturas.shown_text(window), terms)
+    table.setColumnHidden(1, True)
+    label.setText(str(work))
+    assert str(work) in capturas.leaks(capturas.shown_text(window), terms)
+
+
 def test_published_images_are_the_expected_ones():
     assert {file.name for file in IMAGES.iterdir()} == NAMES
 
@@ -51,8 +75,11 @@ def test_image_is_small_and_has_no_metadata(name):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="áreas de trabalho do Windows")
-def test_two_runs_make_the_same_images(tmp_path):
-    for folder in ("a", "b"):
+def test_two_runs_make_the_same_images(tmp_path, monkeypatch):
+    """Uma das pastas temporárias imita a do Windows, que fica dentro de Users."""
+    for folder, place in (("a", "Users/ana/AppData/Local/Temp"), ("b", "t")):
+        (tmp_path / place).mkdir(parents=True)
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / place))
         capturas.generate(tmp_path / folder, ["light"])
     first, second = (sorted((tmp_path / folder).iterdir()) for folder in ("a", "b"))
     assert [file.name for file in first] == [file.name for file in second]
