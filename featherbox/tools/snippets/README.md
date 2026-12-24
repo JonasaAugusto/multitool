@@ -60,7 +60,32 @@ preâmbulo na forma de chamada.
 
 O aviso da IA pode errar e não bloqueia nada: a decisão é sua.
 
-## O que é enviado à IA
+## Gerar um comando a partir de uma descrição
+
+Em **Descrever e gerar**, escreva o que quer e escolha o terminal. **Gerar comando** mostra o texto exato
+que iria à DeepSeek; só **Enviar agora** envia.
+
+- **Nada é executado nem salvo.** O comando vai para o editor como snippet novo. Para rodá-lo, o caminho é
+  o mesmo de qualquer outro: revisão, prévia e aprovação. Não há opção que gere e rode.
+- **O comando gerado pode estar errado.** O risco mostrado é o maior entre o da IA e o da verificação
+  local, e nenhum dos dois garante que ele é seguro. Leia antes de usar.
+- O que faltar na descrição fica como lacuna, por exemplo `<PASTA>`. Enquanto houver lacuna da geração no
+  texto, os botões de rodar só avisam. Sinais de `<` e `>` dos seus próprios comandos não contam.
+- Copiar um comando gerado que tenha risco alto, lacuna ou parte não avaliada mostra o aviso e pergunta
+  antes.
+- Caminho, endereço ou e-mail que está no comando e não na descrição é apontado, porque a IA pode ter
+  inventado. Outros valores inventados, como um nome de serviço, não são percebidos.
+- Comando vazio, com caractere invisível, com mais de 8.000 caracteres ou de outro terminal é recusado.
+- Se o editor tem algo não salvo, a tela pergunta antes de trocar. Se você negar, o comando fica à parte.
+- A ligação com a geração dura enquanto o app está aberto. Depois de reabri-lo, um comando salvo com lacuna
+  é tratado como os outros, com a mesma aprovação.
+
+Senhas, chaves e tokens reconhecidos na descrição, inclusive em frases como "a senha é ...", são sempre
+trocados por marcadores. O marcador fica no comando, como lacuna, e quem escreve o valor é você. Dados
+pessoais também são trocados, salvo se você desmarcar a caixa, e voltam ao comando recebido. Uma senha em
+palavra comum sem "é", ":" ou aspas (`usuário ana e senha abacate`) não é reconhecida: leia a prévia.
+
+## O que é enviado à IA na revisão
 
 - Vão o tipo de terminal, o comando e as instruções da revisão. Título, etiquetas, descrição e pasta
   não vão.
@@ -155,7 +180,7 @@ Título `Listar processos`, tipo PowerShell, conteúdo `Get-Process | Select-Obj
 
 ## Usar em outro projeto
 
-A lógica (`logic.py`: modelo, busca, preparo e revisão), as regras (`rules.py`), a máscara do envio
+A lógica (`logic.py`: modelo, busca, preparo e revisão), a geração (`generate.py`), as regras (`rules.py`), a máscara do envio
 (`masking.py`) e a execução (`runner.py`) não usam Qt. O exemplo guarda, busca, prepara e revisa com uma IA de mentira. **Nada é executado.**
 
 ```python
@@ -206,7 +231,17 @@ else:
     raise AssertionError("deveria recusar")
 ```
 
-Para mostrar antes o que será enviado, monte o pedido uma vez e envie esse mesmo:
+Para gerar um comando, também sem executar:
+
+```text
+pedido = generate.prepare("listar os 5 maiores arquivos", "powershell")
+pedido.sending().text                                  # o texto exato que será enviado
+gerado = await generate.generate(ia, None, pedido)     # AIError se a resposta não servir
+gerado.command, gerado.headline, gerado.placeholders
+gerado.needs_warning                                   # avise antes de deixar copiar ou usar
+```
+
+Para mostrar antes o que será enviado na revisão, monte o pedido uma vez e envie esse mesmo:
 
 ```text
 pedido = logic.review_request(plan.shell, plan.command)
@@ -230,10 +265,14 @@ python -m snippets.cli mostrar "Listar serviços" --dados meus.json
 python -m snippets.cli revisar "Listar serviços" --dados meus.json --uso
 python -m snippets.cli revisar --arquivo comando.txt --tipo powershell
 python -m snippets.cli revisar --arquivo comando.txt --tipo powershell --ver-envio
+python -m snippets.cli gerar "listar os 5 maiores arquivos de C:\dados" --tipo powershell
 python -m snippets.cli rodar "Listar serviços" --dados meus.json --pasta C:\projeto
 ```
 
-- `--ver-envio`, em `revisar` e `rodar`, mostra o que iria à IA e sai com 0, sem enviar, executar ou
+- `gerar` escreve só o comando na saída padrão (ou em `--saida`) e os avisos, a explicação e as lacunas na
+  saída de erros. Não executa nada. O código é 0 mesmo com risco alto: não ligue a saída a um terminal.
+  `--sem-mascara` envia os dados pessoais como estão; os segredos continuam trocados.
+- `--ver-envio`, em `gerar`, `revisar` e `rodar`, mostra o que iria à IA e sai com 0, sem enviar, executar ou
   exigir chave.
 - `revisar` e `rodar` enviam à DeepSeek o tipo de terminal e o comando, com os segredos reconhecidos
   trocados e apontados na saída de erros. A chave vem da variável de ambiente `DEEPSEEK_API_KEY`.
