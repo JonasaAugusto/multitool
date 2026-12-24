@@ -93,7 +93,7 @@ def test_folder_has_no_ai_options(tmp_path, option):
     assert stop.value.code == 2
 
 
-@pytest.mark.parametrize("mode", ["pasta", "descricao"])
+@pytest.mark.parametrize("mode", ["pasta", "pasta-ia", "descricao"])
 @pytest.mark.parametrize(
     "option", [["--formato", "png"], ["--formato", "SVG"], ["--saida", "diagrama.PNG"]]
 )
@@ -156,7 +156,67 @@ def test_missing_key(source):
     assert "DEEPSEEK_API_KEY" in message and "Traceback" not in message
 
 
-@pytest.mark.parametrize("args", [["--help"], ["descricao", "--help"]])
+def _names_reply(*names):
+    nodes = [{"id": "a", "label": "Código", "nomes": list(names)}, {"id": "b", "label": "Fila"}]
+    return ChatOnly(json.dumps({"nodes": nodes, "edges": []}), Usage(10, 5, 15))
+
+
+def test_names_preview_sends_nothing_and_needs_no_key(tmp_path, capsys):
+    root = _project(tmp_path / "Cliente Sigiloso")
+    target = tmp_path / "d.mmd"
+    client = _names_reply()
+    args = ["pasta-ia", str(root), "--sem", "outro", "--ver-envio", "--saida", str(target)]
+    for used in (client, None):
+        assert cli.main(args, used) == 0
+        out, err = capsys.readouterr()
+        sent = json.loads("\n".join(out.splitlines()[1:-1]))
+        assert "src/main.py" in sent and not any("outro" in name for name in sent)
+        assert "Sigiloso" not in out + err and "nada foi enviado" in err
+    assert not client.calls and not target.exists()
+
+
+def test_names_are_sent_and_the_answer_is_checked(tmp_path, capsys):
+    root = _project(tmp_path / "Cliente Sigiloso")
+    client = _names_reply("src/", "inventado/")
+    args = ["pasta-ia", str(root), "--sem", "outro/", "--formato", "md", "--uso"]
+    assert cli.main([*args, "--direcao", "LR", "--modelo", "outro-modelo"], client) == 0
+    out, err = capsys.readouterr()
+    assert len(client.calls) == 1 and client.calls[0][1] == "outro-modelo"
+    sent = str(client.calls[0][0])
+    assert "src/main.py" in sent
+    for hidden in ("Sigiloso", "outro/", ".env", "nao-ler", str(tmp_path)):
+        assert hidden not in sent
+    assert "flowchart LR" in out and "Fila (suposição)" in out and "### Conferência" in out
+    for text in (out, err):
+        assert "sem lugar no diagrama" in text and "inventado/" in text
+        assert "importante.log" in text
+    assert "total 15" in err
+
+
+def test_names_errors_send_nothing(tmp_path, capsys):
+    root = _project(tmp_path / "proj")
+    client = _names_reply()
+    assert cli.main(["pasta-ia", str(root), "--sem", "outr"], client) == 1
+    assert "não está na lista" in capsys.readouterr().err
+    existing = tmp_path / "d.mmd"
+    existing.write_text("antes")
+    assert cli.main(["pasta-ia", str(root), "--saida", str(existing)], client) == 1
+    assert not client.calls and existing.read_text() == "antes"
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["pasta-ia", str(root), "--sem-gitignore"], client)
+    assert stop.value.code == 2
+
+
+def test_description_preview_is_masked(tmp_path, client, capsys):
+    source = tmp_path / "d.txt"
+    source.write_text("Avisa ana@exemplo.com")
+    assert cli.main(["descricao", str(source), "--ver-envio"], client) == 0
+    assert "ana@" not in capsys.readouterr().out
+    assert cli.main(["descricao", str(source), "--ver-envio", "--sem-mascara"], client) == 0
+    assert "ana@exemplo.com" in capsys.readouterr().out and not client.calls
+
+
+@pytest.mark.parametrize("args", [["--help"], ["descricao", "--help"], ["pasta-ia", "--help"]])
 def test_help_warns_about_sending(capsys, args):
     with pytest.raises(SystemExit) as stop:
         cli.main(args)
