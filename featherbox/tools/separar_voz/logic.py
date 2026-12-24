@@ -21,7 +21,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from featherbox_kit.download import DownloadCancelled, ModelError
-from featherbox_kit.files import FileError, exclusive, patiently
+from featherbox_kit.files import (
+    FileError,
+    check_destination,
+    exclusive,
+    patiently,
+    same_file,
+    saving_to,
+)
 from featherbox_kit.inference import default_threads
 from featherbox_kit.processes import ProcessCancelled, ProcessError, run_process
 
@@ -223,3 +230,88 @@ def default_models_dir(env: Mapping[str, str] | None = None) -> Path:
             if catalog.locate(catalog.CHOSEN, folder):
                 return folder
     return app if app.is_dir() else own
+
+
+# -- gravação -----------------------------------------------------------------
+def check_outputs(source: Path, voice: Path, instrumental: Path, *, replace: bool = False) -> None:
+    """Confere os dois destinos sem criar nada; ``save`` confere de novo.
+
+    Um destino que já existe levanta ``FileExistsError``, para quem chama perguntar se troca.
+    """
+    if any(same_file(path, source) for path in (voice, instrumental)):
+        raise SeparationError("O arquivo original nunca é alterado. Escolha outro destino.")
+    if same_file(voice, instrumental):
+        raise SeparationError("A voz e o instrumental precisam de nomes diferentes.")
+    for path in (voice, instrumental):
+        check_destination(path, replace=replace)
+
+
+def save(
+    result: Separated,
+    voice: Path,
+    instrumental: Path,
+    *,
+    format: str = "wav",
+    replace: bool = False,
+    excerpt: bool = False,
+    status: Status | None = None,
+    cancel: threading.Event | None = None,
+) -> audio.Saved:
+    """Grava as duas faixas nos caminhos finais, que só aparecem depois de prontas as duas.
+
+    ``excerpt=True`` confirma que se quer gravar só um trecho. Os avisos do resultado juntam os da
+    leitura e os da gravação.
+    """
+    voice, instrumental = Path(voice), Path(instrumental)
+    status = status or Status()
+    status.start("Gravando as duas faixas")
+    published = False
+    try:
+        check_outputs(result.song.info.path, voice, instrumental, replace=replace)
+        with saving_to(instrumental, replace=replace) as rest:
+            with saving_to(voice, replace=replace) as partial, _readable_errors():
+                notes = audio.save(
+                    result.song,
+                    result.vocals,
+                    partial,
+                    rest,
+                    format,
+                    excerpt=excerpt,
+                    on_progress=status.advance,
+                    cancel=cancel,
+                )
+                if cancel is not None and cancel.is_set():
+                    raise Cancelled("Operação cancelada.")
+            published = True
+    except (FileError, OSError) as error:
+        reason = _reason(error)
+        if published:
+            raise SeparationError(
+                f"A voz foi salva em {voice.name}, mas o instrumental não: {reason}"
+            ) from error
+        raise SeparationError(f"Nenhuma faixa foi salva: {reason}") from error
+    return audio.Saved(voice, instrumental, (*result.song.notes, *notes))
+
+
+def _reason(error: Exception) -> str:
+    if isinstance(error, FileExistsError):
+        return f"{Path(error.filename).name} já existe e não foi trocado."
+    if isinstance(error, FileNotFoundError):
+        return "a pasta de destino não existe."
+    if isinstance(error, PermissionError):
+        return (
+            "o sistema negou o acesso. Feche o programa que usa o arquivo ou escolha outra pasta."
+        )
+    if isinstance(error, OSError):  # sem o caminho do arquivo
+        return f"{error.strerror or type(error).__name__}."
+    return str(error)
+
+
+def sample(result: Separated, which: str, *, start: float = 0.0, seconds: float = 15.0) -> Path:
+    """Trecho de uma de ``audio.SOUNDS`` para ouvir, num arquivo novo da pasta de trabalho.
+
+    Cada chamada usa outro nome: o anterior pode ainda estar aberto por quem o toca.
+    """
+    path = result.vocals.with_name(f"ouvir-{secrets.token_hex(4)}.wav")
+    with _readable_errors():
+        return audio.sample(result.song, result.vocals, which, path, start=start, seconds=seconds)

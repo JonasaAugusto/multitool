@@ -290,3 +290,147 @@ def test_workspace_that_cannot_be_created(tmp_path):
     with pytest.raises(logic.SeparationError, match="pasta temporária"):
         with logic.workspace(tmp_path / "não existe"):
             pytest.fail("entrou")
+
+
+# -- gravação --
+@pytest.fixture
+def result(no_ffmpeg, source, work, models):
+    return logic.separate(source, work, models_dir=models)
+
+
+@pytest.fixture
+def outputs(tmp_path):
+    folder = tmp_path / "saída"
+    folder.mkdir()
+    return folder / "a - voz.wav", folder / "a - instrumental.wav"
+
+
+@pytest.fixture
+def fake_save(monkeypatch):
+    """Gravação sem o ffmpeg, para os casos que só dependem da publicação."""
+
+    def save(_song, _vocals, voice, rest, _format, *, on_progress, **_options):
+        voice.write_bytes(b"voz")
+        rest.write_bytes(b"instrumental")
+        on_progress(1.0)
+        return ("Aviso da gravação.",)
+
+    monkeypatch.setattr(audio, "save", save)
+
+
+def pcm(path):
+    with wave.open(str(path)) as file:
+        assert (file.getnchannels(), file.getframerate(), file.getsampwidth()) == (2, RATE, 3)
+        data = np.frombuffer(file.readframes(file.getnframes()), np.uint8).reshape(-1, 3)
+    # Os 24 bits vão para a parte alta de um inteiro de 32.
+    wide = np.pad(data, ((0, 0), (1, 0))).copy().view("<i4")
+    return wide.reshape(-1, 2) / 2**31
+
+
+def names(folder):
+    return sorted(path.name for path in folder.iterdir())
+
+
+@needs_ffmpeg
+def test_both_tracks_are_equal_with_half_of_the_volume(result, outputs, source):
+    before, status = source.read_bytes(), Watched()
+    saved = logic.save(result, *outputs, status=status)
+    assert (saved.vocals, saved.instrumental) == outputs
+    half = raw(result.song.path) / 2
+    for track in outputs:
+        np.testing.assert_allclose(pcm(track), half, rtol=0, atol=1e-6)
+    assert names(outputs[0].parent) == sorted(path.name for path in outputs)
+    assert status.seen[-1] == ("Gravando as duas faixas", 1.0)
+    assert source.read_bytes() == before
+
+
+@needs_ffmpeg
+def test_cancel_while_saving_publishes_nothing(result, outputs, work):
+    before, status = names(work), Watched(cancel_at="Gravando as duas faixas")
+    with pytest.raises(logic.Cancelled):
+        logic.save(result, *outputs, status=status, cancel=status.cancel)
+    assert (names(outputs[0].parent), names(work)) == ([], before)
+
+
+def test_late_cancel_publishes_nothing(result, outputs, fake_save):
+    status = Watched(cancel_at="Gravando as duas faixas")
+    with pytest.raises(logic.Cancelled):
+        logic.save(result, *outputs, status=status, cancel=status.cancel)
+    assert names(outputs[0].parent) == []
+
+
+def test_notes_of_reading_and_saving_come_together(result, outputs, fake_save):
+    assert logic.save(result, *outputs).notes == (NOTE, "Aviso da gravação.")
+
+
+def test_excerpt_is_only_saved_when_asked(result, outputs):
+    excerpt = replace(result, song=replace(result.song, excerpt=True))
+    with pytest.raises(logic.SeparationError, match="só um trecho"):
+        logic.save(excerpt, *outputs)
+    assert names(outputs[0].parent) == []
+
+
+@pytest.mark.parametrize("late", [0, 1])
+def test_destination_created_during_the_work(monkeypatch, result, outputs, fake_save, late):
+    """A voz sai primeiro: se o instrumental falhar depois, ela fica e o erro diz isso."""
+    real = audio.save
+
+    def save(*arguments, **options):
+        outputs[late].write_bytes(b"de outro programa")
+        return real(*arguments, **options)
+
+    monkeypatch.setattr(audio, "save", save)
+    with pytest.raises(logic.SeparationError) as caught:
+        logic.save(result, *outputs)
+    assert outputs[late].read_bytes() == b"de outro programa"
+    assert "já existe e não foi trocado" in str(caught.value)
+    if late:
+        assert "A voz foi salva em a - voz.wav, mas o instrumental não" in str(caught.value)
+        assert outputs[0].read_bytes() == b"voz"
+        assert len(names(outputs[0].parent)) == 2
+    else:
+        assert str(caught.value).startswith("Nenhuma faixa foi salva")
+        assert names(outputs[0].parent) == ["a - voz.wav"]
+
+
+def test_existing_track_is_only_replaced_when_asked(result, outputs, fake_save):
+    outputs[1].write_bytes(b"antigo")
+    with pytest.raises(logic.SeparationError, match="Nenhuma faixa foi salva: a - instrumental"):
+        logic.save(result, *outputs)
+    assert (outputs[1].read_bytes(), outputs[0].exists()) == (b"antigo", False)
+    logic.save(result, *outputs, replace=True)
+    assert [path.read_bytes() for path in outputs] == [b"voz", b"instrumental"]
+
+
+def test_original_is_never_replaced(result, outputs, fake_save, source):
+    before = source.read_bytes()
+    for pair in ((source, outputs[1]), (outputs[0], source)):
+        with pytest.raises(logic.SeparationError, match="original nunca é alterado"):
+            logic.save(result, *pair, replace=True)
+    with pytest.raises(logic.SeparationError, match="nomes diferentes"):
+        logic.save(result, outputs[0], outputs[0], replace=True)
+    assert source.read_bytes() == before and names(outputs[0].parent) == []
+
+
+def test_missing_destination_folder(result, tmp_path, fake_save):
+    folder = tmp_path / "não existe"
+    with pytest.raises(logic.SeparationError, match="a pasta de destino não existe"):
+        logic.save(result, folder / "v.wav", folder / "i.wav")
+
+
+def test_each_sample_has_a_new_name(result, work):
+    first, second = (logic.sample(result, "voz", seconds=0.5) for _ in range(2))
+    assert first != second and first.read_bytes() == second.read_bytes()
+    assert {first.parent, second.parent} == {work}
+    with pytest.raises(logic.SeparationError, match="depois do final"):
+        logic.sample(result, "voz", start=5)
+
+
+def test_files_of_the_tool_are_recognized_as_leftovers(result, work, tmp_path):
+    """Tudo o que a ferramenta deixa na pasta de trabalho sai na limpeza seguinte."""
+    logic.sample(result, "musica", seconds=0.1)
+    work.rename(tmp_path / f"separar_voz-{'c' * 16}")
+    before = {path.name for path in tmp_path.iterdir()}
+    with logic.workspace(tmp_path):
+        pass
+    assert before - {path.name for path in tmp_path.iterdir()} == {f"separar_voz-{'c' * 16}"}
