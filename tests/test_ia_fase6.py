@@ -53,7 +53,6 @@ class Case:
     params: dict = field(default_factory=dict)
     fill: Callable = lambda page: None  # o que os parâmetros não preenchem
     panel: Callable = lambda page: page.ai
-    masks_personal: bool = True
     argv: Callable = lambda path: [path]  # a linha de comando, a partir de um arquivo com TEXT
 
 
@@ -90,7 +89,6 @@ CASES = {
         "snippets",
         {"risco": "baixo", "resumo": "Escreve.", "motivos": []},
         fill=_command,
-        masks_personal=False,  # o comando vai como é, menos os segredos: a prévia e o README dizem
         argv=lambda path: ["revisar", "--arquivo", path, "--tipo", "powershell"],
     ),
     "fake_data": Case(
@@ -281,10 +279,10 @@ def contents(request: list[dict], role: str) -> list[str]:
     return [message["content"] for message in request if message["role"] == role]
 
 
-def assert_private(request: list[dict], case: Case) -> None:
+def assert_private(request: list[dict]) -> None:
     sent = "\n".join(message["content"] for message in request)
     assert MARK in sent and ORDER in sent  # o texto chegou inteiro ao pedido, e não por engano
-    assert TOKEN not in sent and (CPF in sent) != case.masks_personal
+    assert TOKEN not in sent and CPF not in sent
     # O texto do usuário é dado: nunca vai na mensagem de instruções.
     assert not any(MARK in text or ORDER in text for text in contents(request, "system"))
 
@@ -313,7 +311,7 @@ def test_what_leaves_is_the_preview_and_needs_a_click(app, name):
     (request,) = app.ai.requests
     assert "\n\n".join(contents(request, "user")) == shown
     assert "\n\n".join(contents(request, "system")) == instructions
-    assert_private(request, case)
+    assert_private(request)
     told = page_text(page) + getattr(page, "told", "")
     assert not any(reason in told for reason in REASONS.values()), "a resposta estava inteira"
 
@@ -393,4 +391,4 @@ def test_the_command_line_also_waits_for_a_yes(monkeypatch, tmp_path, capsys, na
     (request,) = ai.requests
     err = capsys.readouterr().err
     assert all(message["content"] in err for message in request)
-    assert_private(request, case)
+    assert_private(request)

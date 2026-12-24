@@ -40,7 +40,8 @@ _COLLECTION = logic.COLLECTION
 _ID_ROLE = Qt.ItemDataRole.UserRole
 _PRIVACY = (
     "“Revisar e rodar” mostra o que seria enviado e só envia à DeepSeek depois do “Enviar agora”. "
-    "Senhas, chaves e tokens reconhecidos não saem; caminhos, e-mails e o resto do comando saem. "
+    "Senhas, chaves e tokens reconhecidos não saem, nem CPF, CNPJ, e-mail e telefone, se a caixa "
+    "estiver marcada; caminhos, nomes e o resto do comando saem. "
     "Nada é executado sem sua aprovação. A revisão e a verificação local podem errar e não "
     "garantem que um comando é seguro."
 )
@@ -228,8 +229,12 @@ class SnippetsPage(ToolPage):
         self.copy_button.clicked.connect(self.copy)
         self.delete_button = button("Excluir", "danger", "trash")
         self.delete_button.clicked.connect(self.delete_snippet)
-        self.ai = AIPanel(self.ctx, _PRIVACY, "Revisar e rodar", "play")
-        self.ai.mask_box.setChecked(False)  # só segredos são trocados; a prévia diz isso
+        self.ai = AIPanel(self.ctx, _PRIVACY, "Revisar e rodar", "play", maskable=True)
+        self.ai.mask_changed.connect(
+            lambda: self.cancel_review(
+                "A máscara mudou: peça a revisão de novo. Nada foi executado."
+            )
+        )
         self.run_button = self.ai.run_button
         self.run_button.clicked.connect(self.request_run)
         self.ai.send_button.clicked.connect(self._update_buttons)
@@ -491,7 +496,7 @@ class SnippetsPage(ToolPage):
         except AIError as error:  # sem IA não há o que mostrar nem enviar
             failed(error)
             return
-        review = logic.review_request(plan.shell, plan.command)
+        review = logic.review_request(plan.shell, plan.command, personal=self.ai.mask_personal)
         self.ai.propose(
             review.sending(),
             lambda: logic.send_review(self.ctx.ai, self.ctx.ai_model, review),
@@ -500,9 +505,16 @@ class SnippetsPage(ToolPage):
             model=self.ctx.ai_model,
             waiting="Revisando o comando com a DeepSeek…",
         )
+        told = []
         if review.withheld:
-            found = "; ".join(review.withheld)
-            self.status.show_message(f"Segredo no comando, que não será enviado: {found}.", "warn")
+            told.append(f"Segredo no comando, que não será enviado: {'; '.join(review.withheld)}.")
+        if review.warnings:
+            told.append(
+                f"{logic.meaning_warning(review)} Para enviar como está, desmarque a caixa da "
+                "máscara."
+            )
+        if told:
+            self.status.show_message("\n".join(told), "warn")
         else:
             self.status.show_message("Confira o que será enviado. Nada foi executado.")
         self._update_buttons()

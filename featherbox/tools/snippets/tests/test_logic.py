@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 
 import pytest
 
@@ -166,11 +167,75 @@ def test_a_password_in_an_option_never_leaves(shell, command, secret):
     assert outcome.withheld and secret not in str(outcome.withheld)
 
 
-def test_personal_data_stays_because_it_helps_the_review():
-    command = "git config user.email ana@exemplo.com"
+def _sent(request):
+    """O comando que sai, com os marcadores sem o código sorteado."""
+    command = json.loads(request.messages[1]["content"])["comando"]
+    return re.sub(r"(?<=[A-Z])-[0-9a-f]+-\d+(?=\]\])", "", command)
+
+
+@pytest.mark.parametrize(
+    "command,sent",
+    [
+        ("git config user.email ana@exemplo.com", "git config user.email [[EMAIL]]"),
+        ("echo 529.982.247-25 11.222.333/0001-81", "echo [[CPF]] [[CNPJ]]"),
+        ('msg * "ligue (11) 98765-4321"', 'msg * "ligue [[TELEFONE]]"'),
+    ],
+)
+def test_personal_data_is_masked_unless_the_person_lets_it_go(command, sent):
     request = logic.review_request("cmd", command)
-    assert json.loads(request.messages[1]["content"])["comando"] == command
-    assert request.withheld == ()
+    assert _sent(request) == sent and request.personal and not request.warnings
+    assert request.withheld == () and request.protected.restore(request.protected.text) == command
+    chosen = logic.review_request("cmd", command, personal=False)
+    assert _sent(chosen) == command and not chosen.personal
+
+
+@pytest.mark.parametrize(
+    "shell,command",
+    [
+        ("cmd", "echo %USERNAME%@empresa.com"),
+        ("powershell", 'Send-MailMessage -To "$env:USERNAME@empresa.com"'),
+        ("powershell", 'Write-Output "$nome@empresa.com"'),
+        ("powershell", "Select-String '\\w+@empresa.com' a.txt"),
+        ("powershell", "Get-ChildItem *@empresa.com.txt"),
+        ("cmd", "git clone git@github.com:org/projeto.git"),
+        ("cmd", "powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"),
+    ],
+)
+def test_what_only_looks_like_personal_data_stays(shell, command):
+    request = logic.review_request(shell, command)
+    assert _sent(request) == command and not request.personal and not request.warnings
+
+
+@pytest.mark.parametrize(
+    "command,reason",
+    [
+        ("scp dados.zip ana@servidor.com:/tmp", "destino"),
+        ("cd x & ssh.exe ana@servidor.com", "destino"),
+        ("curl https://ana@servidor.com/x", "destino"),
+        ("fsutil file createnew x.bin 2147483647", "tamanho"),
+    ],
+)
+def test_a_mask_that_hides_what_the_command_does_is_pointed_out(command, reason):
+    request = logic.review_request("cmd", f"echo um\n{command}")
+    assert "[[" in _sent(request) and reason in request.warnings[0]
+    assert "linha 2" in request.warnings[0] and "servidor" not in str(request.warnings)
+    assert not logic.review_request("cmd", command, personal=False).warnings
+
+
+def test_personal_data_returns_to_the_review_but_secrets_do_not():
+    class Echo(ChatOnly):
+        async def chat(self, messages, **options):
+            self.reply = json.dumps(
+                {"risco": "medio", "resumo": json.loads(messages[1]["content"])["comando"]}
+            )
+            return await super().chat(messages, **options)
+
+    command = f"echo {GITHUB} para ana@exemplo.com"
+    outcome = asyncio.run(logic.review_command(Echo(), None, "cmd", command))
+    assert outcome.review.summary == "echo (segredo oculto) para ana@exemplo.com"
+    assert outcome.withheld == ("linha 1: token do GitHub", "linha 1: e-mail")
+    altered = logic.parse_review({"risco": "baixo", "resumo": "Usa EMAIL-a1b2-1."})
+    assert altered.summary == "Usa (dado oculto)."
 
 
 def test_a_marker_in_the_reply_is_shown_as_a_hidden_secret():

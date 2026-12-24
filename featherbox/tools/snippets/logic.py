@@ -206,6 +206,8 @@ e variáveis vazias que ampliem o alcance de uma exclusão.
 Um trecho como [[TOKEN-a1b2-1]], [[SENHA-a1b2-1]] ou [[CHAVE-a1b2-1]] é um segredo que o programa
 ocultou antes do envio; o comando real tem o valor. Não o trate como erro. Segredo escrito no
 próprio comando é um ponto de atenção: aponte-o nos motivos, sem repetir o marcador.
+Já [[EMAIL-a1b2-1]], [[CPF-a1b2-1]], [[CNPJ-a1b2-1]] ou [[TELEFONE-a1b2-1]] é um dado pessoal, ou um
+número parecido, também oculto: não é um risco por si. Se a avaliação depender do valor, diga isso.
 Responda somente com um objeto JSON neste formato:
 {"risco": "baixo" | "medio" | "alto", "resumo": "o que o comando faz, em português, 1 a 3 frases",
 "motivos": ["cada ponto de atenção, em português"]}
@@ -226,7 +228,7 @@ class ReviewOutcome:
     review: Review | None = None
     failure: str = ""
     usage: Usage = Usage()
-    withheld: tuple[str, ...] = ()  # segredos que a IA não viu: "linha 1: token do GitHub"
+    withheld: tuple[str, ...] = ()  # o que a IA não viu: "linha 1: token do GitHub"
 
 
 @dataclass(frozen=True)
@@ -235,15 +237,24 @@ class ReviewRequest:
 
     messages: list[dict[str, str]]
     protected: Outgoing
-    withheld: tuple[str, ...] = ()
+    withheld: tuple[str, ...] = ()  # segredos
+    personal: tuple[str, ...] = ()  # dados pessoais ocultos: "linha 1: e-mail"
+    warnings: tuple[str, ...] = ()  # onde a máscara esconde da IA o que o comando faz
 
     def sending(self) -> Sending:
         return sending([self.messages], [self.protected])
 
 
 HIDDEN = "(segredo oculto)"
+HIDDEN_DATA = "(dado oculto)"
 # Marcador do kit, mesmo que a IA mude maiúsculas ou perca colchetes.
 _MARKER = re.compile(r"\[{0,2}\b(?:SENHA|CHAVE|TOKEN)-[0-9a-f]{4,}-\d+\b\]{0,2}", re.IGNORECASE)
+
+
+# O marcador intacto já virou o valor; sobra o que a IA alterou.
+_DATA_MARKER = re.compile(
+    rf"\[{{0,2}}\b(?:{'|'.join(masking.PERSONAL)})-[0-9a-f]{{4,}}-\d+\b\]{{0,2}}", re.IGNORECASE
+)
 
 
 def find_secrets(text: str, shell: str = "powershell") -> tuple[str, ...]:
@@ -264,15 +275,34 @@ def hide_secrets(text: str) -> str:
     return "".join((*pieces, text[last:]))
 
 
-def review_request(shell: str, command: str) -> ReviewRequest:
-    """Monta o pedido com os segredos trocados por marcadores. O comando recebido não muda.
+def review_request(shell: str, command: str, *, personal: bool = True) -> ReviewRequest:
+    """Monta o pedido com marcadores no lugar dos segredos. O comando recebido não muda.
 
-    Só segredos são trocados: caminho e e-mail de conta ajudam a avaliar o risco.
+    Também troca CPF, CNPJ, e-mail e telefone, salvo ``personal=False``; ``warnings`` diz onde isso
+    esconde algo que ajudaria a avaliar o risco.
     """
     extra = [Span(start, end, "SENHA") for start, end, _ in masking.command_secrets(shell, command)]
-    protected = protect(command, personal=False, extra=extra)
+    data, warnings = masking.personal_data(shell, command) if personal else ([], [])
+    protected = protect(command, personal=False, extra=[*extra, *data])
+    secrets = masking.all_secrets(shell, command)
+    lines = [  # um dado dentro de um segredo já saiu com ele
+        f"linha {command.count(chr(10), 0, span.start) + 1}: {masking.PERSONAL[span.kind]}"
+        for span in data
+        if not any(start < span.end and span.start < end for start, end, _ in secrets)
+    ]
     return ReviewRequest(
-        review_messages(shell, protected.text), protected, find_secrets(command, shell)
+        review_messages(shell, protected.text),
+        protected,
+        find_secrets(command, shell),
+        tuple(dict.fromkeys(lines)),
+        tuple(warnings),
+    )
+
+
+def meaning_warning(request: ReviewRequest) -> str:
+    """Quem chama diz como desligar a máscara."""
+    return (
+        f"A máscara esconde da IA algo que pode mudar a avaliação: {'; '.join(request.warnings)}."
     )
 
 
@@ -284,8 +314,11 @@ def review_messages(shell: str, command: str) -> list[dict[str, str]]:
     ]
 
 
-def parse_review(data: Any) -> Review:
-    """Valida a resposta. Qualquer desvio vale como 'não houve revisão'."""
+def parse_review(data: Any, protected: Outgoing | None = None) -> Review:
+    """Valida a resposta. Qualquer desvio vale como 'não houve revisão'.
+
+    ``protected`` devolve ao texto os dados pessoais ocultos; os segredos continuam ocultos.
+    """
     error = AIResponseError("O revisor respondeu fora do formato esperado.")
     if not isinstance(data, dict):
         raise error
@@ -295,32 +328,37 @@ def parse_review(data: Any) -> Review:
     risk = _fold(risk.strip())
     if risk not in RISKS or not summary.strip():
         raise error
-    cleaned = tuple(_plain(r)[:500] for r in reasons if isinstance(r, str) and r.strip())
-    return Review(risk, _plain(summary)[:1500], cleaned[:12])
+    cleaned = tuple(_plain(r, protected)[:500] for r in reasons if isinstance(r, str) and r.strip())
+    return Review(risk, _plain(summary, protected)[:1500], cleaned[:12])
 
 
-def _plain(text: str) -> str:
-    return _MARKER.sub(HIDDEN, text.strip())
+def _plain(text: str, protected: Outgoing | None = None) -> str:
+    text = _MARKER.sub(HIDDEN, text.strip())  # antes de devolver os valores: segredo não volta
+    if protected is not None:
+        text = protected.restore(text)
+    return _DATA_MARKER.sub(HIDDEN_DATA, text)
 
 
 async def review_command(
     client: AIClient, model: str | None, shell: str, command: str
 ) -> ReviewOutcome:
-    """Envia o comando à IA, sem os segredos reconhecidos. Chame somente por ação do usuário."""
+    """Envia o comando à IA já mascarado. Chame somente por ação do usuário."""
     return await send_review(client, model, review_request(shell, command))
 
 
 async def send_review(client: AIClient, model: str | None, request: ReviewRequest) -> ReviewOutcome:
     """Envia exatamente as mensagens de ``request``, as mesmas que a prévia mostrou."""
     usage = Usage()
+    withheld = (*request.withheld, *request.personal)
     try:
         reply = await ask_json(client, request.messages, model=model, reasoning_effort="high")
         usage = reply.usage
-        return ReviewOutcome(parse_review(reply.data), usage=usage, withheld=request.withheld)
+        review = parse_review(reply.data, request.protected)
+        return ReviewOutcome(review, usage=usage, withheld=withheld)
     except AIError as error:
         if isinstance(error, AIResponseError):  # recusada, mas cobrada
             usage += error.usage
-        return ReviewOutcome(failure=str(error), usage=usage, withheld=request.withheld)
+        return ReviewOutcome(failure=str(error), usage=usage, withheld=withheld)
 
 
 # -- risco final --------------------------------------------------------------

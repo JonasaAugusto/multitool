@@ -34,7 +34,7 @@ __all__ = ["deepseek_client", "main"]  # a tela avulsa (ui.py) usa o mesmo clien
 
 CONFIRM = "rodar"
 CONFIRM_RISK = "assumo o risco"  # sem revisão, com risco alto ou não avaliado
-_SENT = "o tipo de terminal e o comando, menos as senhas, chaves e tokens reconhecidos"
+_SENT = "o tipo de terminal e o comando, com o que foi reconhecido mascarado"
 _REFUSED = 2
 _INTERRUPTED = 130
 
@@ -81,9 +81,16 @@ def _review_text(outcome: logic.ReviewOutcome, assessment: logic.Assessment) -> 
 
 
 def _warn_withheld(request: logic.ReviewRequest) -> None:
-    """Antes do envio: onde há segredo, sem mostrar o valor."""
+    """Antes do envio: onde há segredo ou dado pessoal, sem mostrar o valor."""
     for item in request.withheld:
         print(f"Segredo ocultado, não será enviado à IA: {item}", file=sys.stderr)
+    for item in request.personal:
+        print(f"Dado pessoal ocultado, não será enviado à IA: {item}", file=sys.stderr)
+    if request.warnings:
+        print(
+            f"Aviso: {logic.meaning_warning(request)} Use --sem-mascara para enviar como está.",
+            file=sys.stderr,
+        )
 
 
 def _search(args: argparse.Namespace, _client: AIClient | None) -> int:
@@ -117,7 +124,7 @@ def _review(args: argparse.Namespace, client: AIClient | None) -> int:
         cli.check_output(args)
     _, shell, text = _command(args)
     command = logic.prepare_command(text)
-    request = logic.review_request(shell, command)
+    request = logic.review_request(shell, command, personal=not args.sem_mascara)
     _warn_withheld(request)
     if left := generate.remaining(command):
         print(f"Preencha antes de rodar: {', '.join(left)}", file=sys.stderr)
@@ -254,7 +261,7 @@ def _run(args: argparse.Namespace, client: AIClient | None) -> int:
     plan = runner.build_plan(shell, text, folder)
     outcome = logic.ReviewOutcome(failure="Você pediu para não enviar o comando à IA.")
     if not args.sem_revisao:
-        request = logic.review_request(plan.shell, plan.command)
+        request = logic.review_request(plan.shell, plan.command, personal=not args.sem_mascara)
         try:
             client = client_or_env(client)
             _warn_withheld(request)
@@ -296,12 +303,20 @@ def _add_source(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_preview(parser: Any) -> None:
-    # Sem o --sem-mascara do kit: aqui só segredos são trocados, e sempre.
+    # Em "rodar", só esta opção exclui --sem-revisao; por isso não é a do kit, que traz as duas.
     parser.add_argument(
         "--ver-envio",
         action="store_true",
-        help="mostra o texto exato que iria à IA, com os segredos reconhecidos ocultados, e sai "
-        "sem enviar nem executar",
+        help="mostra o texto exato que iria à IA, já mascarado, e sai sem enviar nem executar",
+    )
+
+
+def _add_mask(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--sem-mascara",
+        action="store_true",
+        help="envia CPF, CNPJ, e-mail e telefone como estão; senhas, chaves e tokens reconhecidos "
+        "continuam mascarados",
     )
 
 
@@ -332,6 +347,7 @@ def _parser() -> argparse.ArgumentParser:
     review = commands.add_parser("revisar", help="envia o comando à IA e mostra o risco")
     _add_source(review)
     _add_preview(review)
+    _add_mask(review)
     add_confirmation(review)
     add_ai(review, _SENT)
     cli.add_output(review)
@@ -368,6 +384,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--pasta", type=Path, help="pasta de trabalho (padrão: a do usuário)")
     sending = run.add_mutually_exclusive_group()
     _add_preview(sending)
+    _add_mask(run)
     sending.add_argument(
         "--sem-revisao",
         action="store_true",

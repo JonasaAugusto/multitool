@@ -428,6 +428,20 @@ def test_preview_shows_what_would_be_sent_and_stops(
     assert client.calls[0][0][1]["content"] == preview.out
 
 
+@pytest.mark.parametrize("action", ["revisar", "rodar"])
+def test_personal_data_leaves_only_if_asked(tmp_path, typed, started, capsys, action):
+    file = tmp_path / "comando.txt"
+    file.write_text("scp dados.zip ana@servidor.com:/tmp", "utf-8")
+    args = [action, "--arquivo", str(file), "--tipo", "cmd", "--ver-envio"]
+    assert cli.main(args) == 0
+    out, err = capsys.readouterr()
+    assert "[[EMAIL-" in out and "ana@" not in out + err and "linha 1: e-mail" in err
+    assert "destino de uma conexão" in err and "--sem-mascara" in err
+    assert cli.main([*args, "--sem-mascara"]) == 0
+    out, err = capsys.readouterr()
+    assert "ana@servidor.com" in out and "destino" not in err and not started
+
+
 def test_run_help_explains_the_exit_code(capsys):
     with pytest.raises(SystemExit) as stop:
         cli.main(["rodar", "--help"])

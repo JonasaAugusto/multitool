@@ -13,6 +13,7 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from featherbox_kit.outgoing import Span, personal_spans
 from featherbox_kit.sensitive import merge_spans, secret_spans
 
 Found = tuple[int, int, str]  # início, fim e o que é, para mostrar à pessoa
@@ -543,3 +544,55 @@ def command_secrets(shell: str, command: str) -> list[Found]:
 def all_secrets(shell: str, command: str) -> list[Found]:
     """O que é trocado no envio: os segredos que o kit reconhece e as senhas de comandos."""
     return merge_spans([*secret_spans(command), *command_secrets(shell, command)])
+
+
+# -- dados pessoais ----------------------------------------------------------------
+PERSONAL = {"EMAIL": "e-mail", "CPF": "CPF", "CNPJ": "CNPJ", "TELEFONE": "telefone"}
+_AT = re.compile(r"@|\uff20|%40", re.IGNORECASE)
+_VARIABLE = re.compile(r"%\w+%|!\w+!")
+_PATTERN = re.compile(r"[wsd][+*]", re.IGNORECASE)  # o resto de "\w+@empresa.com"
+_CONNECTS = {
+    "ssh", "scp", "sftp", "rsync", "mosh", "plink", "pscp", "psftp", "ssh-copy-id",
+}  # fmt: skip
+
+
+def personal_data(shell: str, command: str) -> tuple[list[Span], list[str]]:
+    """E-mail, CPF, CNPJ e telefone do comando, e os avisos de onde trocá-los esconde o que ele faz.
+
+    Fica como está o que não é um dado: endereço com variável ("%USERNAME%@..."), parte de uma regex
+    e "git@servidor". Há aviso no destino de uma conexão e no número sem pontuação, que pode ser um
+    tamanho, um limite ou um identificador.
+    """
+    spans, warnings = [], []
+    for span in personal_spans(command):
+        if span.kind not in PERSONAL:
+            continue
+        value, before = command[span.start : span.end], command[: span.start]
+        reason = ""
+        if span.kind == "EMAIL":
+            user = _AT.split(value)[0]
+            if (
+                user == "git"
+                or not any(char.isalnum() for char in user)
+                or _VARIABLE.search(user)
+                or (shell == "powershell" and re.search(r"\$(?:\w+:)?$", before))
+                or (before.endswith("\\") and _PATTERN.fullmatch(user))
+            ):
+                continue
+            if _is_destination(before, command[span.end :]):
+                reason = "que pode ser o destino de uma conexão"
+        elif value.isdigit():
+            reason = "sem pontuação, que pode ser um tamanho, um limite ou um identificador"
+        spans.append(span)
+        if reason:
+            line = before.count("\n") + 1
+            warnings.append(f"linha {line}: {PERSONAL[span.kind]} {reason}")
+    return spans, list(dict.fromkeys(warnings))
+
+
+def _is_destination(before: str, after: str) -> bool:
+    if re.search(r"://[^\s/\"']*$", before) or re.match(r":[^\s\"']", after):
+        return True
+    part = re.split(r"[|;&\n]", before)[-1].split()
+    program = re.split(r"[\\/]", part[0].strip("\"'"))[-1].lower() if part else ""
+    return program.removesuffix(".exe") in _CONNECTS

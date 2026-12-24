@@ -64,7 +64,7 @@ class ApprovalDialog(QDialog):
             layout.addWidget(self.details)
         if outcome.withheld:
             hidden = "; ".join(outcome.withheld)
-            layout.addWidget(muted(f"A IA não viu os segredos do comando: {hidden}."))
+            layout.addWidget(muted(f"A IA não viu estes trechos do comando: {hidden}."))
         layout.addWidget(
             muted(
                 "A verificação local e a IA podem errar e não garantem que o comando é seguro. "

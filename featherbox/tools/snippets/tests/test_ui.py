@@ -423,6 +423,22 @@ def test_any_change_cancels_and_nothing_runs(
     assert page.ai.send_now() is None and fake_deepseek.requests == []
 
 
+def test_the_person_chooses_when_the_mask_hides_the_destination(with_key, fake_deepseek, started):
+    page = with_key
+    assert page.ai.mask_personal and not page.ai.mask_box.isHidden()
+    command = "scp dados.zip ana@servidor.com:/tmp"
+    _fill(page, command, "cmd")
+    page.request_run()
+    assert _previewing(page) and "[[EMAIL-" in page.ai.preview.toPlainText()
+    assert "destino de uma conexão" in page.status.text() and "desmarque" in page.status.text()
+    page.ai.mask_box.setChecked(False)
+    assert not _previewing(page) and "máscara mudou" in page.status.text()
+    page.request_run()
+    assert command in page.ai.preview.toPlainText() and "destino" not in page.status.text()
+    assert page.content.toPlainText() == command
+    assert fake_deepseek.requests == [] and not started
+
+
 def test_running_without_review_sends_nothing(qtbot, with_key, fake_deepseek, started):
     page = with_key
     _fill(page, f"echo {GITHUB}", "cmd")

@@ -96,7 +96,13 @@ palavra comum sem "é", ":" ou aspas (`usuário ana e senha abacate`) não é re
   e a linha de comando dizem antes do envio a linha e o tipo de cada um, sem mostrar o valor.
 - O comando executado continua o original, com o segredo. Ele aparece por inteiro na caixa do comando
   exato e no terminal.
-- **Caminhos, e-mails, nomes de computador e o resto do comando saem como estão**, porque ajudam a
+- **CPF, CNPJ, e-mail e telefone** também são trocados, salvo se você desmarcar a caixa ou usar
+  `--sem-mascara`, e voltam no texto da revisão. Não são trocados: endereço com variável
+  (`%USERNAME%@empresa.com`), pedaço de regex (`\w+@empresa\.com`) e `git@servidor`.
+- Às vezes o dado oculto é justamente o que o comando faz: o destino de uma conexão (`scp dados.zip
+  ana@servidor.com:/tmp`) ou um número sem pontuação, que pode ser tamanho, limite ou identificador. A
+  ferramenta avisa antes do envio e você decide se manda como está.
+- **Caminhos, nomes de pessoa e de computador e o resto do comando saem como estão**, porque ajudam a
   avaliar o risco. Leia a prévia antes de enviar.
 - A IA não vê o que há dentro do trecho trocado. A verificação local vê, porque lê o comando original.
 
@@ -282,8 +288,8 @@ antes de executar.
   `--sem-mascara` envia os dados pessoais como estão; os segredos continuam trocados.
 - `--ver-envio`, em `gerar`, `revisar` e `rodar`, mostra o que iria à IA e sai com 0, sem enviar, executar ou
   exigir chave.
-- `revisar` e `rodar` enviam à DeepSeek o tipo de terminal e o comando, com os segredos reconhecidos
-  trocados e apontados na saída de erros. A chave vem da variável de ambiente `DEEPSEEK_API_KEY`.
+- `revisar` e `rodar` enviam à DeepSeek o tipo de terminal e o comando, com os segredos e
+  dados pessoais reconhecidos trocados e apontados na saída de erros. `--sem-mascara` libera só os pessoais. A chave vem da variável de ambiente `DEEPSEEK_API_KEY`.
   No app a ferramenta usa o modelo Pro; aqui vale o padrão do cliente (Flash), que
   `--modelo deepseek-v4-pro` troca.
 - `rodar` mostra a revisão, o comando exato, a forma de chamada e a pasta, e só executa se a pessoa
