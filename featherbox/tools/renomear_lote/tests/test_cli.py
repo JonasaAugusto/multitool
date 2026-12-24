@@ -2,7 +2,6 @@ import _thread
 import os
 import subprocess
 import sys
-import time
 
 import pytest
 
@@ -225,10 +224,17 @@ def test_help_warns_about_the_plain_history(capsys):
 def test_ctrl_c_brings_the_names_back(folder, monkeypatch, capsys):
     write(folder, "a.txt", "b.txt")
 
+    real, given = apply.rename, {}
+
+    def rename(*args, **options):
+        given.update(options)
+        return real(*args, **options)
+
     def interrupt(*_):
         _thread.interrupt_main()
-        time.sleep(1)  # até o programa principal acordar e pedir o cancelamento
+        assert given["cancel"].wait(60)  # até o programa principal acordar e pedir a parada
 
+    monkeypatch.setattr(apply, "rename", rename)
     before_step(monkeypatch, 3, interrupt)
     assert run(folder, "--prefixo", "n ", "--aplicar") == 1
     assert "Cancelado. Nenhum nome mudou." in capsys.readouterr().err
