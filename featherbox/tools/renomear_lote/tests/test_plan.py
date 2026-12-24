@@ -354,9 +354,9 @@ def test_folder_that_changed_after_reading(tmp_path):
 
 def test_short_name_of_another_file(tmp_path, monkeypatch):
     write(tmp_path, "a.txt")
-    assert preview(tmp_path, {"a.txt": "ARQUIV~1.TXT"}).ready
-    monkeypatch.setattr(os.path, "lexists", lambda path: path.name == "ARQUIV~1.TXT")
-    assert "nome curto" in reasons(preview(tmp_path, {"a.txt": "ARQUIV~1.TXT"}))["a.txt"]
+    assert preview(tmp_path, {"a.txt": "ARQUIV~1.txt"}).ready
+    monkeypatch.setattr(os.path, "lexists", lambda path: path.name == "ARQUIV~1.txt")
+    assert "nome curto" in reasons(preview(tmp_path, {"a.txt": "ARQUIV~1.txt"}))["a.txt"]
 
 
 def test_five_thousand_files_read_the_folder_once(tmp_path, listed):
@@ -370,3 +370,66 @@ def test_five_thousand_files_read_the_folder_once(tmp_path, listed):
     result = plan.build(items, {item.path: f"{n + 1}.txt" for n, item in enumerate(items)})
     assert result.changes == 0
     assert listed == {str(tmp_path): 2}
+
+
+KEPT = "A extensão original foi mantida."
+
+
+@pytest.mark.parametrize(
+    ("current", "wanted", "new", "reason"),
+    [
+        ("a.jpg", "b.jpg", "b.jpg", ""),
+        ("a.jpg", "b.png", "b.jpg", KEPT),
+        ("a.jpg", "b", "b.jpg", KEPT),
+        ("a.JPG", "b.jpg", "b.JPG", KEPT),
+        ("a.exe", "b.jpg", "b.exe", KEPT),
+        ("a.jpg", "1. Praia", "1. Praia.jpg", KEPT),
+        ("a.jpg", "ata v1.2", "ata v1.2.jpg", KEPT),
+        ("a.tar.gz", "b.gz", "b.tar.gz", KEPT),
+        ("a.tar.gz", "b.tar.gz", "b.tar.gz", ""),
+        ("LEIAME", "b.exe", "b", KEPT),
+        ("LEIAME", "Leia-me", "Leia-me", ""),
+    ],
+)
+def test_extension_is_kept(tmp_path, current, wanted, new, reason):
+    write(tmp_path, current)
+    (row,) = preview(tmp_path, {current: wanted}).rows
+    assert (row.new_name, row.status, row.reason) == (new, "muda", reason)
+
+
+def test_only_the_extension_was_asked_to_change(tmp_path):
+    write(tmp_path, "a.jpg")
+    (row,) = preview(tmp_path, {"a.jpg": "a.png"}).rows
+    assert (row.new_name, row.status, row.reason) == ("a.jpg", "igual", KEPT)
+
+
+def test_extension_changes_only_when_allowed(tmp_path):
+    write(tmp_path, "foto.JPG", "a.txt")
+    changes = {"foto.JPG": "Foto.jpg", "a.txt": "a.md"}
+    result = preview(tmp_path, changes, allow_extension=True)
+    assert result.ready
+    assert [row.new_name for row in result.rows] == ["a.md", "Foto.jpg"]
+    assert "extensão vai mudar" in result.rows[0].reason
+    assert result.rows[1].reason == ""
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+def test_a_name_that_is_only_the_extension_is_blocked(tmp_path, allowed):
+    write(tmp_path, "a.jpg")
+    result = preview(tmp_path, {"a.jpg": ".jpg"}, allow_extension=allowed)
+    assert "vazio" in reasons(result)["a.jpg"]
+
+
+def test_dot_files_need_permission(tmp_path):
+    write(tmp_path, ".modelo")
+    changes = {".modelo": "novo.modelo"}
+    if sys.platform != "win32":
+        pytest.skip("fora do Windows, o arquivo é oculto e fica de fora")
+    assert not preview(tmp_path, changes).ready
+    assert preview(tmp_path, changes, allow_extension=True).ready
+
+
+def test_kept_extension_still_reveals_the_conflict(tmp_path):
+    write(tmp_path, "a.jpg", "b.jpg")
+    result = preview(tmp_path, {"a.jpg": "x.png", "b.jpg": "x.gif"})
+    assert set(statuses(result).values()) == {"bloqueado"}

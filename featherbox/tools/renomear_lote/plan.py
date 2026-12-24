@@ -88,13 +88,16 @@ def collect(paths: Sequence[Path], *, recursive: bool = False) -> tuple[list[Ite
     return reader.items, reader.warnings()
 
 
-def build(items: Iterable[Item], new_names: Mapping[Path, str]) -> Plan:
+def build(
+    items: Iterable[Item], new_names: Mapping[Path, str], *, allow_extension: bool = False
+) -> Plan:
     """Monta a prévia de ``items``, lidos por ``collect``.
 
     Arquivo sem nome em ``new_names`` fica como está e continua ocupando o nome dele. Trocas entre
     arquivos do lote (A vira B e B vira A) são permitidas.
+    Sem ``allow_extension``, a extensão atual é mantida, até nas maiúsculas, e a linha avisa.
     """
-    rows = [_row(item, new_names.get(item.path)) for item in items]
+    rows = [_row(item, new_names.get(item.path), allow_extension) for item in items]
     by_folder: dict[Path, list[int]] = {}
     for index, row in enumerate(rows):
         by_folder.setdefault(row.item.path.parent, []).append(index)
@@ -103,16 +106,44 @@ def build(items: Iterable[Item], new_names: Mapping[Path, str]) -> Plan:
     return Plan(tuple(rows))
 
 
-def _row(item: Item, wanted: str | None) -> Row:
+def _row(item: Item, wanted: str | None, allow_extension: bool) -> Row:
     """A linha sem olhar os outros arquivos."""
     current = item.path.name
     if wanted is None or wanted == current:
         return Row(item, current, SAME)
     new = names.normal(wanted)
+    if reason := names.problem(new):
+        return Row(item, new, BLOCKED, reason)
+    extension = names.split_name(current)[1]
+    if extension and names.same_name(new, extension):
+        return Row(item, new, BLOCKED, "O nome ficou vazio: sobrou só a extensão.")
+    notice = ""
+    if not allow_extension:
+        kept = _keep_extension(new, extension)
+        if current.startswith(".") and not extension and kept != new:
+            reason = "O nome todo deste arquivo conta como extensão; permita mudá-la para renomear."
+            return Row(item, new, BLOCKED, reason)
+        if kept != new:
+            notice = "A extensão original foi mantida."
+        new = kept
+    elif not names.same_name(names.split_name(new)[1], extension):
+        notice = "A extensão vai mudar, e o arquivo pode não abrir com o programa de sempre."
     if new == current:
-        return Row(item, current, SAME)
-    reason = names.problem(new) or names.path_problem(item.path, new)
-    return Row(item, new, BLOCKED if reason else CHANGES, reason)
+        return Row(item, current, SAME, notice)
+    if reason := names.problem(new) or names.path_problem(item.path, new):
+        return Row(item, new, BLOCKED, reason)
+    return Row(item, new, CHANGES, notice)
+
+
+def _keep_extension(new: str, extension: str) -> str:
+    """``new`` com a extensão original no lugar da que ele trouxe, se trouxe alguma."""
+    cut = len(new) - len(extension)
+    if extension and names.same_name(new[cut:], extension):
+        return new[:cut] + names.normal(extension)
+    stem, other = names.split_name(new)
+    if extension and other[1:].isdecimal():  # "ata v1.2": o final faz parte do nome
+        stem = new
+    return stem + names.normal(extension)
 
 
 def _check_folder(rows: list[Row], indexes: list[int], listing: Iterable[str] | None) -> None:
