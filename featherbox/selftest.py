@@ -310,7 +310,7 @@ def _dev_and_utilities(work: Path) -> str:
 
     redaction = capture.Redaction(capture.Rect(10, 10, 20, 20))
     covered = render.encode(render.render(Image.new("RGB", (60, 40), "red"), [redaction]), "png")
-    with Image.open(io.BytesIO(covered)) as image:
+    with Image.open(io.BytesIO(covered), formats=("PNG",)) as image:
         assert image.getpixel((15, 15)) == (0, 0, 0) and image.getpixel((5, 5)) == (255, 0, 0)
     return f"JWT RS256, JSON para 3 formatos, {len(prices.models())} preços, disco e tarja"
 
