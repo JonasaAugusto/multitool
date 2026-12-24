@@ -581,6 +581,10 @@ class _YamlNode:
     is_open: bool = False
 
     @property
+    def is_merge(self) -> bool:
+        return self.plain and not self.tag and self.text == "<<"
+
+    @property
     def place(self) -> tuple[int, int]:
         return self.line, self.column
 
@@ -709,14 +713,33 @@ class _YamlValues:
 
     def _mapping(self, node: _YamlNode) -> dict[str, Value]:
         result: dict[str, Value] = {}
+        merged: dict[str, Value] | None = None
         for key_node, item in zip(node.children[::2], node.children[1::2], strict=True):
+            if key_node.is_merge:
+                if merged is not None:
+                    raise DataError("Chave repetida: <<", *key_node.place)
+                merged = self._merge(item)
+                continue
             key = self._key(key_node)
             self._path.append(key)
             if key in result:
                 _repeated(self._path, self._options, self._notes, *key_node.place)
             result[key] = self.convert(item)
             self._path.pop()
-        return result
+        return {**merged, **result} if merged else result
+
+    def _merge(self, node: _YamlNode) -> dict[str, Value]:
+        """O que ``<<`` traz: o primeiro da lista vence, e as chaves escritas vencem todos."""
+        sources = node.children if node.kind == "seq" else [node]
+        if any(source.kind != "map" for source in sources):
+            raise DataError("A mesclagem << só aceita objetos", *node.place)
+        message = "Mesclagem << aplicada: as chaves foram copiadas para o objeto"
+        self._notes.add("mesclagem", message, self._path)
+        merged: dict[str, Value] = {}
+        for source in sources:
+            for key, value in self._mapping(source).items():
+                merged.setdefault(key, value)
+        return merged
 
     def _key(self, node: _YamlNode) -> str:
         if node.kind != "scalar":
@@ -727,7 +750,7 @@ class _YamlValues:
         if not isinstance(value, str):
             message = "Chave que era número, data, nulo ou verdadeiro/falso virou texto"
             self._notes.add("chave-nao-texto", message, self._path)
-        elif node.plain and not node.tag:
+        elif node.plain and not node.tag and node.text not in "yYnN":  # "y" é coordenada
             self._warn_text(node.text)
         self._path.pop()
         return node.text

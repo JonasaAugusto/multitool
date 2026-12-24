@@ -439,3 +439,28 @@ def test_yaml_half_character_and_huge_code_are_refused(loader):
 def test_yaml_long_number(loader):
     assert "dígitos" in fails_at("a: " + "9" * (MAX_DIGITS + 1), "yaml", 1, 4)
     assert "dígitos" in fails_at("a: 0x" + "f" * (MAX_DIGITS - 10), "yaml", 1, 4)
+
+
+def test_yaml_merge(loader):
+    data = """
+base: &b {x: a, y: b}
+outra: &o {y: c, z: d}
+uma: {y: meu, <<: *b}
+duas: {<<: [*b, *o], w: e}
+texto: {'<<': f}
+"""
+    result = value(data, "yaml")
+    assert result["uma"] == {"x": "a", "y": "meu"}
+    assert result["duas"] == {"x": "a", "y": "b", "z": "d", "w": "e"}
+    assert result["texto"] == {"<<": "f"}
+    assert notices(data, "yaml") == {
+        "alias": (False, 3, ""),
+        "mesclagem": (False, 2, "uma, duas"),
+    }
+
+
+def test_yaml_merge_errors(loader):
+    assert "só aceita objetos" in fails_at("<<: 1", "yaml", 1, 5)
+    assert "só aceita objetos" in fails_at("<<: [{a: 1}, b]", "yaml", 1, 5)
+    assert "repetida" in fails_at("<<: {a: 1}\n<<: {b: 1}", "yaml", 2, 1)
+    assert "a.b" in fails_at("a:\n  <<: {b: 1}\n  b: 1\n  b: 2", "yaml", 4, 3)
