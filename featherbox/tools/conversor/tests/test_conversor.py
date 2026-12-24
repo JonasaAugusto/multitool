@@ -587,3 +587,32 @@ def test_opening_the_page_does_not_import_heavy_libraries():
         cwd=Path(__file__).resolve().parents[4],
     )
     assert result.stdout.strip() == "[]", result.stderr
+
+
+def test_docx_that_expands_too_much_is_refused(tmp_path, monkeypatch):
+    from featherbox.tools.conversor import documents
+
+    source = tmp_path / "a.docx"
+    documents.write([documents.Block("paragraph", [documents.Run("a" * 50_000)])], source, "docx")
+    assert documents.read(source)
+    monkeypatch.setattr(documents, "MAX_DOCX_TEXT", source.stat().st_size + 20_000)
+    with pytest.raises(logic.ConversionError, match="grande demais"):
+        documents.read(source)
+
+
+def test_docx_with_an_impossible_table_is_refused(tmp_path):
+    import docx
+
+    from featherbox.tools.conversor import documents
+
+    source, document = tmp_path / "a.docx", docx.Document()
+    cell = document.add_table(1, 1).rows[0].cells[0]
+    cell.text = "olá"
+    for columns, fits in ((3, True), (2000, False)):
+        cell._tc.grid_span = columns
+        document.save(source)
+        if fits:
+            assert len(documents.read(source)[0].rows[0]) == columns
+        else:
+            with pytest.raises(logic.ConversionError, match="colunas"):
+                documents.read(source)

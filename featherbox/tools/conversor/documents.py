@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -19,6 +20,10 @@ _FORBIDDEN = [*range(0, 9), 11, 12, *range(14, 32), *range(0xD800, 0xE000), 0xFF
 _CONTROL = dict.fromkeys(_FORBIDDEN)  # tabela para str.translate
 _SAFE_LINK = re.compile(r"^(https?://|mailto:)", re.IGNORECASE)
 _LIST = ("bullet", "number")
+# Do DOCX já descompactado, para um arquivo pequeno não esgotar a memória.
+MAX_DOCX_BYTES = 1024 * 1024 * 1024
+MAX_DOCX_TEXT = 200 * 1024 * 1024  # sem as imagens
+MAX_COLUMNS = 1000  # o Word aceita 63
 
 
 @dataclass
@@ -166,15 +171,33 @@ def _inline_runs(children) -> list[Run]:
     return runs
 
 
+def _check_docx(source: Path) -> None:
+    """O leitor abre o pacote inteiro na memória, e cada texto ocupa várias vezes o seu tamanho."""
+    with zipfile.ZipFile(source) as package:
+        sizes = [(item.filename.lower(), item.file_size) for item in package.infolist()]
+    texts = sum(size for name, size in sizes if not name.startswith("word/media/"))
+    if texts > MAX_DOCX_TEXT or sum(size for _, size in sizes) > MAX_DOCX_BYTES:
+        raise ConversionError("O DOCX é grande demais depois de descompactado.")
+
+
+def _check_table(table) -> None:
+    """O leitor repete a célula mesclada uma vez para cada coluna que ela diz ocupar."""
+    for row in table._tbl.tr_lst:
+        if sum(cell.grid_span for cell in row.tc_lst) > MAX_COLUMNS:
+            raise ConversionError(f"O DOCX tem uma tabela com mais de {MAX_COLUMNS} colunas.")
+
+
 def read_docx(source: Path) -> list[Block]:
     import docx
     from docx.table import Table
 
     try:
+        _check_docx(source)
         document = docx.Document(str(source))
         blocks: list[Block] = []
         for element in document.iter_inner_content():
             if isinstance(element, Table):
+                _check_table(element)
                 rows = [[_cell_runs(cell) for cell in row.cells] for row in element.rows]
                 if rows:
                     blocks.append(Block("table", rows=rows))
