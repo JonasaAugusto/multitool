@@ -208,6 +208,51 @@ def test_reviewed_command_is_the_executed_one(
     assert len(started) == 1
 
 
+@pytest.mark.parametrize(
+    "command,expected",
+    [
+        (
+            'Remove-Item -Recurse -Force "$env:USERPROFILE\\Documents"',
+            "verificação local encontrou",
+        ),
+        ("Re`move-Item x -r", "verificação local encontrou"),
+        ("programa-desconhecido", "NÃO AVALIADO"),
+    ],
+)
+def test_the_ai_alone_cannot_release_the_approval(
+    qtbot, make_page, fake_deepseek, started, command, expected
+):
+    page = make_page(deepseek_base_url=fake_deepseek.url, deepseek_api_key="chave-de-teste")
+    reply = {"risco": "baixo", "resumo": "<b>Limpa temporários.</b>", "motivos": []}
+    fake_deepseek.reply = json.dumps(reply)
+    _fill(page, command)
+    dialog = _open_dialog(qtbot, page)
+    assert expected in dialog.banner.text() and "risco baixo" in dialog.banner.text().lower()
+    assert dialog.acknowledge is not None and not dialog.approve.isEnabled()
+    assert dialog.local_check.toPlainText() and "<b>" in dialog.details.toPlainText()
+    dialog.approve.click()  # desabilitado: não faz nada
+    qtbot.keyClick(dialog, Qt.Key.Key_Return)
+    assert page.dialog is None and started == []
+
+    dialog = _open_dialog(qtbot, page)
+    dialog.acknowledge.setChecked(True)
+    assert dialog.approve.isEnabled()
+    dialog.acknowledge.setChecked(False)
+    assert not dialog.approve.isEnabled()
+    dialog.close()
+    assert page.dialog is None and started == []
+
+
+def test_local_alerts_appear_even_without_a_review(qtbot, make_page, started):
+    page = make_page()
+    _fill(page, "del /s x", "cmd")
+    dialog = _open_dialog(qtbot, page)
+    assert "NÃO HOUVE REVISÃO" in dialog.banner.text() and dialog.details is None
+    assert "Risco ALTO" in dialog.local_check.toPlainText()
+    dialog.reject()
+    assert started == []
+
+
 def test_denied_after_review(qtbot, make_page, fake_deepseek, started):
     page = make_page(deepseek_base_url=fake_deepseek.url, deepseek_api_key="chave-de-teste")
     fake_deepseek.reply = json.dumps({"risco": "baixo", "resumo": "ok", "motivos": []})
