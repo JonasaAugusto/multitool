@@ -53,9 +53,10 @@ class MinhaIA:
 
 
 async def main():
-    messages = logic.build_messages("Revise a documentação até sexta. E o logo?", date(2026, 1, 5))
+    text, today = "Revise a documentação até sexta. E o logo?", date(2026, 1, 5)
+    messages = logic.build_messages(text, today)
     try:
-        result = await logic.extract(MinhaIA(), None, messages)
+        result = await logic.extract(MinhaIA(), None, messages, text, today)
     except (logic.TaskError, AIError) as error:
         print("A extração falhou:", error)
         return
@@ -86,7 +87,7 @@ import os
 from featherbox_kit.deepseek import DeepSeekClient
 
 client = DeepSeekClient(lambda: os.environ.get("DEEPSEEK_API_KEY", ""))
-result = await logic.extract(client, None, messages)
+result = await logic.extract(client, None, messages, text, today)
 ```
 
 Pela linha de comando, com a DeepSeek e a chave na variável de ambiente `DEEPSEEK_API_KEY`:

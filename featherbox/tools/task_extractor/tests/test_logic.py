@@ -13,8 +13,18 @@ from .. import logic
 REPLY = json.dumps(
     {
         "tarefas": [
-            {"titulo": "Revisar documentação", "prioridade": "ALTA", "prazo": "2026-01-09"},
-            {"titulo": "=Atualizar logo", "prioridade": "urgentíssima", "prazo": None},
+            {
+                "titulo": "Revisar documentação",
+                "prioridade": "ALTA",
+                "prazo": "2026-01-09",
+                "trecho": "revise a documentação",
+            },
+            {
+                "titulo": "=Atualizar logo",
+                "prioridade": "urgentíssima",
+                "prazo": None,
+                "trecho": "Atualize o logo.",
+            },
         ],
         "duvidas": ["Qual logo?"],
     }
@@ -52,11 +62,11 @@ def test_rejects_bad_input(text):
 )
 def test_rejects_unexpected_reply(data):
     with pytest.raises(logic.TaskError):
-        logic.parse_extraction(data)
+        logic.parse_extraction(data, "")
 
 
 def test_parse_and_export():
-    result = logic.parse_extraction(json.loads(REPLY))
+    result = logic.parse_extraction(json.loads(REPLY), "")
     assert [t.priority for t in result.tasks] == ["alta", "média"]
     assert result.tasks[1].due == ""
     markdown = logic.export(result.tasks, "md").decode()
@@ -72,7 +82,7 @@ def test_parse_and_export():
 def test_extract_with_any_client():
     client = ChatOnly(REPLY, Usage(10, 5, 15))
     messages = logic.build_messages("revise a documentação")
-    result = asyncio.run(logic.extract(client, None, messages))
+    result = asyncio.run(logic.extract(client, None, messages, "a"))
     assert client.calls == [(messages, None, True, {})]
     assert result.usage == Usage(10, 5, 15)
     assert [t.title for t in result.tasks] == ["Revisar documentação", "=Atualizar logo"]
@@ -80,7 +90,7 @@ def test_extract_with_any_client():
 
 def test_extract_passes_the_model():
     client = ChatOnly(REPLY)
-    result = asyncio.run(logic.extract(client, "outro-modelo", logic.build_messages("a")))
+    result = asyncio.run(logic.extract(client, "outro-modelo", logic.build_messages("a"), "a"))
     assert client.calls[0][1] == "outro-modelo" and result.usage == Usage()
 
 
@@ -90,19 +100,21 @@ def test_extract_passes_the_model():
 )
 def test_extract_with_a_bad_reply(reply, error, expected):
     with pytest.raises(error, match=expected):
-        asyncio.run(logic.extract(ChatOnly(reply), None, logic.build_messages("a")))
+        asyncio.run(logic.extract(ChatOnly(reply), None, logic.build_messages("a"), "a"))
 
 
 def test_numbers_in_the_reply_are_kept():
-    result = logic.parse_extraction({"tarefas": [{"titulo": 42, "prazo": 2026}]})
+    result = logic.parse_extraction({"tarefas": [{"titulo": 42, "prazo": 2026}]}, "")
     assert (result.tasks[0].title, result.tasks[0].due) == ("42", "2026")
 
 
 @pytest.mark.parametrize("start", list("=+-@"))
 def test_csv_neutralizes_formulas(start):
-    task = logic.Task(f"{start}1", "alta", f"{start}2", f"{start}3", f"{start}4")
+    task = logic.Task(
+        f"{start}1", "alta", f"{start}2", f"{start}3", f"{start}4", f"{start}5", (f"{start}6",)
+    )
     row = logic.export([task], "csv").decode("utf-8-sig").splitlines()[1]
-    assert row == f"'{start}1;alta;'{start}2;'{start}3;'{start}4"
+    assert row == f"'{start}1;alta;'{start}2;'{start}3;'{start}4;'{start}5;'{start}6"
 
 
 def titles(count):
@@ -110,9 +122,9 @@ def titles(count):
 
 
 def test_no_task_is_cut_in_silence():
-    result = logic.parse_extraction(titles(250))
+    result = logic.parse_extraction(titles(250), "")
     assert len(result.tasks) == 250 and result.warnings == ()
-    result = logic.parse_extraction(titles(logic.MAX_TASKS + 7))
+    result = logic.parse_extraction(titles(logic.MAX_TASKS + 7), "")
     assert [result.tasks[0].title, result.tasks[-1].title] == ["Tarefa 0", "Tarefa 999"]
     assert "7 tarefas ficaram de fora" in result.warnings[0]
 
@@ -120,16 +132,16 @@ def test_no_task_is_cut_in_silence():
 def test_task_with_a_problem_stays_marked_among_the_good_ones():
     middle = {"titulo": " ", "detalhes": ["enviar o contrato", "duas vias"], "prazo": "2026-01-09"}
     data = {"tarefas": [{"titulo": "A"}, middle, "solta", None, {"titulo": "B"}]}
-    result = logic.parse_extraction(data)
+    result = logic.parse_extraction(data, "")
     assert [task.title for task in result.tasks] == ["A", "(sem título)", "B"]
     task = result.tasks[1]
     assert (task.details, task.due) == ("enviar o contrato; duas vias", "2026-01-09")
-    assert "tarefa sem título" in task.issues and not result.tasks[0].issues
+    assert "tarefa sem título" in task.issues and result.tasks[0].issues == (logic.NO_SOURCE,)
     assert "2 itens" in result.warnings[0] and "solta" in result.warnings[0]
 
 
 def test_unknown_priority_is_reported():
-    result = logic.parse_extraction({"tarefas": [{"titulo": "A", "prioridade": "urgente"}]})
+    result = logic.parse_extraction({"tarefas": [{"titulo": "A", "prioridade": "urgente"}]}, "")
     assert result.tasks[0].priority == "média" and "urgente" in result.tasks[0].issues[0]
 
 
@@ -151,6 +163,83 @@ def test_unknown_priority_is_reported():
 def test_deadline_is_checked(due, expected):
     today = date(2026, 1, 5)
     assert logic.check_due(due, today) == expected
-    task = logic.parse_extraction({"tarefas": [{"titulo": "A", "prazo": due}]}, today).tasks[0]
-    assert task.due == due and (expected in task.issues if expected else not task.issues)
+    data = {"tarefas": [{"titulo": "A", "prazo": due, "trecho": f"entregar {due}"}]}
+    task = logic.parse_extraction(data, f"Favor entregar {due}.", today).tasks[0]
+    assert task.due == due and task.issues == ((expected,) if expected else ())
     assert (logic.due_date(due) is None) == (expected not in ("", "prazo no passado") or not due)
+
+
+MESSAGE = """Oi 👋  Você consegue REVISAR a
+documentação   até sexta? O relatório é para 09/01.
+Ligar para a Ana. Depois, ligar para a Ana."""
+
+
+@pytest.mark.parametrize(
+    "quote,expected",
+    [
+        ("você consegue revisar a documentação até sexta?", "Você consegue REVISAR a"),
+        ("“O relatorio é para 09/01…”", "O relatório é para 09/01"),
+        ("Comprar passagens para Recife", None),
+        ("revisar a documentação ... 09/01", None),
+        ("relatóri", None),  # palavra pela metade
+        ("a", None),
+        ("", None),
+    ],
+)
+def test_locate(quote, expected):
+    span = logic.locate(MESSAGE, quote)
+    assert (span is None) == (expected is None)
+    if span:
+        assert MESSAGE[slice(*span)].startswith(expected)
+
+
+def test_locate_with_loose_accents_and_expanding_letters():
+    source = "İİ ﬁm … Revisa\u0303o\u200b do PRE\u0301DIO\u0301 agora"
+    span = logic.locate(source, "revisão do prédió")
+    assert source[slice(*span)] == "Revisa\u0303o\u200b do PRE\u0301DIO\u0301"
+
+
+def one(title, quote, due="", text=MESSAGE):
+    data = {"tarefas": [{"titulo": title, "trecho": quote, "prazo": due}]}
+    return logic.parse_extraction(data, text, date(2026, 1, 5)).tasks[0]
+
+
+def test_source_comes_from_the_message_and_never_from_the_reply():
+    task = one("Revisar", "você consegue revisar a documentação")
+    assert task.source == "Você consegue REVISAR a documentação" and task.issues == ()
+    assert "Trecho: “Você consegue" in logic.to_markdown([task])
+    fake = one("Pagar", "pague o boleto de R$ 900")
+    assert (fake.source, fake.span, fake.issues) == ("", None, (logic.NOT_FOUND,))
+    for fmt in logic.FORMATS:
+        text = logic.export([fake], fmt).decode("utf-8")
+        assert "boleto" not in text and logic.NOT_FOUND in text
+
+
+def test_same_task_asked_twice_points_to_both_places():
+    item = {"titulo": "Ligar", "trecho": "ligar para a Ana"}
+    first, second = logic.parse_extraction({"tarefas": [item, item]}, MESSAGE).tasks
+    assert first.span[1] < second.span[0] and MESSAGE[slice(*second.span)] == "ligar para a Ana"
+
+
+@pytest.mark.parametrize(
+    "quote,due,computed",
+    [
+        ("documentação até sexta?", "2026-01-09", True),
+        ("é para 09/01", "2026-01-09", False),
+        ("é para 09/01", "2027-01-09", True),  # sem o ano, é o próximo 9 de janeiro
+        ("é para 09/01", "2026-01-10", True),
+        ("trecho inventado", "2026-01-09", True),
+    ],
+)
+def test_deadline_not_written_in_the_message_asks_for_a_check(quote, due, computed):
+    issues = " ".join(one("A", quote, due).issues)
+    assert ("calculado a partir de 05/01/2026" in issues) == computed
+    assert ("sexta-feira" in issues) == (computed and due == "2026-01-09")
+
+
+@pytest.mark.parametrize(
+    "text", ["1º de março de 2026", "01 de mar", "1/3/26", "01.03.2026", "2026-03-01", "dia 1/3"]
+)
+def test_ways_of_writing_the_date(text):
+    assert one("A", f"entregar {text}", "2026-03-01", f"Favor entregar {text}, ok?").issues == ()
+    assert one("A", f"entregar {text}", "2026-03-02", f"Favor entregar {text}, ok?").issues

@@ -93,7 +93,8 @@ class TaskExtractorPage(ToolPage):
         if self.task is not None and not self.task.done():
             return
         try:
-            messages = logic.build_messages(self.text.toPlainText())
+            text = self.text.toPlainText()
+            messages = logic.build_messages(text)
             client = self.ctx.ai
             require_key(client)
         except (logic.TaskError, AIError) as error:
@@ -103,7 +104,7 @@ class TaskExtractorPage(ToolPage):
         self._set_busy(True)
         self.status.show_message("Lendo a mensagem com a DeepSeek…", "busy")
         self.task = self.ctx.run_async(
-            logic.extract(client, self.ctx.ai_model, messages), self._done, self._failed
+            logic.extract(client, self.ctx.ai_model, messages, text), self._done, self._failed
         )
 
     def _done(self, extraction: logic.Extraction) -> None:

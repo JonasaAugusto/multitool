@@ -12,7 +12,7 @@ from .. import cli, logic
 from .test_logic import REPLY, ChatOnly
 
 TEXT = "Revise a documentação.\nAtualize o logo."
-TASKS = logic.parse_extraction(json.loads(REPLY)).tasks
+TASKS = logic.parse_extraction(json.loads(REPLY), TEXT).tasks
 OUTPUT = logic.export(TASKS, "md")
 PACKAGE = cli.__name__.rpartition(".")[0]
 ROOT = Path(__file__).parents[PACKAGE.count(".") + 2]

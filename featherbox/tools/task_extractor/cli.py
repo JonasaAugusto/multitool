@@ -42,8 +42,11 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
     def action() -> None:
         # Antes do envio, para não gastar tokens com um resultado que não poderia ser gravado.
         cli.check_output(args)
-        messages = logic.build_messages(cli.read_text(args.arquivo), args.hoje)
-        result = asyncio.run(logic.extract(client_or_env(client), args.modelo, messages))
+        text = cli.read_text(args.arquivo)
+        messages = logic.build_messages(text, args.hoje)
+        result = asyncio.run(
+            logic.extract(client_or_env(client), args.modelo, messages, text, args.hoje)
+        )
         if args.uso:
             show_usage(result.usage)
         if result.questions:
