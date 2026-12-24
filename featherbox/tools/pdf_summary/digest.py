@@ -25,12 +25,12 @@ from .logic import MAX_FOCUS_CHARS, SECTIONS, SummaryError
 from .pages import Document
 from .proof import (
     Point,
+    Sent,
     check_point,
     place,
     read_points,
     reading_warnings,
     strip_marks,
-    text_of,
 )
 
 MAX_POINTS = 60  # por parte
@@ -265,13 +265,14 @@ def assemble(request: Request) -> Digest:
 
 def _part(part: Part, reply: Reply, document: Document) -> PartDigest:
     block, notes = part.block, []
-    points = [check_point(item, document, block.pages) for item in reply.points[:MAX_POINTS]]
+    sent = Sent(document, block.pages)
+    points = [check_point(item, sent) for item in reply.points[:MAX_POINTS]]
     good = tuple(replace(p, kind=_kind(p.kind)) for p in points if p is not None)
     if unread := len(reply.points) - len(good):
         notes.append(f"pontos ilegíveis ou a mais: {unread}")
     if not reply.summary:
         notes.append("a IA não escreveu o resumo desta parte")
-    if numbers := unsupported_numbers(reply.summary, text_of(document, block.pages)):
+    if numbers := unsupported_numbers(reply.summary, sent.text):
         notes.append(f"número do resumo que não está no documento: {', '.join(numbers)}")
     return PartDigest(
         block.number,

@@ -1,7 +1,9 @@
+import time
+
 import pytest
 
 from ..pages import Document, PageText
-from ..proof import check_citation, check_point, ranges, reading_warnings
+from ..proof import Sent, check_citation, check_point, ranges, reading_warnings
 from .test_blocks import make_document
 
 DOCUMENT = make_document(
@@ -14,12 +16,12 @@ ALL = frozenset((1, 2, 3, 4))
 
 
 def cite(page, quote, sent=ALL, document=DOCUMENT):
-    return check_citation({"pagina": page, "trecho": quote}, document, sent)
+    return check_citation({"pagina": page, "trecho": quote}, Sent(document, sent))
 
 
 def point(text, *citations, document=DOCUMENT, sent=ALL):
     raw = [{"pagina": page, "trecho": quote} for page, quote in citations]
-    return check_point({"texto": text, "citacoes": raw}, document, sent)
+    return check_point({"texto": text, "citacoes": raw}, Sent(document, sent))
 
 
 def test_true_quote_is_proven_as_written_in_the_document():
@@ -33,7 +35,7 @@ def test_wrong_page_is_corrected_only_when_there_is_one_candidate():
     found = cite(1, "A multa por atraso é de R$ 500,00")
     assert found.ok and found.page == 2 and "página 1" in found.note and "página 2" in found.note
     lost = cite(1, "Texto repetido em duas páginas")
-    assert not lost.ok and "páginas 3 a 4" in lost.note
+    assert not lost.ok and "página 3 e página 4" in lost.note
     assert cite(None, "A multa por atraso é de R$ 500,00").page == 2
 
 
@@ -90,8 +92,32 @@ def test_text_without_pages_cites_the_part():
 
 @pytest.mark.parametrize("item", [None, "texto", {}, {"texto": ["a"]}, {"texto": " "}])
 def test_unreadable_points(item):
-    assert check_point(item, DOCUMENT, ALL) is None
+    assert check_point(item, Sent(DOCUMENT, ALL)) is None
 
 
 def test_ranges():
     assert ranges([3, 1, 2, 7, 1500]) == "1 a 3, 7, 1.500"
+
+
+def test_quote_repeated_around_the_cited_page():
+    text = "Texto repetido em várias páginas aqui."
+    document = make_document(text, "outra", f"{text} {'x ' * 500}", "outra", text)
+    for page in (1, 3, 5):
+        found = cite(page, "Texto repetido em várias páginas", {1, 2, 3, 4, 5}, document)
+        assert found.ok and found.page == page and found.note == ""
+    assert not cite(2, "Texto repetido em várias páginas", {1, 2, 3, 4, 5}, document).ok
+
+
+def test_quote_does_not_cross_pages_nor_inherit_a_negation():
+    document = make_document("A multa não", "será devida em nenhum caso previsto")
+    assert not cite(1, "A multa não será devida em nenhum caso", {1, 2}, document).ok
+    assert cite(2, "será devida em nenhum caso", {1, 2}, document).ok
+
+
+def test_many_false_quotes_are_checked_fast():
+    document = make_document(*["Texto comum de contrato, sem nada demais. " * 40] * 35)
+    sent = Sent(document, range(1, 36))
+    start = time.perf_counter()
+    for number in range(300):
+        assert not check_citation({"pagina": 3, "trecho": f"trecho inventado {number}"}, sent).ok
+    assert time.perf_counter() - start < 5

@@ -6,19 +6,21 @@ Achar o trecho prova que ele está na página, não que a IA o interpretou certo
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from typing import Any
 
 from featherbox_kit.outgoing import Outgoing
 from featherbox_kit.prompts import as_text
-from featherbox_kit.quotes import MIN_CHARS, find_quote, unsupported_numbers
+from featherbox_kit.quotes import MIN_CHARS, Match, find_quote, unsupported_numbers
 
 from .blocks import Frame
-from .pages import Document
+from .pages import Document, PageText
 
 MAX_CITATIONS = 5  # por ponto
 NO_PROOF = "sem trecho que comprove"
+_WALL = "\n\ue000\n"  # entre páginas: nenhum trecho passa de uma para a outra
 _ODD_MARK = "dado_estranho"
 _MARKER = re.compile(r"\[\[[A-Z][A-Z0-9_]*-[^\[\]\s]*\]\]")
 
@@ -108,21 +110,21 @@ def _citations(item: dict[str, Any]) -> list[dict[str, Any]]:
     return [c for c in raw if isinstance(c, dict)] if isinstance(raw, list) else []
 
 
-def check_point(item: Any, document: Document, sent: Collection[int]) -> Point | None:
+def check_point(item: Any, sent: Sent) -> Point | None:
     """Confere o ponto nas páginas enviadas. None se não houver texto a mostrar."""
     text = " ".join(as_text(item.get("texto")).split()) if isinstance(item, dict) else ""
     if not text:
         return None
     raw = _citations(item)
-    citations = tuple(check_citation(c, document, sent) for c in raw[:MAX_CITATIONS])
+    citations = tuple(check_citation(c, sent) for c in raw[:MAX_CITATIONS])
     good = [citation for citation in citations if citation.ok]
     notes = [] if good else [NO_PROOF]
     if good:
         numbers = unsupported_numbers(text, "\n".join(citation.quote for citation in good))
         where = "no trecho"
     else:
-        numbers = unsupported_numbers(text, text_of(document, sent))
-        where = "nas páginas enviadas" if document.paged else "no texto enviado"
+        numbers = unsupported_numbers(text, sent.text)
+        where = "nas páginas enviadas" if sent.paged else "no texto enviado"
     if numbers:
         notes.append(f"número que não está {where}: {', '.join(numbers)}")
     if item.get(_ODD_MARK):
@@ -132,47 +134,69 @@ def check_point(item: Any, document: Document, sent: Collection[int]) -> Point |
     return Point(text, citations, bool(good), tuple(notes), as_text(item.get("tipo")))
 
 
-def text_of(document: Document, numbers: Collection[int]) -> str:
-    return "\n".join(page.text for page in document.pages if page.number in numbers)
+class Sent:
+    """As páginas enviadas num texto só, para procurar cada trecho uma vez e não por página."""
+
+    def __init__(self, document: Document, numbers: Collection[int]) -> None:
+        self.paged = document.paged
+        self.pages = [page for page in document.pages if page.number in numbers]
+        self.starts: list[int] = []
+        size = 0
+        for page in self.pages:
+            self.starts.append(size)
+            size += len(page.text) + len(_WALL)
+        self.text = _WALL.join(page.text for page in self.pages)
+        self._index = {page.number: index for index, page in enumerate(self.pages)}
+
+    def page_at(self, position: int) -> PageText:
+        return self.pages[bisect_right(self.starts, position) - 1]
+
+    def find(self, quote: str, claimed: int) -> list[tuple[PageText, Match]]:
+        """Onde o trecho está: só a página citada, se for nela; senão, a primeira e a última."""
+        first = find_quote(self.text, quote)
+        if first is None:
+            return []
+        last = find_quote(self.text, quote, near=len(self.text)) or first
+        hits = [(self.page_at(hit.start), hit) for hit in (first, last)]
+        index = self._index.get(claimed)
+        for page, hit in hits:
+            if page.number == claimed:
+                return [(page, hit)]
+        if hits[0][0] is hits[1][0]:
+            return hits[:1]
+        if index is not None and hits[0][0].number < claimed < hits[1][0].number:
+            page = self.pages[index]
+            if hit := find_quote(page.text, quote):
+                return [(page, hit)]
+        return hits
 
 
-def check_citation(raw: dict[str, Any], document: Document, sent: Collection[int]) -> Citation:
+def check_citation(raw: dict[str, Any], sent: Sent) -> Citation:
     """Procura o trecho na página citada e, se não estiver nela, nas outras enviadas."""
     claimed = _page_number(raw.get("pagina", raw.get("parte")))
     quote = " ".join(as_text(raw.get("trecho")).split())
-    pages = {page.number: page for page in document.pages if page.number in sent}
+    said = place(sent.paged, [claimed]) if claimed else ""
 
     def refused(note: str) -> Citation:
-        where = place(document.paged, [claimed]) if claimed else ""
-        return Citation(claimed, quote, False, note, where)
+        return Citation(claimed, quote, False, note, said)
 
     if sum(map(str.isalnum, quote)) < MIN_CHARS:
         return refused("trecho curto demais para conferir" if quote else "sem trecho")
-    note = ""
-    page = pages.get(claimed)
-    match = find_quote(page.text, quote) if page else None
-    if match is None:
-        found = [
-            (other, hit)
-            for other in pages.values()
-            if other is not page and (hit := find_quote(other.text, quote))
-        ]
-        if len(found) > 1:
-            return refused(
-                f"não está onde a IA disse e aparece em mais de um lugar: "
-                f"{place(document.paged, [other.number for other, _ in found])}"
-            )
-        if not found:
-            if page is None and claimed:
-                return refused(f"{place(document.paged, [claimed])} não foi enviada à IA")
-            return refused("trecho não encontrado")
-        ((page, match),) = found
-        said = place(document.paged, [claimed]) if claimed else "nenhum lugar"
-        note = f"a IA citou {said}; o trecho está na {place(document.paged, [page.number])}"
+    found = sent.find(quote, claimed)
+    if not found:
+        if claimed and all(page.number != claimed for page in sent.pages):
+            return refused(f"{said} não foi enviada à IA")
+        return refused("trecho não encontrado")
+    if len(found) > 1:
+        places = " e ".join(place(sent.paged, [page.number]) for page, _ in found)
+        return refused(f"não está onde a IA disse e aparece em mais de um lugar, como {places}")
+    ((page, match),) = found
+    where, notes = place(sent.paged, [page.number]), []
+    if page.number != claimed:
+        notes.append(f"a IA citou {said or 'nenhum lugar'}; o trecho está na {where}")
     if page.origin == "ocr":
-        ocr = "conferido com o texto reconhecido da imagem, que pode ter erro"
-        note = f"{note}; {ocr}" if note else ocr
-    return Citation(page.number, match.text, True, note, place(document.paged, [page.number]))
+        notes.append("conferido com o texto reconhecido da imagem, que pode ter erro")
+    return Citation(page.number, match.text, True, "; ".join(notes), where)
 
 
 def _page_number(value: Any) -> int:
