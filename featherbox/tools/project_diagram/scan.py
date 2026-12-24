@@ -55,20 +55,24 @@ class Rule:
         return bool(self.regex.fullmatch(relative[len(self.base) :]))
 
 
-def _translate(pattern: str) -> str:
+_STAR, _DEEP = "*", "**"  # marcas na lista de pedaços; os demais já são expressão regular
+MAX_DEEP = 2  # "**" por regra, contando o início livre de uma regra sem barra
+
+
+def _pieces(pattern: str) -> list[str]:
     result, index = [], 0
     while index < len(pattern):
         char = pattern[index]
         if pattern.startswith("**/", index):
-            result.append("(?:.*/)?")
+            result += [_DEEP, "(?:.*/)?"]
             index += 3
             continue
         if pattern.startswith("**", index):
-            result.append(".*")
+            result += [_DEEP, ".*"]
             index += 2
             continue
         if char == "*":
-            result.append("[^/]*")
+            result.append(_STAR)
         elif char == "?":
             result.append("[^/]")
         elif char == "[" and (end := pattern.find("]", index + 2)) > 0:
@@ -83,11 +87,41 @@ def _translate(pattern: str) -> str:
         else:
             result.append(re.escape(char))
         index += 1
+    return result
+
+
+def _translate(pattern: str, deep: int = 0) -> str | None:
+    """Expressão regular da regra, ou None quando ela tem "**" demais.
+
+    Vários "*" no mesmo nome fariam a busca testar todas as divisões possíveis, e uma regra hostil
+    travaria o programa. Aqui cada "*" seguido de outro para na primeira posição que serve e não
+    volta atrás, o que dá o mesmo resultado. O "**" não tem essa saída: por isso o limite.
+    """
+    pieces = _pieces(pattern)
+    if deep + pieces.count(_DEEP) > MAX_DEEP:
+        return None
+    result, index = [], 0
+    while index < len(pieces):
+        piece = pieces[index]
+        index += 1
+        if piece == _DEEP:
+            continue
+        if piece != _STAR:
+            result.append(piece)
+            continue
+        fixed = []
+        while index < len(pieces) and pieces[index] not in (_STAR, _DEEP) and pieces[index] != "/":
+            fixed.append(pieces[index])
+            index += 1
+        if index < len(pieces) and pieces[index] == _STAR:
+            result.append(f"(?>[^/]*?{''.join(fixed)})")
+        else:
+            result.append(f"[^/]*{''.join(fixed)}")
     return "".join(result)
 
 
 def parse_rules(lines: Iterable[str], base: str = "") -> list[Rule]:
-    """Subconjunto das regras do .gitignore: !, /, *, ?, [..] e **."""
+    """Subconjunto das regras do .gitignore: !, /, *, ?, [..] e **. As demais são ignoradas."""
     rules = []
     for line in lines:
         line = line.rstrip("\r\n").rstrip()
@@ -102,7 +136,9 @@ def parse_rules(lines: Iterable[str], base: str = "") -> list[Rule]:
         line = line.lstrip("/")
         if not line:
             continue
-        body = _translate(line)
+        body = _translate(line, deep=not anchored)
+        if body is None:
+            continue
         if not anchored:
             body = "(?:.*/)?" + body
         try:
