@@ -30,7 +30,8 @@ A coluna **Conferir** diz, em palavras, o que não bateu. Nada do que a IA devol
 - **Tarefa sem título**, prioridade desconhecida e dado mascarado que a IA alterou ficam marcados.
 - **Texto longo:** o fim de cada parte volta no começo da seguinte. A tarefa que veio nas duas é
   juntada; na dúvida, ficam as duas, com aviso. Uma parte sem resposta, ou com a resposta cortada, deixa
-  a lista marcada como incompleta, e dá para pedir só o que faltou.
+  a lista marcada como incompleta, e dá para pedir só o que faltou. As novas entram no lugar delas, na
+  ordem do texto; o que você editou, conferiu, desmarcou, excluiu ou criou fica como está.
 - Acima de 1.000 tarefas, um aviso diz quantas ficaram de fora.
 
 A ferramenta não sabe se a IA deixou de citar uma tarefa: compare com a mensagem.
@@ -40,7 +41,12 @@ A ferramenta não sabe se a IA deixou de citar uma tarefa: compare com a mensage
 Cada tarefa com data vira um evento de dia inteiro, que não ocupa a agenda, sem alarme nem convidado.
 O dia vale igual em qualquer fuso; o arquivo se declara do fuso de São Paulo. Tarefa sem data não
 ganha uma: fica fora do arquivo, e a tela diz quais. O que ainda falta conferir vai na descrição.
-Exportar de novo a mesma tarefa mantém o identificador; se ela mudou, o calendário a vê como outra.
+
+Cada tarefa tem um identificador (`UID`) que não muda quando você edita título, prazo ou prioridade; a
+cada mudança, `SEQUENCE` aumenta, e `DTSTAMP` traz a hora da exportação. Pela norma, é assim que se diz
+"nova versão do mesmo evento". Nem todo calendário segue isso ao importar um arquivo: alguns criam outro
+evento ou ignoram o arquivo. O que não é garantido: tarefa retirada daqui não é apagada de lá; e uma
+extração nova, em que a contagem recomeça e a IA pode dar outro título, pode gerar eventos novos.
 
 ## Exemplo
 
@@ -121,7 +127,8 @@ e `ics.to_ics(tarefas, now=...)`, os do calendário e as tarefas que ficaram for
 Cada `Task` tem `source` (o trecho, só se foi encontrado), `span` (onde ele está) e `issues` (o que
 conferir). Avisos gerais vêm em `result.warnings`. Se `result.missing` não estiver vazio, a lista está
 incompleta: passe o mesmo dicionário em `received=` nas duas chamadas de `extract` e a segunda pede só
-as partes que faltaram.
+as partes que faltaram. Se a pessoa já mexeu na lista, `rows.start` e `rows.complete` põem as novas no
+lugar sem tocar no que ela fez. Mude uma tarefa com `logic.edit`, que mantém `uid` e avança `revision`.
 
 O segundo argumento de `extract` é o nome do modelo; `None` usa o padrão do cliente. Entrada vazia
 ou grande demais levanta `TaskError` já em `prepare`, antes de qualquer envio. Uma resposta
