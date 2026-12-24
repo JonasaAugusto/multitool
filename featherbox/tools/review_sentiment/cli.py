@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -13,6 +14,7 @@ from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError, Usage
 from featherbox_kit.ai_cost import describe
 from featherbox_kit.cli_ai import (
+    URL_VARIABLE,
     add_ai,
     add_preview,
     client_or_env,
@@ -98,6 +100,15 @@ def _open(args: argparse.Namespace) -> table.Selection:
     return source
 
 
+def _priced_model(args: argparse.Namespace, client: AIClient | None) -> str | None:
+    """O modelo que será cobrado, se der para saber: outro cliente ou endereço tem outro preço."""
+    if args.modelo or client is not None or os.environ.get(URL_VARIABLE, "").strip():
+        return args.modelo
+    from featherbox_kit.deepseek import DeepSeekModel  # só aqui: --help não carrega httpx
+
+    return DeepSeekModel.FLASH.value
+
+
 def _announce(request: logic.Request, model: str | None) -> None:
     tokens = logic.preview(request).tokens
     _warn(
@@ -113,9 +124,9 @@ def _cost(tokens: int, model: str | None) -> None:
 
 
 def _send(
-    client: AIClient, args: argparse.Namespace, request: logic.Request, keep: Callable
+    client: AIClient, args: argparse.Namespace, request: logic.Request, keep: Callable, priced: Any
 ) -> logic.Report:
-    _announce(request, args.modelo)
+    _announce(request, priced)
 
     def progress(number: int, total: int) -> None:
         if total > 1:
@@ -157,17 +168,19 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
         else:
             content = source.reviews if source else cli.read_text(args.arquivo)
             request = logic.prepare(content, personal=personal)
+        priced = _priced_model(args, client)
         if args.ver_envio:
             shown = logic.preview(request)
             show_sending(shown)
-            _cost(shown.tokens, args.modelo)
+            _cost(shown.tokens, priced)
             return 0
         ready = client_or_env(client)
         stopped = False
         try:
-            report = _send(ready, args, request, arrived.append)
+            report = _send(ready, args, request, arrived.append, priced)
             if args.completar and report.missing and not report.stopped:
-                _send(ready, args, logic.complete(report, personal=personal), arrived.append)
+                rest = logic.complete(report, personal=personal)
+                _send(ready, args, rest, arrived.append, priced)
         except KeyboardInterrupt:
             if not arrived:
                 raise
@@ -184,7 +197,7 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
         if report.open_summary:
             _warn("Resumo geral com IA, opcional: grave com --formato json e use --resumir.")
         if args.uso:
-            show_usage(report.usage, args.modelo)
+            show_usage(report.usage, priced)
         return cli.fail("cancelado; o que já havia chegado foi entregue.") if stopped else 0
 
     return cli.run(action, logic.InputError, AIError)

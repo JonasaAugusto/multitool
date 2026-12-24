@@ -181,9 +181,20 @@ def test_preview_shows_what_would_go_and_sends_nothing(tmp_path, capsys, monkeyp
     assert [messages[1]["content"] for messages in client.sent] == [out]
 
 
-def test_preview_needs_no_key(source, capsys):
+def test_preview_needs_no_key_and_knows_the_default_price(source, capsys, monkeypatch):
     assert cli.main([source, "--ver-envio"]) == 0
-    assert "[1] Entrega rápida" in capsys.readouterr().out
+    out, err = capsys.readouterr()
+    assert "[1] Entrega rápida" in out and "Custo da entrada: " in err
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "http://127.0.0.1:9")
+    assert cli.main([source, "--ver-envio"]) == 0
+    assert "Custo" not in capsys.readouterr().err, "outro endereço pode ter outro preço"
+
+
+def test_default_price_is_shown_before_sending(source, client, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "client_or_env", lambda given: client)
+    assert cli.main([source, "--uso"]) == 0
+    err = capsys.readouterr().err
+    assert err.index("Custo da entrada: ") < err.index("Tokens: ") < err.index("Custo: ")
 
 
 def test_columns_by_number_and_without_header(tmp_path, capsysbinary):
