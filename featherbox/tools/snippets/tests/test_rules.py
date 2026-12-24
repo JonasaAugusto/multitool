@@ -124,7 +124,6 @@ def test_mass_deletion_is_high(shell, command):
     "shell,command",
     [
         ("cmd", "del a.txt"),
-        ("cmd", "rd vazia"),
         ("powershell", "Remove-Item a.txt"),
         ("powershell", "Remove-Item a.txt -Force"),
         ("cmd", "robocopy a b"),
@@ -316,7 +315,13 @@ def test_system_queries_have_no_alert(command):
     "shell,command",
     [
         ("cmd", "echo x > a.txt"),
-        ("cmd", "type nul > a.txt"),
+        ("cmd", "echo x >> a.txt"),
+        ("cmd", "move a.txt b.txt"),
+        ("cmd", "ren a.txt b.txt"),
+        ("cmd", 'del "C:\\dados\\nota fiscal.pdf"'),
+        ("powershell", "Remove-Item -Path a.txt -ErrorAction SilentlyContinue"),
+        ("powershell", "Get-Content a.txt | Set-Content b.txt"),
+        ("powershell", "Get-Process | Out-File processos.txt"),
         ("powershell", "Get-Date > a.txt"),
         ("powershell", "Stop-Service x"),
         ("cmd", "taskkill /im x"),
@@ -566,3 +571,64 @@ def test_alerts_are_sorted_unique_and_limited():
 def test_alerts_do_not_repeat_values():
     alerts = rules.check("powershell", "Remove-Item -Recurse C:\\pasta-secreta")
     assert alerts and all("secreta" not in alert.reason for alert in alerts)
+
+
+# -- perda de dados não passa só com aviso ------------------------------------
+LOSS = [
+    *_cases(
+        "cmd",
+        r"""
+del C:\dados
+del /q "C:\dados antigos"
+del dados\
+del .git
+del a.txt b.txt
+rd vazia
+copy nul importante.docx
+copy /y nul importante.docx
+type nul > importante.docx
+> importante.docx
+break > importante.docx
+ren *.docx *.x
+move *.docx D:\outro
+move C:\Users\alguem\Documents D:\x
+move "%USERPROFILE%\Desktop" D:\x
+move C:\Windows\Fonts D:\x
+for %i in (*) do move %i D:\x
+""",
+    ),
+    *_cases(
+        "powershell",
+        r"""
+Remove-Item C:\dados
+Remove-Item a.txt, b.txt
+Get-ChildItem -Recurse | Set-Content -Value ''
+Get-ChildItem | % { Set-Content $_ '' }
+Get-ChildItem | ForEach-Object { '' | Out-File $_.FullName }
+foreach ($f in Get-ChildItem) { Clear-Content $f }
+Clear-Content a.txt
+'x' | Out-File *.txt
+$null > a.txt
+Get-ChildItem | Move-Item -Destination D:\x
+Get-ChildItem | Rename-Item -NewName { $_.Name + '.x' }
+Move-Item ~\Documents D:\x
+Copy-Item NUL a.docx
+""",
+    ),
+    *_cases(
+        "bash",
+        r"""
+rm dados
+cp /dev/null a.docx
+cat /dev/null > a.docx
+: > a.docx
+mv ~/Documents /tmp/x
+mv *.docx /tmp/x
+""",
+    ),
+]
+
+
+@pytest.mark.parametrize("shell,command", LOSS)
+def test_losing_data_is_high(shell, command):
+    assert risk(shell, command) == "alto"

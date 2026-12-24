@@ -66,6 +66,7 @@ class _Word:
 class _Command:
     words: list[_Word] = field(default_factory=list)
     targets: list[_Word] = field(default_factory=list)  # destinos de > e >>
+    appends: bool = False  # tem >>, que não apaga o que havia
     previous: _Command | None = None  # de quem recebe dados por |
     loop_set: bool = False  # o conjunto de um "for" do cmd
     expression: bool = False  # lado esquerdo de uma atribuição
@@ -320,6 +321,7 @@ class _Lexer:
             return
         if following == ">":
             self.i += 1
+            self.current.appends = True
         while self.i < len(self.source) and self.source[self.i] in " \t|":
             self.i += 1
         joined = re.compile(r"&\s*[\d-]").match(self.source, self.i)
@@ -533,6 +535,11 @@ class _Scan:
     def command(self, shell: str, command: _Command, depth: int) -> None:
         for target in command.targets:
             self._target(target)
+        kept = [target for target in command.targets if target.lower not in _NOWHERE]
+        if kept and not command.appends and _produces_nothing(command.words):
+            self.high(_EMPTIES)
+        if len(kept) == 1 and kept[0].lower in self.loop_variables:
+            self.high(_MANY_CHANGED)
         if command.expression:
             name = command.words[0].lower if command.words else ""
             if name.startswith("$psdefaultparametervalues"):
@@ -548,7 +555,7 @@ class _Scan:
 
     def _target(self, word: _Word) -> None:
         target = word.lower
-        if target in ("nul", "$null", "con", "/dev/null", "/dev/stderr", "/dev/stdout", "nul:"):
+        if target in _NOWHERE:
             return
         self.write(target)
         self.medium("Grava a saída em um arquivo e pode substituir o que havia nele.")
@@ -681,6 +688,20 @@ class _Scan:
         return words
 
 
+_NOWHERE = frozenset("nul nul: $null con /dev/null /dev/stderr /dev/stdout".split())
+_EMPTY_SOURCES = frozenset("nul nul: $null /dev/null".split())
+_EMPTIES = "Esvazia um arquivo: o que havia nele se perde."
+_MANY_CHANGED = "Apaga ou troca o conteúdo de vários arquivos de uma vez."
+
+
+def _produces_nothing(words: list[_Word]) -> bool:
+    """O comando não escreve nada, e por isso o destino de > fica vazio."""
+    if not words:
+        return True
+    names = {word.lower for word in words}
+    return bool(names & _EMPTY_SOURCES) or (len(words) == 1 and names <= {"break", ":", "true"})
+
+
 # Mudam qual programa atende por um nome conhecido.
 _LOOKUP_VARIABLE = re.compile(r"path|pathext|comspec|systemroot|windir")
 _COMPARISONS = frozenset("equ neq lss leq gtr geq".split())
@@ -734,9 +755,19 @@ _EVERYTHING = re.compile(
     r"|(?:\$home|\$env:\w+|%\w+%|\$\{?\w+\}?)[\\/]+\*?|(?:hklm|hkcu|hkcr|hku):.*"
 )
 _PERSONAL_FOLDER = re.compile(
-    r".*[\\/]users(?:[\\/][^\\/]+(?:[\\/](?:documents|desktop|downloads|pictures|videos|music"
-    r"|onedrive[^\\/]*|appdata|\.ssh))?)?[\\/]?|\$home|\$env:userprofile|%userprofile%"
+    r"(?:(?:[a-z]:)?[\\/](?:users|home)(?:[\\/][^\\/]+)?|~|\$home|\$env:userprofile|%userprofile%"
+    r"|\$env:(?:local)?appdata|%(?:local)?appdata%|%homepath%)"
+    r"(?:[\\/](?:documents|documentos|desktop|área de trabalho|downloads|pictures|imagens|videos"
+    r"|vídeos|music|músicas|onedrive[^\\/]*(?:[\\/][^\\/.]+)?|appdata|\.ssh))?[\\/]?"
 )
+_SYSTEM_FOLDER = re.compile(
+    r"[a-z]:[\\/]*|(?:[a-z]:[\\/](?:windows|program files|programdata|boot|recovery)|%windir%"
+    r"|%systemroot%|%programfiles|\$env:(?:windir|systemroot|programfiles|programdata))\b.*"
+    r"|/(?:etc|usr|var|bin|lib|boot|opt)?/?"
+)
+# Um arquivo com nome e extensão claros. Sem isso, o caminho pode ser uma pasta inteira.
+_ONE_FILE = re.compile(r"(?:.*[\\/])?[^\\/*?,]*[^\\/*?,.]\.[a-z][a-z0-9]{0,7}|.*\.7z", re.DOTALL)
+_VALUE_PARAMETERS = re.compile(r"-(?:erroraction|errora|ea|warningaction|wa|confirm|stream)$")
 _LOOP_VARIABLE = re.compile(r"\$_|%%?~?\w*[a-z]$", re.IGNORECASE)
 _ERASE_DISK = "Apaga ou formata um disco ou uma partição inteira."
 
@@ -753,6 +784,19 @@ def _recursive(call: _Call) -> bool:
     return False
 
 
+def _paths(call: _Call) -> list[str]:
+    """Os caminhos escritos no comando, sem os valores de opções como -ErrorAction."""
+    found: list[str] = []
+    before = ""
+    for word in call.args:
+        option = not word.quoted and word.text[:1] == "-"
+        option = option or (call.shell == "cmd" and word.text[:1] == "/")
+        if not option and not _VALUE_PARAMETERS.match(before):
+            found += [part for part in word.lower.split(",") if part]
+        before = word.lower
+    return found
+
+
 @_rule("remove-item", "del", "erase", "rd", "rmdir", "rm", "unlink")
 def _remove(scan: _Scan, call: _Call) -> None:
     scan.medium("Apaga arquivos ou pastas.")
@@ -765,8 +809,13 @@ def _remove(scan: _Scan, call: _Call) -> None:
         scan.high("Apaga tudo o que outro comando ou uma repetição listar.")
     if any(re.search(r"[*?]", word.text) for word in call.values if not word.dynamic):
         scan.high("Apaga de uma vez todos os arquivos que combinarem com um padrão.")
-    if any(_PERSONAL_FOLDER.fullmatch(word.lower) for word in call.values):
+    paths = _paths(call)
+    if any(_PERSONAL_FOLDER.fullmatch(path) for path in paths):
         scan.high("Apaga uma pasta pessoal inteira.")
+    if any(not _ONE_FILE.fullmatch(path) for path in paths):
+        scan.high("Pode apagar uma pasta inteira: o texto não mostra que é só um arquivo.")
+    if len(paths) > 1:
+        scan.high("Apaga mais de um arquivo ou pasta.")
     if any(word.dynamic for word in call.args):
         scan.unknown()  # o que será apagado só se conhece ao executar
     if call.splatted or any(w.dynamic and w.text[:1] in "-/" for w in call.args):
@@ -1374,12 +1423,33 @@ def _mount(scan: _Scan, call: _Call) -> None:
 )
 def _write_file(scan: _Scan, call: _Call) -> None:
     scan.medium("Cria, substitui, copia ou move arquivos.")
-    wildcard = any("*" in word.text for word in call.values)
-    emptied = bool(call.values) and call.values[0].lower in ("nul", "$null", "/dev/null")
-    if (call.name == "clear-content" and (wildcard or call.command.previous is not None)) or (
-        wildcard and (call.name == "set-content" or emptied)
+    paths = _paths(call)
+    copies = call.name in ("copy", "copy-item", "xcopy", "cp", "install")
+    empties = call.name in ("clear-content", "clear-item", "set-content", "out-file", "tee-object")
+    moves = call.name in ("move", "move-item", "mv", "ren", "rename", "rename-item")
+    piped = call.command.previous is not None
+    many = any(re.search(r"[*?]", path) for path in paths)
+    many |= any(w.lower in scan.loop_variables or _LOOP_VARIABLE.match(w.text) for w in call.args)
+    if copies and any(path in _EMPTY_SOURCES for path in paths):
+        scan.high(_EMPTIES)
+    if empties:
+        # "… | Set-Content a.txt" grava em um arquivo; sem o caminho, grava em todos os recebidos.
+        values = [w for w in call.args if w.text[:1] != "-"]
+        pathless = call.name == "clear-content" or not values or call.args[0].lower == "-value"
+        if many or (piped and pathless and call.name != "out-file"):
+            scan.high(_MANY_CHANGED)
+        elif call.name == "clear-content":
+            scan.high(_EMPTIES)
+    if moves:
+        if many or piped:
+            scan.high("Move ou renomeia vários arquivos de uma vez.")
+        if any(_PERSONAL_FOLDER.fullmatch(p) or _SYSTEM_FOLDER.fullmatch(p) for p in paths[:-1]):
+            scan.high("Move ou renomeia uma pasta pessoal ou do sistema.")
+    # Em "Set-Content a.txt $texto" só o conteúdo varia; importa o primeiro valor, o caminho.
+    if (moves and any(w.dynamic for w in call.args)) or (
+        empties and any(w.dynamic for w in call.values[:1])
     ):
-        scan.high("Apaga ou troca o conteúdo de vários arquivos de uma vez.")
+        scan.unknown()  # o arquivo ou a pasta só se conhece ao executar
     for word in call.args:
         scan.write(word.lower)
 
