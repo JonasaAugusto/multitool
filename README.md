@@ -20,11 +20,12 @@ Projeto pessoal e de portfólio, sob licença MIT.
 - Configurações guardadas no DuckDB; temas Fluent e Material, claro e escuro.
 - Backup cifrado no Google Drive ou em arquivo.
 
-### Ferramentas (41)
+### Ferramentas (42)
 
 "Precisa de" lista o que não vem com o app. **DeepSeek** significa chave própria, internet e envio
 do conteúdo à DeepSeek, sempre por clique. Cada pasta em `featherbox/tools/` tem o seu README com
-formatos, limites e privacidade. Duas ainda não estão nas tabelas: cortar vídeo e queimar legenda.
+formatos, limites e privacidade. Três ainda não estão nas tabelas: aumentar resolução, cortar vídeo e
+queimar legenda.
 
 #### Segurança
 
@@ -172,7 +173,7 @@ A pasta criada funciona sem o Featherbox: traz a ferramenta, só as partes usada
 `featherbox_kit`, os requisitos, as licenças e um README com exemplo. A lógica e a linha de comando
 dispensam o PySide6, a tela é opcional e, nas ferramentas com IA, dá para usar outro fornecedor.
 
-Vale para as 41; o nome é o da pasta em `featherbox/tools/`. Na pasta exportada, com o
+Vale para as 42; o nome é o da pasta em `featherbox/tools/`. Na pasta exportada, com o
 `requirements.txt` instalado (e o `requirements-tela.txt`, para a tela):
 
 ```powershell
