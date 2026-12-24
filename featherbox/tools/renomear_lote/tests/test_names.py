@@ -1,3 +1,7 @@
+import sys
+import unicodedata
+from pathlib import Path
+
 import pytest
 
 from .. import names
@@ -107,3 +111,47 @@ def test_natural_order():
     shuffled = ["foto10", "Foto2", "foto1", "10", "9", "a"]
     ordered = ["9", "10", "a", "foto1", "Foto2", "foto10"]
     assert sorted(shuffled, key=names.natural_key) == ordered
+
+
+def test_length_is_counted_as_windows_does():
+    assert names.problem("ã" * 251 + ".txt") == ""
+    assert "256" in names.problem("ã" * 252 + ".txt")
+    assert names.problem("🔥" * 127 + "a") == ""
+    assert "256" in names.problem("🔥" * 128)
+
+
+def test_long_paths_are_refused_unless_they_do_not_grow():
+    folder = Path("C:/" + "p" * 200)  # 204 caracteres com a barra final
+    short, long = folder / "a.txt", folder / ("b" * 80)
+    assert names.path_problem(short, "n" * 55) == ""
+    assert "260" in names.path_problem(short, "n" * 56)
+    assert names.path_problem(long, "n" * 80) == ""
+    assert "285" in names.path_problem(long, "n" * 81)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("cópia.txt", unicodedata.normalize("NFD", "cópia.txt")),
+        ("FOTO.jpg", "foto.JPG"),
+        ("straße", "STRASSE"),
+        ("ς", "Σ"),
+    ],
+)
+def test_same_name(first, second):
+    assert names.same_name(first, second)
+    assert names.key(first) == names.key(second)
+
+
+def test_different_names():
+    assert not names.same_name("copia.txt", "cópia.txt")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="usa a tabela de maiúsculas do Windows")
+def test_everything_windows_treats_as_equal_has_the_same_key():
+    import ctypes
+
+    upcase = ctypes.windll.ntdll.RtlUpcaseUnicodeChar
+    upcase.argtypes, upcase.restype = [ctypes.c_ushort], ctypes.c_ushort
+    letters = [chr(code) for code in range(0x20, 0x10000) if not 0xD800 <= code < 0xE000]
+    assert [c for c in letters if not names.same_name(c, chr(upcase(ord(c))))] == []

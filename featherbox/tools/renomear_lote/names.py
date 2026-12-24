@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from pathlib import Path
 
+LONGEST_NAME = 255
+LONGEST_PATH = 259  # o padrão do Windows; acima disso, muitos programas não abrem o arquivo
 _COMPOUND = (".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst")
 _FORBIDDEN = '<>:"/\\|?*'
 _RESERVED = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
@@ -66,7 +69,38 @@ def problem(name: str) -> str:
     device = name.split(".")[0].rstrip().upper()
     if device in _RESERVED:
         return f"{device} é um nome reservado do Windows: outros programas não abririam o arquivo."
+    if _length(name) > LONGEST_NAME:
+        return f"O nome tem {_length(name)} caracteres; o limite é {LONGEST_NAME}."
     return ""
+
+
+def path_problem(path: Path, name: str) -> str:
+    """Por que o arquivo ``path``, com o nome ``name``, teria um caminho longo demais, ou ``""``.
+
+    Quem já passa do limite pode mudar de nome, desde que o caminho não cresça.
+    """
+    current, new = _length(str(path)), _length(str(path.parent / name))
+    if new <= max(LONGEST_PATH, current):
+        return ""
+    return f"O caminho completo teria {new} caracteres; o limite é {LONGEST_PATH}."
+
+
+def key(name: str) -> str:
+    """Forma comparável: nomes com a mesma chave são tratados como um só.
+
+    Iguala maiúsculas, acento composto e decomposto e, por cautela, pares que o Windows separa,
+    como ``straße`` e ``STRASSE``.
+    """
+    return normal(normal(name).casefold())
+
+
+def same_name(a: str, b: str) -> bool:
+    return key(a) == key(b)
+
+
+def normal(name: str) -> str:
+    """O nome com os acentos compostos (NFC), a forma que esta ferramenta grava."""
+    return unicodedata.normalize("NFC", name)
 
 
 def visible(name: str) -> str:
@@ -82,9 +116,14 @@ def visible(name: str) -> str:
 
 def natural_key(name: str) -> tuple[list[int | str], str]:
     """Ordem de gente: ``foto2`` antes de ``foto10``."""
-    parts = re.split(r"([0-9]+)", unicodedata.normalize("NFC", name).casefold())
+    parts = re.split(r"([0-9]+)", normal(name).casefold())
     # As posições ímpares são sempre os números; o nome original desempata.
     return [int(part) if index % 2 else part for index, part in enumerate(parts)], name
+
+
+def _length(text: str) -> int:
+    """Tamanho como o Windows conta: em unidades UTF-16, e um emoji ocupa duas."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
 def _invisible(name: str, index: int, category: str) -> bool:
