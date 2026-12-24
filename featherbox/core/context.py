@@ -13,7 +13,14 @@ from weakref import WeakSet
 
 from loguru import logger
 
-from featherbox.core.crypto import Cipher, DpapiProtector, KeyProtector, load_or_create_data_key
+from featherbox.core.crypto import (
+    Cipher,
+    CryptoError,
+    DpapiProtector,
+    KeyProtector,
+    KeyUnavailableError,
+    load_or_create_data_key,
+)
 from featherbox.core.db import Database
 from featherbox.core.env import EnvConfig, load_env
 from featherbox.core.events import Event
@@ -369,6 +376,26 @@ class AppServices:
         self.db.close()
 
 
+_ENCRYPTED = """SELECT payload FROM tool_data
+    UNION ALL SELECT details FROM artifacts
+    UNION ALL SELECT value FROM config WHERE key LIKE 'secret.%'"""
+
+
+def _check_key(db: Database, cipher: Cipher) -> None:
+    """Recusa a chave que não abre nada do que está gravado: o app trataria tudo como perdido."""
+    for limit in (" LIMIT 1", ""):  # quase sempre o primeiro basta
+        tokens = db.execute(_ENCRYPTED + limit)
+        if not tokens:
+            return
+        for (token,) in tokens:
+            try:
+                cipher.decrypt(token)
+            except (CryptoError, ValueError):
+                continue
+            return
+    raise KeyUnavailableError("A chave guardada na pasta de dados não abre estes dados.")
+
+
 def create_services(
     data_dir: Path | None = None,
     *,
@@ -378,12 +405,20 @@ def create_services(
 ) -> AppServices:
     use_system_certificates()
     paths = AppPaths(Path(data_dir) if data_dir else default_data_dir()).ensure()
-    key = load_or_create_data_key(paths.key_file, protector or DpapiProtector())
+    if paths.database.exists() and not paths.key_file.exists():
+        # Uma chave nova não abriria estes dados, e a original pode ainda ser devolvida.
+        raise KeyUnavailableError(f"Falta o arquivo {paths.key_file.name} na pasta de dados.")
+    cipher = Cipher(load_or_create_data_key(paths.key_file, protector or DpapiProtector()))
     db = Database(paths.database, extensions_dir=paths.extensions)
+    try:
+        _check_key(db, cipher)
+    except BaseException:
+        db.close()
+        raise
     return AppServices(
         paths,
         env if env is not None else load_env(paths),
-        Cipher(key),
+        cipher,
         db,
         registry or ToolRegistry(),
     )

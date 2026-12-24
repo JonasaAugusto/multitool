@@ -39,6 +39,49 @@ def test_unreadable_key_is_never_overwritten(tmp_path):
     assert path.read_bytes() == b"lixo"
 
 
+@pytest.mark.parametrize("damage", ["ausente", "de outro perfil"])
+def test_data_without_its_key_is_not_opened_nor_changed(make_services, tmp_path, damage):
+    """Abrir com outra chave apagaria os arquivos da Lixeira, que ela não reconhece."""
+    services = make_services()
+    services.tool_context("snippets").data.add("snippets", {"title": "Guardado"})
+    kept = services.trash.create("ocr", "relatório.txt", b"conteudo")
+    key, other = services.paths.key_file, make_services("outro").paths.key_file
+    services.shutdown()
+    original = key.read_bytes()
+    key.unlink() if damage == "ausente" else key.write_bytes(other.read_bytes())
+    before = services.paths.database.read_bytes()
+
+    for _ in range(2):
+        with pytest.raises(KeyUnavailableError):
+            make_services()
+    assert services.paths.database.read_bytes() == before
+    assert key.exists() == (damage != "ausente")
+
+    key.write_bytes(original)
+    again = make_services()
+    again.trash.cleanup(retention_days=7)
+    assert again.trash.get(kept.id).path.read_bytes() == b"conteudo"
+    assert len(again.tool_context("snippets").data.items("snippets")) == 1
+
+
+def test_some_unreadable_data_does_not_prevent_opening(make_services):
+    services = make_services()
+    data = services.tool_context("snippets").data
+    for number in range(3):
+        data.add("snippets", {"title": str(number)})
+    services.db.execute("UPDATE tool_data SET payload = 'estragado' WHERE rowid < 2")
+    services.shutdown()
+    assert len(make_services().tool_context("snippets").data.items("snippets")) == 1
+
+
+def test_cleanup_keeps_a_file_whose_name_is_unreadable(services):
+    kept = services.trash.create("ocr", "a.txt", b"1")
+    services.db.execute("UPDATE artifacts SET details = 'estragado' WHERE id = ?", [kept.id])
+    services.trash.cleanup(retention_days=7)
+    assert kept.path.read_bytes() == b"1"
+    assert services.trash.count_pending() == 1
+
+
 def test_password_key_is_deterministic():
     a = derive_key("senha longa", b"s" * 16, n=2**12)
     assert a == derive_key("senha longa", b"s" * 16, n=2**12)

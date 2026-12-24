@@ -2,6 +2,7 @@
 
     python scripts/executavel.py provar Featherbox.exe --saida PASTA [--modelos PASTA]
     python scripts/executavel.py medir Featherbox.exe --contra Outro.exe --saida PASTA
+    python scripts/executavel.py abrir Featherbox.exe --dados PERFIL_DE_TESTE --saida PASTA
 
 O programa roda em outra área de trabalho do Windows, criada aqui e nunca mostrada, com pastas de
 dados novas e sem as chaves do ambiente. Ele e tudo o que abrir ficam presos a um grupo de
@@ -645,6 +646,54 @@ def _measure_once(
     return dict(zip(_MEASURES, values, strict=True)), watcher.problems()
 
 
+# -- abrir ---------------------------------------------------------------------
+def _log_sizes(data: Path) -> dict[Path, int]:
+    return {file: file.stat().st_size for file in (data / "logs").glob("*.log")}
+
+
+def _log_errors(data: Path, before: Mapping[Path, int]) -> list[str]:
+    """As linhas de erro escritas desde ``before``."""
+    found = []
+    for file in _log_sizes(data):
+        text = file.read_bytes()[before.get(file, 0) :].decode("utf-8", "replace")
+        found += [line for line in text.splitlines() if re.search(r"\| (ERROR|CRITICAL) +\|", line)]
+    return found
+
+
+def open_profile(
+    program: Path, data: Path, output: Path, limit: float = 120, settle: float = 10
+) -> dict[str, Any]:
+    """Abre o programa com um perfil de teste que já existe e o encerra depois de ``settle``.
+
+    O fim é uma queda, sem despedida: o perfil precisa aguentar. Grava abrir.json em ``output``.
+    """
+    command = _command(program)
+    refuse_real_data(data)
+    refuse_real_data(output)
+    if not data.is_dir():
+        raise RunError(f"A pasta de dados {data} não existe.")
+    output.mkdir(parents=True, exist_ok=True)
+    before = _log_sizes(data)
+    with tempfile.TemporaryDirectory(prefix="fb-exe-", ignore_cleanup_errors=True) as folder:
+        env = isolated_environment(Path(folder), {"FEATHERBOX_DATA_DIR": str(data.resolve())})
+        with opened(command, env, Path(folder)) as running:
+            watcher = Watcher(running)
+            shown = watcher.watch(limit, lambda: watcher.main_window() is not None)
+            if shown:
+                watcher.watch(settle)
+            closed = not running.alive()
+    seen = watcher.report()
+    problems = seen.pop("problemas")
+    if not shown:
+        problems.append("A janela principal não apareceu.")
+    elif closed:
+        problems.append("O programa fechou sozinho.")
+    problems += [f"Erro no registro: {line}" for line in _log_errors(data, before)]
+    result = {"aprovado": not problems, "problemas": problems, "dados": str(data), **seen}
+    _write_json(output / "abrir.json", result)
+    return result
+
+
 def _folder_size(folder: Path) -> tuple[float, int]:
     sizes = [file.stat().st_size for file in folder.rglob("*") if file.is_file()]
     return round(sum(sizes) / 2**20, 1), len(sizes)
@@ -770,6 +819,12 @@ def _parser() -> argparse.ArgumentParser:
     measuring.add_argument("--saida", type=Path, required=True, help="pasta do medidas.json")
     measuring.add_argument("--espera", type=_positive, default=10, help="segundos (padrão: 10)")
     measuring.add_argument("--limite", type=_positive, default=120, help="segundos (padrão: 120)")
+    opening = commands.add_parser("abrir", help="abre com um perfil de teste e procura erros")
+    opening.add_argument("programa", type=Path, help="o Featherbox.exe a abrir")
+    opening.add_argument("--dados", type=Path, required=True, help="perfil de teste; é alterado")
+    opening.add_argument("--saida", type=Path, required=True, help="pasta do abrir.json")
+    opening.add_argument("--espera", type=_positive, default=10, help="segundos (padrão: 10)")
+    opening.add_argument("--limite", type=_positive, default=120, help="segundos (padrão: 120)")
     return parser
 
 
@@ -786,6 +841,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             file = options.saida / "medidas.json"
             print(table(result))
+        elif options.action == "abrir":
+            result = open_profile(
+                options.programa, options.dados, options.saida, options.limite, options.espera
+            )
+            file = options.saida / "abrir.json"
+            print("Aprovado" if result["aprovado"] else "Reprovado")
         else:
             result = prove(
                 options.programa, options.saida, options.modelos, options.audio, options.limite
