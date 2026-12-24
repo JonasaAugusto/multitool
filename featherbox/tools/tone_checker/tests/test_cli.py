@@ -144,3 +144,9 @@ def test_alerts_go_to_stderr(tmp_path, capsys):
     assert cli.main([str(file), "--reescrever"], ChatOnly(reply)) == 0
     out, err = capsys.readouterr()
     assert "saiu 15h; entrou 16h" in err and "tirou negação" in err and "saiu" not in out
+
+
+def test_changed_words_go_to_stderr(message, capsys):
+    assert cli.main([message, "--reescrever"], ChatOnly()) == 0
+    out, err = capsys.readouterr()
+    assert "Sumiram: Manda, novo" in err and "Sumiram" not in out

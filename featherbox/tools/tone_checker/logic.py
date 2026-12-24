@@ -18,6 +18,7 @@ from . import checks
 MAX_CHARS = 8_000
 MAX_STYLE_CHARS = 8_000
 MAX_CONTEXT_CHARS = 500
+MAX_WORDS = 60  # de cada lista; o resto é só contado
 NOT_FOUND = "A IA citou um trecho que não está na sua mensagem."
 
 TONES = {
@@ -88,6 +89,8 @@ class Review:
     usage: Usage = Usage()
     alerts: tuple[str, ...] = ()  # o que conferir antes de usar
     model: str = ""
+    removed: tuple[str, ...] = ()  # palavras de conteúdo que a reescrita não tem
+    added: tuple[str, ...] = ()  # e as que só ela tem
 
 
 def prepare(
@@ -153,15 +156,28 @@ def parse(data: Any, request: Request) -> Review:
     if _altered(request.protected, json.dumps(masked, ensure_ascii=False)):
         alerts.append(_ALTERED)
     text = request.original
+    removed: tuple[str, ...] = ()
+    added: tuple[str, ...] = ()
     if request.rewrite:
         text = as_text(data.get("reescrita"))
         if not text:
             raise ResponseError("A reescrita veio vazia. Tente de novo.")
-        alerts += _compare(request, as_text(masked.get("reescrita")))
+        before, after = _readable(request, as_text(masked.get("reescrita")), alerts)
+        alerts += checks.rewrite_alerts(before, after)
+        removed, added = checks.content_words(before, after)
         if copied := checks.copied_from_style(text, request.style, request.original):
             alerts.append(copied)
     explanation = checks.unquote_missing(request.original, as_text(data.get("explicacao")))
-    return Review(tone, explanation, issues, text, request.rewrite, alerts=tuple(alerts))
+    return Review(
+        tone,
+        explanation,
+        issues,
+        text,
+        request.rewrite,
+        alerts=tuple(alerts),
+        removed=removed,
+        added=added,
+    )
 
 
 _IGNORED = "Parte das observações da IA veio em formato inesperado e não aparece."
@@ -184,15 +200,14 @@ def _altered(protected: Sequence[Outgoing], text: str) -> bool:
     return False
 
 
-def _compare(request: Request, rewrite: str) -> list[str]:
-    """Os segredos são comparados pelo código e nunca aparecem no aviso."""
+def _readable(request: Request, rewrite: str, alerts: list[str]) -> tuple[str, str]:
+    """A mensagem e a reescrita sem os segredos, que são comparados aqui, pelo código."""
     before, after = request.messages[1]["content"], rewrite
     before = before[: before.index(f"</mensagem-{request.nonce}>")].split("\n", 1)[1]
     secrets = []
     for text in (before, after):
         marks = (match for match in _MARKER.finditer(text) if match[1] in _SECRETS)
         secrets.append({mark[0]: _SECRETS[mark[1]] for mark in marks})
-    alerts = []
     for verb, one, other in (("saiu", *secrets), ("entrou", *reversed(secrets))):
         kinds = Counter(kind for mark, kind in one.items() if mark not in other)
         alerts += [f"Dado oculto: {verb} {count} {kind}." for kind, count in kinds.items()]
@@ -201,7 +216,7 @@ def _compare(request: Request, rewrite: str) -> list[str]:
         text = _MARKER.sub(lambda match: "" if match[1] in _SECRETS else match[0], text)
         return _restore(request.protected, text)
 
-    return [*alerts, *checks.rewrite_alerts(readable(before), readable(after))]
+    return readable(before), readable(after)
 
 
 def _issues(raw: Any, message: str) -> tuple[tuple[Issue, ...], bool]:
@@ -251,6 +266,16 @@ async def review(client: AIClient, model: str | None, request: Request) -> Revie
 
 def render_alerts(result: Review) -> str:
     return "\n".join(f"• {alert}" for alert in result.alerts)
+
+
+def render_words(result: Review) -> str:
+    """As palavras trocadas, sem dizer que há erro."""
+    lines = []
+    for title, words in (("Sumiram", result.removed), ("Apareceram", result.added)):
+        if words:
+            more = f" e mais {len(words) - MAX_WORDS}" if len(words) > MAX_WORDS else ""
+            lines.append(f"{title}: {', '.join(words[:MAX_WORDS])}{more}")
+    return "\n".join(("Palavras que mudaram, para conferir:", *lines)) if lines else ""
 
 
 def render_analysis(result: Review) -> str:

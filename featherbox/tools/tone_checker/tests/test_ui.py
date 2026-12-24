@@ -260,3 +260,15 @@ def test_new_reply_keeps_what_was_edited_by_hand(page, fake_deepseek, wait):
     page.next_button.click()
     assert page.editor.toPlainText() == "Terceira versão" and not page.next_button.isEnabled()
     assert len(fake_deepseek.requests) == 3
+
+
+def test_changed_words_are_a_neutral_list(page, fake_deepseek, wait):
+    page.message.setPlainText("Quero a camisa preta")
+    fake_deepseek.reply = json.dumps({"tom": "ok", "reescrita": "Quero a camisa branca"})
+    page.run(True)
+    wait(page.ai.send_now())
+    assert "preta" in page.words.text() and "branca" in page.words.text()
+    assert page.alerts.isHidden() and page.status.text() == "Concluído."
+    page.run(False)
+    wait(page.ai.send_now())
+    assert page.words.isHidden()

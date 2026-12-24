@@ -79,6 +79,8 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
             show_usage(result.usage, result.model)
         if result.alerts:
             print("Confira antes de usar:", logic.render_alerts(result), sep="\n", file=sys.stderr)
+        if words := logic.render_words(result):
+            print(words, file=sys.stderr)
         cli.write_output(args, _report(result))
 
     return cli.run(action, logic.InputError, AIError)

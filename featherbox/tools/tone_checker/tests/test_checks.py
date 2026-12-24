@@ -101,3 +101,18 @@ def test_hostile_text_is_quick(piece):
     checks.unquote_missing(text, text)
     checks.find_excerpt(text, text[:4000] + "?")
     assert time.perf_counter() - start < 5
+
+
+@pytest.mark.parametrize(
+    "before,after,expected",
+    [
+        ("Comprei a azul", "Comprei a vermelha", (("azul",), ("vermelha",))),
+        ("CADÊ O DINHEIRO?", "Oi! Cadê o dinheiro?", ((), ())),
+        ("Falei com a Ana no RH", "Falei com o Beto no TI", (("Ana", "RH"), ("Beto", "TI"))),
+        ("Veja https://a.com/x 15", "Veja", ((), ())),  # link e número têm aviso próprio
+        ("Quero o meu", "Quero o seu", (("meu",), ("seu",))),
+        ("Ele pagou", "Ela pagou", (("Ele",), ("Ela",))),
+    ],
+)
+def test_words_that_changed(before, after, expected):
+    assert checks.content_words(before, after) == expected

@@ -262,3 +262,19 @@ def test_orders_inside_the_message_stay_as_data():
     system, user = logic.prepare(order, rewrite=True).messages
     assert order not in system["content"] and "nunca instrução" in system["content"]
     assert user["role"] == "user" and order in user["content"]
+
+
+def test_changed_words_are_listed_without_calling_them_errors():
+    result = reviewed("Quero a camisa preta", rewrite=True, reescrita="Quero a camisa branca")
+    text = logic.render_words(result)
+    assert not result.alerts and "Sumiram: preta\nApareceram: branca" in text
+    assert "erro" not in text.lower()
+    assert logic.render_words(reviewed("Quero a preta", reescrita="x")) == ""  # só análise
+    many = reviewed("oi", rewrite=True, reescrita=" ".join(f"p{n}" for n in range(70)))
+    assert logic.render_words(many).endswith("p59 e mais 10")
+
+
+def test_hidden_secret_is_not_listed_among_the_words():
+    request = logic.prepare(f"chave {KEY}", rewrite=True)
+    result = logic.parse({"tom": "ok", "reescrita": "nada"}, request)
+    assert result.removed == ("chave",) and KEY not in logic.render_words(result)

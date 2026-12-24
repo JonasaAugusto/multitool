@@ -372,6 +372,39 @@ def _fold(text: str) -> str:
     return "".join(char for char in apart if not unicodedata.combining(char))
 
 
+# -- palavras ------------------------------------------------------------------
+_EMPTY = frozenset(  # artigos, preposições, ligações, verbos de apoio e cortesia
+    "a o as os um uma uns umas de da do das dos em na no nas nos num numa por pela pelo pelas "
+    "pelos para pra pro com ao aos e ou mas que se como quando porque pois entao ja la ai aqui "
+    "isso isto esse essa esses essas este esta estes estas aquele aquela aquilo voce voces "
+    "me te lhe lhes ser sao foi era sera estar esta estao estou ta tem ter tenho "
+    "ha vai vou vao ir oi ola bom boa dia tarde noite obrigado obrigada favor puder poderia pode "
+    "podem consegue conseguem".split()
+)
+
+
+def content_words(before: str, after: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Palavras de conteúdo que só há em ``before`` e as que só há em ``after``, na ordem.
+
+    É uma lista neutra: mudar palavras é o esperado numa reescrita. Serve para achar a troca que
+    nenhuma regra reconhece, como cor, lugar, pessoa ou produto.
+    """
+    old, new = _content(before), _content(after)
+    return (
+        tuple(word for key, word in old.items() if key not in new),
+        tuple(word for key, word in new.items() if key not in old),
+    )
+
+
+def _content(text: str) -> dict[str, str]:
+    words: dict[str, str] = {}
+    for word in _WORD.findall(_LINK.sub(" ", text)):
+        key = _fold(word)
+        if key not in _EMPTY and not key.isdigit():
+            words.setdefault(key, word.lower() if word.isupper() and len(word) > 4 else word)
+    return words
+
+
 # -- negação -------------------------------------------------------------------
 def _negations(before: str, after: str) -> str | None:
     old_count, denied, plain = _denied(before)

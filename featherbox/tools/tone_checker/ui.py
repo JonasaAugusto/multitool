@@ -116,6 +116,7 @@ class ToneCheckerPage(ToolPage):
         self.original.setReadOnly(True)
         self.original.setAccessibleName("Mensagem original")
         self.alerts = StatusLabel()
+        self.words = muted("")
         self.editor_title = muted("")
         self.editor = _box("", 160)
         self.editor.setAccessibleName("Texto para ajustar e copiar")
@@ -127,6 +128,7 @@ class ToneCheckerPage(ToolPage):
             self.original_title,
             self.original,
             self.alerts,
+            self.words,
             self.editor_title,
             self.editor,
             muted(LIMITS),
@@ -245,6 +247,9 @@ class ToneCheckerPage(ToolPage):
             f"Confira antes de usar:\n{logic.render_alerts(result)}" if result.alerts else "",
             "warn",
         )
+        words = logic.render_words(result)
+        self.words.setText(words)
+        self.words.setVisible(bool(words))
         count = len(self.versions)
         self.version_label.setText(
             f"Versão {index + 1} de {count}. Todas, com as suas edições, somem ao fechar a tela."
