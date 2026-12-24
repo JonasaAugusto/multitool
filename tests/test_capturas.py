@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGES = ROOT / "docs" / "imagens"
@@ -74,6 +75,30 @@ def test_image_is_small_and_has_no_metadata(name):
     assert kinds == {b"IHDR", b"PLTE", b"IDAT", b"IEND"}
 
 
+# Um ponto de borda diferente muda a paleta do PNG e, com ela, o tom de outros: na CI já deu 49.
+# Texto trocado passa de 150.
+PALETTE_NOISE = 64
+
+
+def biggest_difference(one, other):
+    """A maior diferença de um ponto, de 0 a 255, em qualquer das três cores."""
+    with Image.open(one) as first, Image.open(other) as second:
+        assert first.size == second.size
+        difference = ImageChops.difference(first.convert("RGB"), second.convert("RGB"))
+    return max(high for _, high in difference.getextrema())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="fonte do Windows")
+def test_a_changed_digit_is_a_difference(tmp_path):
+    for name, text in (("a.png", "10:40:00"), ("b.png", "10:41:00")):
+        picture = Image.new("RGB", (200, 60), "#ffffff")
+        font = ImageFont.truetype("segoeui.ttf", 13)
+        ImageDraw.Draw(picture).text((20, 20), text, "#1d2733", font)
+        picture.quantize(256, dither=Image.Dither.NONE).save(tmp_path / name)
+    assert biggest_difference(tmp_path / "a.png", tmp_path / "b.png") > PALETTE_NOISE
+    assert biggest_difference(tmp_path / "a.png", tmp_path / "a.png") == 0
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="áreas de trabalho do Windows")
 def test_two_runs_make_the_same_images(tmp_path, monkeypatch):
     """Uma das pastas temporárias imita a do Windows, que fica dentro de Users."""
@@ -85,4 +110,4 @@ def test_two_runs_make_the_same_images(tmp_path, monkeypatch):
     assert [file.name for file in first] == [file.name for file in second]
     assert len(first) == len(capturas.SCENES)
     for one, other in zip(first, second, strict=True):
-        assert one.read_bytes() == other.read_bytes(), one.name
+        assert biggest_difference(one, other) <= PALETTE_NOISE, one.name
