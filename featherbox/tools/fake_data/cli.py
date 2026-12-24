@@ -14,8 +14,10 @@ from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
 from featherbox_kit.cli_ai import (
     add_ai,
+    add_confirmation,
     add_preview,
     client_or_env,
+    confirm_sending,
     deepseek_client,
     show_sending,
     show_usage,
@@ -68,6 +70,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     add_ai(parser, "o pedido e, com --anterior, só os nomes e tipos dos campos")
     add_preview(parser)
+    add_confirmation(parser)
     cli.add_output(parser)
     return parser
 
@@ -111,12 +114,15 @@ def _ask(args: argparse.Namespace, client: AIClient | None, previous: list) -> l
     prompt = cli.read_text("-") if args.pedido == "-" else args.pedido
     conversation = logic.Conversation(records=previous)
     request = logic.build_request(prompt, conversation, personal=not args.sem_mascara)
+    shown = sending([request.messages], request.protected)
     if args.ver_envio:
-        show_sending(sending([request.messages], request.protected))
+        show_sending(shown)
         return None
+    ready = client_or_env(client)
+    confirm_sending(shown, yes=args.sim)
     reply = asyncio.run(
         logic.generate(
-            client_or_env(client),
+            ready,
             args.modelo,
             request,
             conversation,

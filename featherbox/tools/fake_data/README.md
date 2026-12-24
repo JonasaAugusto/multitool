@@ -145,6 +145,10 @@ python -m fake_data.cli "clientes com nome e cidade" --quantidade 1000 --semente
 python -m fake_data.cli "adicione a coluna idade" --anterior clientes.json --formato csv --uso
 ```
 
+Antes de enviar, o comando mostra no terminal as instruções e o texto exatos, já mascarados, e só envia se
+você responder `s`. Sem ninguém no terminal, como num script ou com a entrada redirecionada, nada sai sem
+`--sim`, que dispensa a prévia e a pergunta.
+
 `--ver-envio` mostra o texto exato que sairia, já mascarado, e termina sem enviar nem exigir chave.
 `--sem-mascara` manda os dados pessoais como estão; senhas e chaves continuam mascaradas.
 
