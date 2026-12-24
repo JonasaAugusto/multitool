@@ -13,6 +13,7 @@ MAX_THEME_CHARS = 200
 MAX_CONTEXT_CHARS = 4_000
 MAX_ANSWER_CHARS = 4_000
 MAX_ANSWERS = 30
+EFFORT = "high"  # só nas avaliações; a primeira pergunta não avalia nada
 
 _SYSTEM = """Você conduz uma simulação de entrevista em português do Brasil. Pode ser entrevista
 de emprego, banca de projeto, arguição ou qualquer outro tema que o usuário escolher.
@@ -141,7 +142,7 @@ class Interview:
         answer = self.check_answer(answer)
         content = f"{self._wrap('resposta', answer)}\nDê o feedback e a próxima pergunta, em JSON."
         messages = [*self.history, {"role": "user", "content": content}]
-        reply = await client.chat(messages, model=model, json_mode=True)
+        reply = await client.chat(messages, model=model, json_mode=True, reasoning_effort=EFFORT)
         turn = replace(parse_turn(parse_json(reply), first=False), usage=reply.usage)
         self._commit(messages, {"feedback": turn.feedback, "pergunta": turn.question})
         self.answers += 1
@@ -152,7 +153,7 @@ class Interview:
             raise InputError("Responda ao menos uma pergunta antes de encerrar.")
         content = "Encerramento: avalie a entrevista inteira e responda com o JSON final."
         messages = [*self.history, {"role": "user", "content": content}]
-        reply = await client.chat(messages, model=model, json_mode=True)
+        reply = await client.chat(messages, model=model, json_mode=True, reasoning_effort=EFFORT)
         summary = replace(parse_summary(parse_json(reply)), usage=reply.usage)
         self.finished = True
         return summary
