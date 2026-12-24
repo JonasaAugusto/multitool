@@ -15,6 +15,8 @@ from pathlib import Path
 
 from featherbox_kit import media
 
+SNAPS = ("anterior", "seguinte")
+_MARGIN = 0.001  # os tempos são mostrados em milésimos
 _USE_EXACT = "Use o corte exato."
 
 # Extensão: parte do nome do contêiner na leitura e formato de gravação.
@@ -44,6 +46,18 @@ class Source:
     keyframes: tuple[float, ...]
     copy_problem: str  # vazio quando dá para cortar sem recodificar
     times: tuple[float, ...] = ()  # instante de cada pacote de vídeo, na ordem do arquivo
+
+
+@dataclass(frozen=True)
+class Plan:
+    asked_start: float
+    asked_end: float
+    start: float
+    end: float
+    exact: bool
+    earlier: float | None  # quadro-chave antes do pedido (ou nele)
+    later: float | None  # quadro-chave depois do pedido (ou nele)
+    notes: tuple[str, ...]
 
 
 @contextlib.contextmanager
@@ -86,3 +100,132 @@ def _source(info: media.Info, packets: Sequence[tuple[float | None, str]]) -> So
         time -= info.start
         times.append(math.inf if "D" in flags and time >= first else time)
     return Source(info, tuple(keyframes), "", tuple(times))
+
+
+# -- plano --------------------------------------------------------------------
+def plan(
+    source: Source, start: float, end: float, *, exact: bool = False, snap: str = "anterior"
+) -> Plan:
+    """Onde o corte vai começar e terminar de verdade, com os avisos. Não executa nada."""
+    if snap not in SNAPS:
+        raise ValueError(snap)
+    duration = source.info.duration
+    if not (math.isfinite(start) and math.isfinite(end)) or start < 0:
+        raise CutError("O início e o fim precisam ser tempos válidos.")
+    if start >= duration:
+        raise CutError(f"O início passa do final do vídeo ({media.format_time(duration)}).")
+    if end > duration + _MARGIN:
+        raise CutError(f"O fim passa do final do vídeo ({media.format_time(duration)}).")
+    end = min(end, duration)
+    if start >= end:
+        raise CutError("O início precisa vir antes do fim.")
+
+    earlier = max((k for k in source.keyframes if k <= start + _MARGIN), default=None)
+    later = min((k for k in source.keyframes if k >= start - _MARGIN), default=None)
+    if earlier is None and _begins_on_keyframe(source):
+        earlier = 0.0  # em alguns arquivos a imagem começa um instante depois do som
+    if exact:
+        notes = _exact_notes(source)
+        return Plan(start, end, start, end, True, earlier, later, notes)
+    if source.copy_problem:
+        raise CutError(source.copy_problem)
+
+    chosen = earlier if snap == "anterior" else later
+    if chosen is None:
+        other = "seguinte" if snap == "anterior" else "anterior"
+        raise CutError(
+            f"Não há quadro-chave {snap} a esse início. Use o quadro-chave {other} ou o corte "
+            "exato."
+        )
+    if chosen >= end - _MARGIN:
+        raise CutError(f"O próximo quadro-chave só vem depois do fim do trecho. {_USE_EXACT}")
+    real_end = _real_end(source, chosen, end)
+    notes = []
+    if chosen < start - _MARGIN:
+        notes.append(
+            f"O corte começa em {media.format_time(chosen)}, no quadro-chave anterior: o trecho "
+            f"entre esse instante e {media.format_time(start)} continua no vídeo. Se ele não pode "
+            "aparecer, use o quadro-chave seguinte ou o corte exato."
+        )
+    elif chosen > start + _MARGIN:
+        notes.append(
+            f"O corte começa em {media.format_time(chosen)}, no quadro-chave seguinte: o trecho "
+            f"entre {media.format_time(start)} e esse instante fica de fora."
+        )
+    if real_end < end - _MARGIN:
+        notes.append(
+            f"A imagem termina em {media.format_time(real_end)}, um pouco antes do pedido: os "
+            "quadros seguintes dependem de outros que ficam depois do fim."
+        )
+    return Plan(start, end, chosen, real_end, False, earlier, later, (*notes, *_left_out(source)))
+
+
+def _begins_on_keyframe(source: Source) -> bool:
+    return bool(source.times) and source.keyframes[0] <= min(
+        time for time in source.times if time >= -_MARGIN
+    )
+
+
+def _first_packet(source: Source, start: float) -> int:
+    """Posição do quadro-chave em que o corte começa."""
+    keyframe = next(k for k in source.keyframes if k >= start - _MARGIN)
+    return source.times.index(keyframe)
+
+
+def _stop_packet(source: Source, first: int, end: float) -> int:
+    """Posição do primeiro pacote que fica de fora, a partir de ``first``.
+
+    Os quadros B são gravados depois de um quadro que só aparece mais tarde. Por isso o corte para
+    no primeiro que passa do fim, em vez de levar junto um quadro de fora do trecho.
+    """
+    times = source.times
+    after = range(first + 1, len(times))
+    return next((n for n in after if times[n] >= end - _MARGIN), len(times))
+
+
+def _shown_times(source: Source, plan: Plan) -> list[float]:
+    """Instantes dos quadros do trecho, na ordem do arquivo; o primeiro é o quadro-chave."""
+    first = _first_packet(source, plan.start)
+    stop = _stop_packet(source, first, plan.end)
+    begin = source.times[first]
+    return [time for time in source.times[first:stop] if time >= begin]
+
+
+def _real_end(source: Source, start: float, end: float) -> float:
+    if not source.times:
+        return end
+    first = _first_packet(source, start)
+    stop = _stop_packet(source, first, end)
+    last = max(source.times[first:stop])
+    return min((time for time in source.times[stop:] if last < time < end), default=end)
+
+
+def _left_out(source: Source) -> tuple[str, ...]:
+    streams = source.info.streams
+    notes = []
+    if any(s.kind not in ("video", "audio", "subtitle") for s in streams):
+        notes.append("Faixas de dados, como GPS e anexos, ficam de fora.")
+    if sum(s.kind == "video" for s in streams) > 1:
+        notes.append("Capa e outras faixas de vídeo ficam de fora.")
+    return tuple(notes)
+
+
+def _exact_notes(source: Source) -> tuple[str, ...]:
+    notes = ["O corte exato recodifica o vídeo: demora mais e há uma pequena perda de qualidade."]
+    if source.info.video and source.info.video.hdr:
+        notes.append("O vídeo é HDR: as cores mudam no corte exato.")
+    if any(s.kind == "subtitle" for s in source.info.streams):
+        notes.append("As legendas ficam de fora do corte exato.")
+    return (*notes, *_left_out(source))
+
+
+def output_suffix(source: Source, exact: bool) -> str:
+    """Extensão que o arquivo cortado precisa ter."""
+    return ".mp4" if exact else source.info.path.suffix
+
+
+def suggested_name(source: Source, plan: Plan) -> str:
+    first, last = (
+        media.format_time(t).partition(",")[0].replace(":", "-") for t in (plan.start, plan.end)
+    )
+    return f"{source.info.path.stem} ({first} a {last}){output_suffix(source, plan.exact)}"
