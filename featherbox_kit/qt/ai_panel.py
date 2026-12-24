@@ -27,6 +27,8 @@ entrada (texto, arquivo, opção), para a prévia nunca ficar velha.
 Com ``maskable=True`` há a caixa que libera os dados pessoais: ``protect(text,
 personal=self.ai.mask_personal)``. Trocar essa caixa fecha a prévia.
 
+Em lote, chame ``show_progress`` antes de cada pedido.
+
 O painel nunca envia nada sozinho e não conhece o fornecedor: quem o cria escreve os textos.
 """
 
@@ -43,7 +45,8 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QCheckBox, QPlainTextEdit, QVBoxLayout, QWidget
 
-from ..ai import AIError, Usage
+from ..ai import AIError, AIResponseError, Usage
+from ..ai_cost import describe
 from .widgets import StatusLabel, button, muted, row
 
 if TYPE_CHECKING:
@@ -109,6 +112,7 @@ class _Proposal:
     on_done: Callable[[Any], None]
     on_error: Callable[[Exception], None] | None
     waiting: str
+    model: str | None
 
 
 class AIPanel(QWidget):
@@ -197,20 +201,22 @@ class AIPanel(QWidget):
         on_done: Callable[[Any], None],
         on_error: Callable[[Exception], None] | None = None,
         *,
+        model: str | None = None,
         waiting: str = "Enviando à DeepSeek…",
     ) -> None:
         """Mostra o que sairia do computador e espera o "Enviar agora". Não envia nada.
 
         Monte ``sending`` com as mesmas mensagens que ``coroutine_factory`` envia. Uma proposta nova
-        toma o lugar da anterior; com um pedido em andamento, não faz nada.
+        toma o lugar da anterior; com um pedido em andamento, não faz nada. ``model`` só serve ao
+        custo, que não aparece quando não se sabe o preço.
         """
         if self._task is not None:
             return
-        self._proposal = _Proposal(coroutine_factory, on_done, on_error, waiting)
+        self._proposal = _Proposal(coroutine_factory, on_done, on_error, waiting, model)
         self.status.clear()
         self.show_usage(None)
         self.preview.setPlainText(sending.text)
-        self.summary.setText(self._describe(sending))
+        self.summary.setText(self._describe(sending, model))
         self.summary.show()
         self.warning.show_message(self._limits(sending), "warn")
         self.instructions.setPlainText(sending.instructions)
@@ -226,7 +232,14 @@ class AIPanel(QWidget):
         if proposal is None:
             return None
         self.withdraw()
-        task = self.start(proposal.factory, proposal.on_done, proposal.on_error, proposal.waiting)
+
+        def failed(error: Exception) -> None:
+            if isinstance(error, AIResponseError):  # recusada, mas cobrada
+                self.show_usage(error.usage, proposal.model)
+            if proposal.on_error:
+                proposal.on_error(error)
+
+        task = self.start(proposal.factory, proposal.on_done, failed, proposal.waiting)
         self.cancel_button.setFocus()
         return task
 
@@ -251,13 +264,18 @@ class AIPanel(QWidget):
         self.instructions.setVisible(visible)
         self.instructions_button.setText("Ocultar instruções" if visible else "Ver instruções")
 
-    def _describe(self, sending: Sending) -> str:
+    def _describe(self, sending: Sending, model: str | None) -> str:
         count = sending.requests
         requests = "1 pedido" if count == 1 else f"{_number(count)} pedidos"
+        # Os tokens são estimados: "até cerca de", e não só "até".
+        cost = describe(model or "", Usage(input_tokens=sending.tokens))
+        cost = cost.replace("Custo: até", "Custo da entrada: até cerca de")
+        cost = cost.replace("Custo: menos", "Custo da entrada: menos")
         lines = [
             _masked(sending.masked),
             *(() if self.mask_personal else ("Dados pessoais não estão sendo mascarados.",)),
             f"{requests}, entrada: até cerca de {_number(sending.tokens)} tokens.",
+            *((f"{cost}.",) if cost else ()),
             "A resposta é cobrada à parte e só é conhecida no fim.",
         ]
         if count > 1:
@@ -316,8 +334,11 @@ class AIPanel(QWidget):
         task.add_done_callback(ended)
         return task
 
-    def show_usage(self, usage: Usage | None) -> None:
-        """Mostra os tokens informados pelo cliente; sem essa informação, não mostra nada."""
+    def show_usage(self, usage: Usage | None, model: str | None = None) -> None:
+        """Mostra os tokens informados pelo cliente; sem essa informação, não mostra nada.
+
+        Com o modelo, acrescenta o teto do custo e a data da tabela, se o preço for conhecido.
+        """
         text = ""
         if usage is not None:
             parts = (
@@ -326,8 +347,14 @@ class AIPanel(QWidget):
                 ("total", usage.total_tokens),
             )
             text = ", ".join(f"{name} {_number(value)}" for name, value in parts if value)
-        self.usage.setText(f"Tokens usados: {text}" if text else "")
+        cost = describe(model, usage) if model and usage is not None else ""
+        self.usage.setText(". ".join(filter(None, (text and f"Tokens usados: {text}", cost))))
         self.usage.setVisible(bool(text))
+
+    def show_progress(self, done: int, total: int) -> None:
+        """Mostra "Pedido 3 de 8". Fora de um pedido (cancelado, por exemplo), não faz nada."""
+        if self._task is not None:
+            self.status.show_message(f"Pedido {_number(done)} de {_number(total)}", "busy")
 
     def cancel(self) -> None:
         """Desiste do pedido em andamento. O que já foi enviado não volta."""

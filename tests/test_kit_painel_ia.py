@@ -9,7 +9,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel
 
-from featherbox_kit.ai import AIConnectionError, Usage
+from featherbox_kit.ai import AIConnectionError, AIResponseError, Usage
 from featherbox_kit.outgoing import Sending, protect, sending
 from featherbox_kit.qt.ai_panel import AIPanel
 from featherbox_kit.qt.host import StandaloneContext
@@ -345,3 +345,48 @@ def test_mask_is_locked_during_a_request(panel, loop):
     assert not panel.mask_box.isEnabled()
     settle(loop, task)
     assert panel.mask_box.isEnabled()
+
+
+# -- custo e progresso ----------------------------------------------------------
+def test_cost_of_the_input_only_with_a_known_price(panel):
+    panel.propose(described(), pytest.fail, pytest.fail, model="deepseek-flash")
+    text = panel.summary.text()
+    assert "Custo da entrada: até cerca de US$ 0,0004 (preço de pico da DeepSeek em " in text
+    panel.propose(described(tokens=1), pytest.fail, pytest.fail, model="deepseek-flash")
+    assert "Custo da entrada: menos de US$ 0,0001" in panel.summary.text()
+    for model in (None, "outro"):
+        panel.propose(described(), pytest.fail, pytest.fail, model=model)
+        assert "US$" not in panel.summary.text() and "Custo" not in panel.summary.text()
+
+
+def test_usage_with_the_model(panel):
+    usage = Usage(1200, 34, 1234)
+    panel.show_usage(usage)
+    tokens = panel.usage.text()
+    panel.show_usage(usage, "deepseek-flash")
+    assert panel.usage.text().startswith(f"{tokens}. Custo: até US$ 0,0005 (preço de pico")
+    panel.show_usage(usage, "outro")
+    assert panel.usage.text() == tokens
+
+
+def test_refused_reply_still_shows_what_was_charged(panel, loop):
+    error, errors = AIResponseError("Resposta cortada.", usage=Usage(1000, 10, 1010)), []
+    panel.propose(described(), failure(error), pytest.fail, errors.append, model="deepseek-flash")
+    settle(loop, panel.send_now())
+    assert panel.status.text() == "Resposta cortada." and errors == [error]
+    assert "entrada 1.000" in panel.usage.text() and "US$" in panel.usage.text()
+
+
+def test_progress_disappears_when_the_batch_is_cancelled(panel, loop):
+    async def batch():
+        panel.show_progress(3, 8)
+        await forever()
+
+    panel.propose(described(requests=8), batch, pytest.fail, pytest.fail)
+    task = panel.send_now()
+    loop.run_until_complete(asyncio.sleep(0))
+    assert panel.status.text() == "Pedido 3 de 8" and panel.status.property("level") == "busy"
+    panel.cancel()
+    panel.show_progress(4, 8)  # aviso atrasado
+    settle(loop, task)
+    assert "Cancelado" in panel.status.text() and idle(panel)
