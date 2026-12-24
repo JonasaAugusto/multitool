@@ -287,7 +287,9 @@ Outra ferramenta que precise disso exige mudar este contrato antes do código.
 
 | Módulo | Quando usar |
 |---|---|
-| `ai` | contrato de IA: `AIClient`, `ChatResult`, `Usage`, `ask_json`, `AIError` e derivadas |
+| `ai` | contrato de IA: `AIClient`, `ChatResult`, `Usage`, `ask_json`, `run_batch` (vários pedidos, guardando cada resposta), `AIError` e derivadas, como `IncompleteError` (a IA parou no meio) |
+| `outgoing` | o que sai do computador: `protect` (máscara que se desfaz), `sending` (a prévia) e a conferência dos marcadores na volta |
+| `ai_cost` | estimativa de tokens, teto do custo e a única tabela de preços da DeepSeek |
 | `deepseek` | `DeepSeekClient`, o cliente pronto; só no `cli.py` e nos testes |
 | `media` | áudio e vídeo pelo ffmpeg. Toda entrada passa por `input_arguments` (ou `INPUT_LIMITS`): limitar só os protocolos não basta |
 | `inference` | modelo ONNX na CPU: `open_session`, `available_memory`, `limit_memory` e `is_out_of_memory`; o processo separado é o de `processes` |
@@ -296,7 +298,7 @@ Outra ferramenta que precise disso exige mudar este contrato antes do código.
 | `download` | `fetch`: modelos com revisão fixa, retomada, espaço em disco e SHA-256 |
 | `files` | `FileError`, `saving_to` (não deixa arquivo pela metade), `check_destination`, `same_file`, `exclusive` (trava entre programas) |
 | `cli` | entrada, saída, erros e andamento da linha de comando |
-| `cli_ai` | `--modelo`, `--uso`, aviso de privacidade e cliente com a chave do ambiente |
+| `cli_ai` | `--modelo`, `--uso`, `--ver-envio`, `--sim`, confirmação do envio, aviso de privacidade e cliente com a chave do ambiente |
 | `data` | `DataStore`, `MemoryData` e `JsonData`: dados salvos |
 | `service` | `ToolService`: serviço em segundo plano |
 | `events` | `Event`: observador sem Qt, para o serviço avisar a tela |
@@ -312,11 +314,35 @@ Outra ferramenta que precise disso exige mudar este contrato antes do código.
 | `qt.widgets`, `qt.dialogs`, `qt.icons`, `qt.theme` | peças de tela; só em `ui.py` |
 | `qt.password_field` | `PasswordField`: campo com botão de mostrar; `take()` lê e esvazia, `wipe()` só esvazia |
 | `qt.clipboard` | `SecretClipboard`: copia um segredo fora do histórico do Windows e o apaga no fim do prazo |
-| `qt.ai_panel` | `AIPanel`: privacidade, enviar, cancelar, andamento e tokens |
+| `qt.ai_panel` | `AIPanel`: privacidade, prévia, enviar, cancelar, andamento, tokens e custo |
+| `qt.edits_view` | `EditsView`: lista de mudanças para aceitar ou recusar uma a uma |
 | `qt.host` | `StandaloneContext` e `run_page`: a tela fora do app |
 
 Programa externo, processo separado, download de modelo e regra de endereço público têm uma
 implementação só, a do kit; `tests/test_modularidade.py` recusa cópias.
+
+## Ferramenta com IA
+
+Modelo pronto: `proofreader`. Vale para a tela e para a linha de comando.
+
+- **Prévia e clique.** Monte as mensagens uma vez, passe-as a `sending` e envie essas mesmas listas. Na
+  tela, `AIPanel.propose` mostra e só "Enviar agora" envia; abrir a tela, `apply_params`, trocar opção e
+  restaurar backup nunca enviam. Mudou a entrada, chame `withdraw`.
+- **Na linha de comando também.** `add_preview` e `add_confirmation` criam `--ver-envio`, `--sem-mascara`
+  e `--sim`. Depois de `client_or_env` e antes de cada envio, `confirm_sending(prévia, yes=args.sim)`
+  mostra o texto e pergunta; sem ninguém no terminal e sem `--sim`, nada sai.
+- **Máscara.** `protect` no texto inteiro, antes de dividir. Ela reconhece formatos, não significados:
+  nomes e endereços passam, e por isso a prévia é obrigatória.
+- **Texto do usuário é dado.** Vai isolado por `Isolation`, em mensagem `user`. Isso reduz a injeção, não
+  a elimina.
+- **Confira a resposta no código.** O que a IA omitiu, inventou ou alterou vira aviso na tela e no stderr.
+  Mostre-a como texto puro; ela nunca executa, grava num destino do usuário ou abre link.
+- **Resposta incompleta não é sucesso.** Use `require_complete` ou `is_complete` em texto puro; `ask_json`
+  já confere.
+- **Nada de refazer sozinho.** Todo pedido é pago: guarde o que chegou, inclusive ao cancelar, e ofereça
+  um botão para pedir só o que falta, com a própria prévia.
+- **Custo é teto.** O valor é estimado pelo preço de pico, e a resposta é cobrada à parte.
+- **Log.** Em erro inesperado, só o tipo. Texto do usuário, pedido e resposta não são registrados.
 
 ## Memória e travamentos
 
