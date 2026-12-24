@@ -198,7 +198,7 @@ def test_preview_and_mask_cover_prompt_adjustment_and_answers():
     assert not any(value in preview.text for value in (EMAIL, other, PASSWORD))
     marks = [mark for mark in preview.text.split() if mark.startswith("[[EMAIL-")]
     assert marks[0].rstrip(".") == marks[1] == marks[3] != marks[2]  # o mesmo e-mail, um marcador
-    assert result.prompt == request.current
+    assert result.prompt == request.source
 
 
 def test_secret_without_an_end_does_not_leak_into_the_other_texts():
@@ -207,3 +207,72 @@ def test_secret_without_an_end_does_not_leak_into_the_other_texts():
     text = request.sending().text
     assert "MIIB" not in text and PASSWORD not in text and "mantenha" in text
     assert result.prompt == key and result.unchanged
+
+
+LONG = "Revise o texto com cuidado. Mantenha os exemplos. " * 4
+
+
+def warnings_for(before, after, adjustment="melhore"):
+    return " ".join(refine(Echo("prompt", lambda _: after), before, adjustment)[1].warnings)
+
+
+@pytest.mark.parametrize(
+    "adjustment,warned",
+    [
+        ("mude o tom", True),
+        ("não deixe mais curto, só mude o tom", True),
+        ("mais curto", False),
+        ("resuma pela metade", False),
+        ("não invente nada e reduza", False),
+    ],
+)
+def test_shrinking_without_being_asked_is_warned(adjustment, warned):
+    assert ("encolheu" in warnings_for(LONG, LONG[:60], adjustment)) is warned
+    assert "encolheu" not in warnings_for(LONG, LONG[:150], adjustment)
+
+
+def test_placeholders_are_told_from_other_brackets():
+    text = "[público-alvo] [ ] [x] [1] lista[int] [site](http://a) [[EMAIL-ab12-1]] [tom] [tom]"
+    assert logic.placeholders(text) == ("[público-alvo]", "[tom]")
+
+
+def test_lost_placeholders_and_variables():
+    before = "Para [público-alvo], {{ nome }}, {idade}, ${CIDADE} e $PRAZO em [Tom]."
+    assert logic.lost_placeholders(before, before.replace("[Tom]", "[tom]")) == ()
+    after = "Para adultos, {{nome}} e ${CIDADE}."
+    assert logic.lost_placeholders(before, after) == (
+        "[público-alvo]",
+        "[Tom]",
+        "{idade}",
+        "$PRAZO",
+    )
+    assert "{idade}" in warnings_for(before, after) and "[Tom]" in warnings_for(before, after)
+
+
+def test_masked_value_that_vanished_is_told_without_showing_secrets():
+    text = warnings_for(f"Fale com {EMAIL}. senha: {PASSWORD}", "Fale com alguém.", "mais curto")
+    assert EMAIL in text and "senha (valor oculto)" in text and PASSWORD not in text
+
+
+def test_value_the_adjustment_only_repeats_is_not_missing():
+    before = f"Fale com {EMAIL}."
+    assert warnings_for(before, f"Fale já com {EMAIL}.", f"destaque {EMAIL}") == ""
+
+
+def test_altered_marker_is_told():
+    client = Echo("prompt", lambda text: text.replace("[[EMAIL-", "[[E-MAIL-"))
+    result = refine(client, f"Fale com {EMAIL}.", "revise")[1]
+    assert "alterou ou inventou" in " ".join(result.warnings) and EMAIL in " ".join(result.warnings)
+
+
+def test_new_prompt_warns_about_what_the_description_had():
+    request = logic.build_request(f"resposta para {EMAIL} usando {{{{nome}}}}")
+    text = " ".join(asyncio.run(logic.improve(ChatOnly(REPLY), None, request)).warnings)
+    assert EMAIL in text and "{{nome}}" in text and "encolheu" not in text
+
+
+def test_notes_do_not_claim_the_prompt_is_better():
+    result = logic.Improved("Use [tom].", ["papel definido"], ["Qual o prazo?"])
+    notes = logic.render_notes(result)
+    assert "O que a IA diz ter mudado:\n• papel definido" in notes
+    assert "Falta preencher no prompt:\n• [tom]" in notes and "• Qual o prazo?" in notes

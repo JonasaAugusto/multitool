@@ -89,6 +89,7 @@ class Improved:
     usage: Usage = Usage()
     model: str = ""
     unchanged: bool = False  # o ajuste devolveu o mesmo prompt
+    warnings: tuple[str, ...] = ()  # o que conferir, achado no computador
 
 
 @dataclass(frozen=True)
@@ -98,7 +99,9 @@ class Request:
     messages: list[dict]
     protected: tuple[Outgoing, ...] = field(repr=False)
     isolation: Isolation = field(repr=False)
-    current: str | None = field(default=None, repr=False)  # o prompt a ajustar; None se é novo
+    source: str = field(default="", repr=False)  # a descrição ou o prompt atual, sem máscara
+    source_masked: str = field(default="", repr=False)
+    adjustment: str | None = field(default=None, repr=False)  # None num prompt novo
 
     def sending(self) -> Sending:
         return sending([self.messages], self.protected)
@@ -139,7 +142,7 @@ def build_refinement(
     if sum(map(len, texts.values())) - len(current) > MAX_ADJUSTMENT_CHARS:
         raise PromptError(f"Ajuste longo demais (máximo de {MAX_ADJUSTMENT_CHARS} caracteres).")
     request = _assemble(_REFINE, texts, target, language, personal)
-    return replace(request, current=current)
+    return replace(request, adjustment=adjustment)
 
 
 def _assemble(
@@ -155,7 +158,7 @@ def _assemble(
         {"role": "system", "content": system.format(nonce=isolation.nonce, common=_COMMON)},
         {"role": "user", "content": "\n\n".join([header, *blocks])},
     ]
-    return Request(messages, protected, isolation)
+    return Request(messages, protected, isolation, next(iter(texts.values())), masked[0])
 
 
 def _protect(texts: Sequence[str], personal: bool) -> tuple[list[str], tuple[Outgoing, ...]]:
@@ -194,6 +197,7 @@ def render_notes(result: Improved) -> str:
     blocks = []
     for title, items in (
         ("O que a IA diz ter mudado", result.changes),
+        ("Falta preencher no prompt", placeholders(result.prompt)),
         ("Para melhorar ainda mais, informe", result.questions),
     ):
         if items:
@@ -212,8 +216,14 @@ async def improve(client: AIClient, model: str | None, request: Request) -> Impr
         result = parse_reply(_unmask(data, request))
     except PromptError as error:
         raise ReplyError(str(error), usage=reply.usage) from None
-    unchanged = request.current is not None and result.prompt == as_text(request.current)
-    return replace(result, usage=reply.usage, model=reply.model, unchanged=unchanged)
+    unchanged = request.adjustment is not None and result.prompt == as_text(request.source)
+    return replace(
+        result,
+        usage=reply.usage,
+        model=reply.model,
+        unchanged=unchanged,
+        warnings=_warnings(request, result.prompt),
+    )
 
 
 def _unmask(data: Any, request: Request) -> Any:
@@ -228,3 +238,76 @@ def _unmask(data: Any, request: Request) -> Any:
     for item in request.protected:
         text = item.restore(text)
     return text
+
+
+# -- conferência no computador -------------------------------------------------
+_PLACEHOLDER = re.compile(r"(?<![\w\[\]!])\[([^\[\]\n\"'{}]{2,60})\](?!\[|\(|\]|:\s*http)")
+_VARIABLE = re.compile(
+    r"\$?\{\{\s*[\w.\-]+\s*\}\}|\$?\{[^\W\d][\w.\- ]{0,60}\}|%[A-Z_]{2,}%|\$[A-Z_][A-Z0-9_]+"
+)
+_SHORTER = (
+    r"(?:mais\s+(?:curt|enxut|bre|concis|sucint|compact|diret|simples)"
+    r"|menor|encurt|enxug|resum|reduz|redu[cç]|condens|diminu|sintetiz|pela metade|short)"
+)
+_ASKS_SHORTER = re.compile(_SHORTER, re.IGNORECASE)
+_DENIES_SHORTER = re.compile(rf"\b(?:não|nunca|sem)\s+(?:\w+\s+){{0,2}}{_SHORTER}", re.IGNORECASE)
+_MAX_SHRINK = 0.4
+_SECRET_KINDS = {"SENHA", "CHAVE", "TOKEN"}
+
+
+def placeholders(prompt: str) -> tuple[str, ...]:
+    """Marcadores entre colchetes que falta preencher, como ``[público-alvo]``, sem repetir."""
+    found = [m[0] for m in _PLACEHOLDER.finditer(prompt) if any(map(str.isalpha, m[1]))]
+    return tuple(dict.fromkeys(found))
+
+
+def lost_placeholders(before: str, after: str) -> tuple[str, ...]:
+    """Marcadores e variáveis (``{{nome}}``, ``{nome}``, ``$NOME``) que não estão mais no texto."""
+
+    def key(text: str) -> str:
+        return "".join(text.split()).casefold()
+
+    left = set(map(key, (*placeholders(after), *_VARIABLE.findall(after))))
+    items = dict.fromkeys((*placeholders(before), *_VARIABLE.findall(before)))
+    return tuple(item for item in items if key(item) not in left)
+
+
+def _warnings(request: Request, prompt: str) -> tuple[str, ...]:
+    found = []
+    before, after = len(as_text(request.source)), len(prompt)
+    if request.adjustment is not None and after < before * (1 - _MAX_SHRINK):
+        if not _ASKS_SHORTER.search(_DENIES_SHORTER.sub("", request.adjustment)):
+            percent = round(100 * (before - after) / before)
+            found.append(
+                f"O prompt encolheu {percent}% sem que você pedisse: compare as versões para ver o "
+                "que saiu."
+            )
+    if lost := lost_placeholders(request.source, prompt):
+        found.append(
+            f"Não está mais no prompt: {', '.join(lost)}. É o esperado se você informou o valor ou "
+            "pediu para tirar; senão, algo se perdeu."
+        )
+    missing, altered = _lost_values(request, prompt)
+    if missing:
+        found.append(f"Dado que estava no seu texto e não está no prompt: {', '.join(missing)}.")
+    if altered:
+        found.append(
+            "A IA alterou ou inventou um marcador de dado ocultado, e o valor não pôde voltar. "
+            f"Procure e corrija no prompt: {', '.join(altered)}."
+        )
+    return tuple(found)
+
+
+def _lost_values(request: Request, prompt: str) -> tuple[list[str], list[str]]:
+    """Dados mascarados que sumiram e marcadores estragados. Segredo só aparece pelo tipo."""
+    missing, altered = [], []
+    for item in request.protected:
+        result = item.check(prompt)
+        altered += result.unknown
+        for mark in result.missing:
+            value = item.restore(mark)
+            if mark in request.source_masked and value not in prompt:
+                kind = mark[2:].partition("-")[0]
+                secret = kind in _SECRET_KINDS
+                missing.append(f"{kind.lower()} (valor oculto)" if secret else value)
+    return missing, altered
