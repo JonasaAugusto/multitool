@@ -7,7 +7,7 @@ import unicodedata
 
 import pytest
 
-from featherbox_kit.quotes import count_quote, find_quote
+from featherbox_kit.quotes import count_quote, find_quote, unsupported_numbers
 
 CONTRACT = (
     "Cláusula 4. O locatário dará aviso prévio\r\nde trinta dias, por escri-\nto, ao locador.\r\n"
@@ -157,4 +157,39 @@ def test_hostile_text_takes_linear_time(source, quote):
     find_quote(source, quote)
     count_quote(source, quote)
     # Folgado para máquina ocupada; com custo quadrático seriam horas.
+    assert time.perf_counter() - started < 60
+
+
+@pytest.mark.parametrize(
+    ("statement", "evidence", "missing"),
+    [
+        ("pagar 1.500 até 10/02", "pagar até 10/02", ("1.500",)),
+        ("pagar 1250,90", "pagar R$ 1.250,90", ()),
+        ("pagar 1.250,90", "pagar 1250,90", ()),
+        ("pagar 5.000", "pagar 5.000,00", ()),
+        ("pagar 5.000", "pagar 5,000", ("5.000",)),  # no Brasil, 5,000 é cinco
+        ("pagar 5.000", "pagar 50.000", ("5.000",)),
+        ("são 3,5 metros", "são 3.5 metros", ()),
+        ("são 3,5 metros", "são 35 metros", ("3,5",)),
+        ("em 10/02", "em 02/10", ("10/02",)),
+        ("em 10/2", "em 10/02/2025", ()),
+        ("em 10/02/2026", "em 10/02/2025", ("10/02/2026",)),
+        ("em 10/02/2026", "em 10/02", ("10/02/2026",)),
+        ("às 14h30", "às 14:30", ()),
+        ("às 14:45", "às 14:30", ("14:45",)),
+        ("versão 1.2.3", "versão 1.2.4", ("1.2.3",)),
+        ("7 pessoas, 7 votos e 8 faltas", "nada", ("7", "8")),
+        ("são ٣ pessoas", "são 3 pessoas", ()),
+        ("sem número", "", ()),
+    ],
+)
+def test_unsupported_numbers(statement, evidence, missing):
+    assert unsupported_numbers(statement, evidence) == missing
+
+
+def test_unsupported_numbers_with_hostile_text():
+    started = time.perf_counter()
+    for text in ("9" * 1_000_000, "1." * 500_000, "1/" * 500_000, "1.000" * 200_000):
+        assert unsupported_numbers(text, text) == ()
+        assert unsupported_numbers(text, "")
     assert time.perf_counter() - started < 60

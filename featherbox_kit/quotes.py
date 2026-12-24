@@ -9,6 +9,7 @@ maiúsculas. Trecho quase igual não é prova. Para conferir a página, passe s�
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from array import array
 from collections.abc import Iterator
@@ -40,6 +41,9 @@ _NEGATIONS = frozenset(
     for word in ("não", "nem", "nunca", "jamais", "tampouco", "sem", "not", "never")
 )
 _LONGEST_NEGATION = max(map(len, _NEGATIONS))
+# Data (10/02/2025), hora (14:30 ou 14h30) ou número com separadores (1.250,90).
+_NUMBER = re.compile(r"\d+(?:/\d+)+|\d+(?:[:h]\d+)+|\d+(?:[.,]\d+)*", re.IGNORECASE)
+_THOUSANDS = re.compile(r"[1-9]\d{0,2}(?:([.,])\d{3})(?:\1\d{3})*")
 
 
 @dataclass(frozen=True)
@@ -78,6 +82,47 @@ def count_quote(source: str, quote: str) -> int:
         if start >= last_end:
             count, last_end = count + 1, end
     return count
+
+
+def unsupported_numbers(statement: str, evidence: str) -> tuple[str, ...]:
+    """Números de ``statement`` que não estão em ``evidence``, como foram escritos e sem repetir.
+
+    Compara o valor: 1.250,90 e 1250,90 são o mesmo número. Data sem o ano é aceita se a prova tiver
+    a data completa. Não confere sinal, unidade nem número por extenso.
+    """
+    known: set[tuple[str, ...]] = set()
+    for match in _NUMBER.finditer(evidence):
+        value = _number_value(match[0])
+        known.add(value)
+        if value[0] == "/":
+            known.add(value[:3])
+    missing = (m[0] for m in _NUMBER.finditer(statement) if _number_value(m[0]) not in known)
+    return tuple(dict.fromkeys(missing))
+
+
+def _number_value(written: str) -> tuple[str, ...]:
+    """O que o número vale, em partes comparáveis. Sem int(): ele recusa número gigante."""
+    if not written.isascii():
+        written = "".join(str(int(c)) if c.isdecimal() else c for c in written)
+    written = written.lower().replace("h", ":")
+    for mark in "/:":
+        if mark in written:
+            return (mark, *(_plain(part) for part in written.split(mark)))
+    whole, decimals = written, ""
+    marks = [char for char in written if char in ".,"]
+    if len(set(marks)) == 2 and marks.count(marks[-1]) == 1:  # 1.250,90 ou 1,250.90
+        whole, decimals = written.rsplit(marks[-1], 1)
+    elif marks == [","] or marks == ["."] and not _THOUSANDS.fullmatch(written):
+        whole, decimals = written.split(marks[0])
+    if any(mark in whole for mark in ".,"):
+        if not _THOUSANDS.fullmatch(whole):
+            return ("texto", written)  # versão, código ou item: 1.2.3
+        whole = whole.replace(".", "").replace(",", "")
+    return ("número", _plain(whole), decimals.rstrip("0"))
+
+
+def _plain(digits: str) -> str:
+    return digits.lstrip("0") or "0"
 
 
 def _matches(source: str, quote: str) -> Iterator[tuple[int, int]]:
