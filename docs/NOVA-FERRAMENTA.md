@@ -290,6 +290,7 @@ Outra ferramenta que precise disso exige mudar este contrato antes do código.
 | `ai` | contrato de IA: `AIClient`, `ChatResult`, `Usage`, `ask_json`, `AIError` e derivadas |
 | `deepseek` | `DeepSeekClient`, o cliente pronto; só no `cli.py` e nos testes |
 | `media` | áudio e vídeo pelo ffmpeg. Toda entrada passa por `input_arguments` (ou `INPUT_LIMITS`): limitar só os protocolos não basta |
+| `inference` | modelo ONNX na CPU: `open_session`, `available_memory`, `limit_memory` e `is_out_of_memory`; o processo separado é o de `processes` |
 | `images` | `FORMATS` e `HINT`: todo `Image.open` de arquivo do usuário leva `formats=`, senão o Pillow tenta dezenas de leitores pelo conteúdo |
 | `programs` | `find_program` e `run_program`: ffmpeg e outros executáveis, com andamento e cancelamento. No Windows terminam junto com o app, mesmo se ele cair: não use para abrir algo que deva continuar depois, como o Explorer |
 | `download` | `fetch`: modelos com revisão fixa, retomada, espaço em disco e SHA-256 |
@@ -329,6 +330,11 @@ self.ctx.run_async(asyncio.to_thread(logic.converter, origem, destino), self.don
 - Modelo muito pesado roda em processo separado, por `run_process`, para a memória voltar ao sistema.
   Exemplo: `featherbox_kit/ocr/runner.py`. O programa que chama precisa da guarda
   `if __name__ == "__main__":`.
+- Nesse processo, chame `limit_memory` logo no início, antes de importar numpy e onnxruntime. Só nele:
+  no processo principal, o teto valeria para o app inteiro.
+- Entrada de áudio e vídeo sempre por `media.input_arguments`, que impede um arquivo de abrir outros.
+- O ffmpeg roda sempre a partir do processo principal, nunca dentro do processo do modelo: assim o
+  cancelamento encerra os dois, e o teto de memória do modelo não vale para ele.
 - Executável externo: `run_program`, com lista de argumentos. Ele recusa `.bat` e `.cmd`, porque o
   Windows os abre pelo `cmd.exe`, que leria os argumentos como comandos; não contorne isso.
 - A exceção é `snippets/runner.py`, que existe para rodar no terminal o comando escrito pelo usuário:
