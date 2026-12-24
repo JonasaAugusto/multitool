@@ -210,6 +210,11 @@ def test_product_addresses():
     assert update_source.LATEST_URL == base + "latest/download/latest.json"
     assert update_manifest.installer_url("0.3.0") == base + "download/v0.3.0/Featherbox-Setup.exe"
     assert all(len(base64.b64decode(key, validate=True)) == 32 for key in update_source.PUBLIC_KEYS)
+    # Trocar uma destas deixa sem atualização quem já instalou: veja docs/PUBLICAR.md.
+    assert update_source.PUBLIC_KEYS == (
+        "JvrctiIUNwOHvrQL2krF9k1onf2AGDzf6nq3HI4LI9M=",
+        "c1hg4j/0nifhuDEnek0YnwdGcZ/xeHbcnsk+qbRaeN8=",
+    )
     source = Path(update_source.__file__).read_text("utf-8")
     assert "import os" not in source and "environ" not in source and "open(" not in source
 

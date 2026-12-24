@@ -16,4 +16,7 @@ DOWNLOAD_PREFIX = "https://github.com/JonasaAugusto/multitool/releases/download/
 INSTALLER_NAME = "Featherbox-Setup.exe"
 
 # Ed25519, 32 bytes em base64: a principal e a reserva. Vazia, o app não procura atualização.
-PUBLIC_KEYS: tuple[str, ...] = ()
+PUBLIC_KEYS: tuple[str, ...] = (
+    "JvrctiIUNwOHvrQL2krF9k1onf2AGDzf6nq3HI4LI9M=",
+    "c1hg4j/0nifhuDEnek0YnwdGcZ/xeHbcnsk+qbRaeN8=",
+)
