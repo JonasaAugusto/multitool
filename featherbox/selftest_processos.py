@@ -265,7 +265,7 @@ def _enlarge(work: Path, models: Path | None) -> str:
     source, large = work / "pequena.png", work / "ampliada.png"
     Image.radial_gradient("L").resize((32, 32)).convert("RGB").save(source)
     logic.enlarge(source, large, logic.Options(factor=4, quality="rapido"), models)
-    with Image.open(large) as image:
+    with Image.open(large, formats=("PNG",)) as image:
         assert image.size == (128, 128), f"saiu com {image.size}"
         low, high = image.convert("L").getextrema()
     assert high - low > 50, "a imagem ampliada saiu lisa"
