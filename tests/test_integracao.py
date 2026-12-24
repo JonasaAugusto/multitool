@@ -9,6 +9,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]
@@ -110,3 +111,19 @@ def test_package_receives_licenses_and_rejects_unlisted(tmp_path, monkeypatch):
     bundled.write_text(json.dumps(["pytest"]), "utf-8")
     with pytest.raises(SystemExit, match="sem constar nos avisos"):
         notices.package(package)
+
+
+def test_ci_is_read_only_pinned_and_always_audits():
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8")
+    config = yaml.safe_load(text)
+    assert config["permissions"] == {"contents": "read"}
+    for job in config["jobs"].values():
+        assert "permissions" not in job and job["timeout-minutes"] == 60
+        for step in job["steps"]:
+            if "uses" in step:  # commit inteiro: uma tag pode ser trocada
+                assert re.fullmatch(r"[\w-]+/[\w-]+@[0-9a-f]{40}", step["uses"]), step["uses"]
+        audits = {s["run"].split()[-1]: s for s in job["steps"] if "pip-audit" in s.get("run", "")}
+        assert audits.keys() == {"requirements.txt", "requirements-dev.txt"}
+        for step in audits.values():
+            assert step["if"] == "${{ !cancelled() }}" and "--require-hashes" in step["run"]
+            assert re.findall(r"--ignore-vuln (\S+)", step["run"]) == ["CVE-2026-137940"]

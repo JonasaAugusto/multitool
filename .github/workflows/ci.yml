@@ -10,7 +10,7 @@ permissions:
 jobs:
   qualidade:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60 # a suíte inteira leva uns 20 minutos
     steps:
       # Ações fixadas por commit (cadeia de suprimentos).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,8 +54,10 @@ jobs:
       # Única exceção: CVE-2026-137940, falha no ImageMath do Pillow, ainda sem versão corrigida.
       # O Featherbox não usa o ImageMath (tests/test_imagens.py garante). Remova o --ignore-vuln
       # das duas auditorias assim que o Pillow publicar a correção e os locks forem atualizados.
+      # As duas auditorias rodam mesmo que um teste ou a outra auditoria reprove.
       - name: Auditoria de vulnerabilidades (app)
+        if: ${{ !cancelled() }}
         run: pip-audit --require-hashes --disable-pip --ignore-vuln CVE-2026-137940 -r requirements.txt
       - name: Auditoria de vulnerabilidades (ferramentas de desenvolvimento)
-        if: ${{ !cancelled() }}  # roda mesmo que a auditoria do app reprove
+        if: ${{ !cancelled() }}
         run: pip-audit --require-hashes --disable-pip --ignore-vuln CVE-2026-137940 -r requirements-dev.txt
