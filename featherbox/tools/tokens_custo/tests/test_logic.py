@@ -1,4 +1,5 @@
 import hashlib
+import os
 import subprocess
 import sys
 import threading
@@ -23,7 +24,7 @@ def models_dir(tmp_path, monkeypatch):
     data = tokenizer.to_str().encode()
     for name in vocab.VOCABULARIES:
         install(monkeypatch, tmp_path, name, data)
-    monkeypatch.setattr(logic, "_loaded", None)
+    monkeypatch.setattr(logic, "_loaded", {})
     return tmp_path
 
 
@@ -116,13 +117,15 @@ def test_vocabulario_corrompido(models_dir, monkeypatch, damage):
         logic.count("abc", "gpt-4o", models_dir)
 
 
-def test_troca_de_vocabulario_e_cache(models_dir, monkeypatch):
+def test_cada_vocabulario_e_carregado_uma_vez(models_dir):
     logic.count("a", "gpt-4o", models_dir)
-    first = logic._loaded
-    logic.count("b", "claude-opus-5-6", models_dir)
-    assert logic._loaded is first
+    first = logic._loaded["o200k"]
     logic.count("a", "deepseek-flash", models_dir)
-    assert logic._loaded[0][0].parent.name == "deepseek"
+    logic.count("b", "claude-opus-5-6", models_dir)
+    assert logic._loaded["o200k"] is first and list(logic._loaded) == ["o200k", "deepseek"]
+    os.utime(models_dir / "o200k" / "tokenizer.json", (1, 1))  # trocado em disco: lê de novo
+    logic.count("a", "gpt-4o", models_dir)
+    assert logic._loaded["o200k"] is not first
 
 
 def test_varios_modelos_leem_o_texto_uma_vez_por_vocabulario(models_dir, monkeypatch):

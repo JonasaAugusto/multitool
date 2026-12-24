@@ -84,12 +84,12 @@ def vocabulary_for(model: str) -> tuple[str, bool] | None:
 
 
 _lock = threading.Lock()
-_loaded: tuple[tuple, Tokenizer] | None = None
+_loaded: dict[str, tuple[tuple, Tokenizer]] = {}
 
 
 def _load(models_dir: Path, vocabulary_id: str) -> Tokenizer:
-    """Carrega e guarda um vocabulário por vez; cada um ocupa dezenas de MB."""
-    global _loaded
+    """Carrega uma vez e guarda. Cada um ocupa cerca de 40 MB, mas relê-lo prende o GIL por até
+    0,8 s: a tela, que conta com os dois a cada mudança do texto, congelaria sempre."""
     path = vocab.vocabulary_path(models_dir, vocabulary_id)
     corrupted = TokenError(
         f"O vocabulário {vocab.VOCABULARIES[vocabulary_id].label} está corrompido. Baixe-o de novo."
@@ -98,8 +98,8 @@ def _load(models_dir: Path, vocabulary_id: str) -> Tokenizer:
         try:
             info = path.stat()
             key = (path, info.st_mtime_ns, info.st_size)
-            if _loaded and _loaded[0] == key:
-                return _loaded[1]
+            if (kept := _loaded.get(vocabulary_id)) and kept[0] == key:
+                return kept[1]
             intact = vocab.is_intact(path, vocabulary_id)
         except OSError as error:
             raise TokenError("Não foi possível ler o vocabulário baixado.") from error
@@ -115,7 +115,7 @@ def _load(models_dir: Path, vocabulary_id: str) -> Tokenizer:
         tokenizer.encode_special_tokens = True
         tokenizer.no_truncation()
         tokenizer.no_padding()
-        _loaded = key, tokenizer
+        _loaded[vocabulary_id] = key, tokenizer
         return tokenizer
 
 
