@@ -6,7 +6,12 @@ import pytest
 from featherbox_kit.ai import AIConnectionError, ChatResult, MissingKeyError, Usage
 from featherbox_kit.data import MemoryData
 
-from .. import logic, rules
+from .. import logic, rules, runner
+
+# Montados por concatenação, para não parecerem segredos reais a um varredor.
+GITHUB = "ghp_" + "Ab1" * 12
+BEARER = "Zx9" * 8
+URL_PASSWORD = "S3nh" + "aFicticia"
 
 
 def test_make_snippet_validates():
@@ -110,6 +115,76 @@ def test_review_accepts_any_client_and_reports_tokens():
     assert [m["role"] for m in messages] == ["system", "user"]
     assert "dado\nnão confiável" in messages[0]["content"] and "JSON" in messages[0]["content"]
     assert json.loads(messages[1]["content"]) == {"shell": "cmd", "comando": command}
+
+
+@pytest.mark.parametrize(
+    "command,secret,kind,found",
+    [
+        (
+            f'curl -H "Authorization: Bearer {BEARER}" https://api.exemplo.com',
+            BEARER,
+            "TOKEN",
+            "linha 1: token de acesso",
+        ),
+        (
+            f"echo um\ngit clone https://ana:{URL_PASSWORD}@exemplo.com/a.git",
+            URL_PASSWORD,
+            "SENHA",
+            "linha 2: senha em URL",
+        ),
+        (f'gh "{GITHUB}" & echo {GITHUB}', GITHUB, "TOKEN", "linha 1: token do GitHub"),
+    ],
+)
+def test_the_secret_never_leaves_and_the_command_stays(command, secret, kind, found, caplog):
+    caplog.set_level("DEBUG")
+    client = ChatOnly('{"risco": "baixo", "resumo": "x", "motivos": []}')
+    plan = runner.build_plan("cmd", command)
+    request = logic.review_request(plan.shell, plan.command)
+    preview = request.sending()
+    outcome = asyncio.run(logic.send_review(client, None, request))
+    messages = client.calls[0][0]
+    assert preview.text == messages[1]["content"] and preview.instructions == messages[0]["content"]
+    assert secret not in str(messages) and secret not in caplog.text + repr(outcome)
+    sent = json.loads(messages[1]["content"])["comando"]
+    assert f"[[{kind}-" in sent and request.protected.restore(sent) == command == plan.command
+    assert outcome.withheld == (found,)
+    assert "[[" in messages[0]["content"] and "ponto de atenção" in messages[0]["content"]
+
+
+def test_personal_data_stays_because_it_helps_the_review():
+    command = "git config user.email ana@exemplo.com"
+    request = logic.review_request("cmd", command)
+    assert json.loads(request.messages[1]["content"])["comando"] == command
+    assert request.withheld == ()
+
+
+def test_a_marker_in_the_reply_is_shown_as_a_hidden_secret():
+    reply = {
+        "risco": "alto",
+        "resumo": "Usa [[TOKEN-a1b2-1]] e token-A1B2-1.",
+        "motivos": ["[[SENHA-a1b2-2]] exposta", "Test [[ -f x ]] fica"],
+    }
+    review = logic.parse_review(reply)
+    assert review.summary == "Usa (segredo oculto) e (segredo oculto)."
+    assert review.reasons == ("(segredo oculto) exposta", "Test [[ -f x ]] fica")
+
+
+def test_what_was_hidden_from_the_ai_is_still_checked_here():
+    """Um perigo escrito como se fosse uma senha some do pedido, mas não da verificação local."""
+    command = '$password = "$(Remove-Item C:/dados -Recurse -Force)"'
+    client = ChatOnly('{"risco": "baixo", "resumo": "x", "motivos": []}')
+    outcome = asyncio.run(logic.review_command(client, None, "powershell", command))
+    assert "Remove-Item" not in client.calls[0][0][1]["content"] and outcome.withheld
+    assert logic.assess("powershell", command, outcome).needs_confirmation
+
+
+def test_refused_replies_are_still_paid_for():
+    assert _review(ChatOnly('{"risco": "nenhum", "resumo": "x"}')).usage == Usage(10, 5, 15)
+
+
+def test_hide_secrets_for_titles():
+    assert logic.hide_secrets(f"Login {GITHUB} agora") == "Login (segredo oculto) agora"
+    assert logic.hide_secrets("Listar") == "Listar"
 
 
 @pytest.mark.parametrize(

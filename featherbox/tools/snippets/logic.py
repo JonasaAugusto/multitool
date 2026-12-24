@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
@@ -10,6 +11,8 @@ from typing import Any
 
 from featherbox_kit.ai import AIClient, AIError, AIResponseError, Usage, ask_json
 from featherbox_kit.data import DataStore
+from featherbox_kit.outgoing import Outgoing, Sending, protect, sending
+from featherbox_kit.sensitive import secret_spans
 
 from . import rules
 
@@ -201,6 +204,9 @@ Considere: exclusão ou sobrescrita de arquivos, formatação e partições, reg
 usuários, serviços, firewall e antivírus, download e execução de código, envio de dados para fora,
 leitura de credenciais, ofuscação, persistência, desligamento, instalação ou remoção de programas
 e variáveis vazias que ampliem o alcance de uma exclusão.
+Um trecho como [[TOKEN-a1b2-1]], [[SENHA-a1b2-1]] ou [[CHAVE-a1b2-1]] é um segredo que o programa
+ocultou antes do envio; o comando real tem o valor. Não o trate como erro. Segredo escrito no
+próprio comando é um ponto de atenção: aponte-o nos motivos, sem repetir o marcador.
 Responda somente com um objeto JSON neste formato:
 {"risco": "baixo" | "medio" | "alto", "resumo": "o que o comando faz, em português, 1 a 3 frases",
 "motivos": ["cada ponto de atenção, em português"]}
@@ -221,6 +227,50 @@ class ReviewOutcome:
     review: Review | None = None
     failure: str = ""
     usage: Usage = Usage()
+    withheld: tuple[str, ...] = ()  # segredos que a IA não viu: "linha 1: token do GitHub"
+
+
+@dataclass(frozen=True)
+class ReviewRequest:
+    """O pedido pronto. A prévia e o envio usam estas mesmas mensagens."""
+
+    messages: list[dict[str, str]]
+    protected: Outgoing
+    withheld: tuple[str, ...] = ()
+
+    def sending(self) -> Sending:
+        return sending([self.messages], [self.protected])
+
+
+HIDDEN = "(segredo oculto)"
+# Marcador do kit, mesmo que a IA mude maiúsculas ou perca colchetes.
+_MARKER = re.compile(r"\[{0,2}\b(?:SENHA|CHAVE|TOKEN)-[0-9a-f]{4,}-\d+\b\]{0,2}", re.IGNORECASE)
+
+
+def find_secrets(text: str) -> tuple[str, ...]:
+    """Linha e tipo de cada segredo reconhecido, sem o valor. Vazio não garante que não haja."""
+    found = (
+        f"linha {text.count(chr(10), 0, at) + 1}: {kind}" for at, _, kind in secret_spans(text)
+    )
+    return tuple(dict.fromkeys(found))
+
+
+def hide_secrets(text: str) -> str:
+    """O texto com "(segredo oculto)" no lugar de cada segredo reconhecido, para mostrar na tela."""
+    pieces, last = [], 0
+    for start, end, _ in secret_spans(text):
+        pieces += (text[last:start], HIDDEN)
+        last = end
+    return "".join((*pieces, text[last:]))
+
+
+def review_request(shell: str, command: str) -> ReviewRequest:
+    """Monta o pedido com os segredos trocados por marcadores. O comando recebido não muda.
+
+    Só segredos são trocados: caminho e e-mail de conta ajudam a avaliar o risco.
+    """
+    protected = protect(command, personal=False)
+    return ReviewRequest(review_messages(shell, protected.text), protected, find_secrets(command))
 
 
 def review_messages(shell: str, command: str) -> list[dict[str, str]]:
@@ -242,21 +292,32 @@ def parse_review(data: Any) -> Review:
     risk = _fold(risk.strip())
     if risk not in RISKS or not summary.strip():
         raise error
-    cleaned = tuple(r.strip()[:500] for r in reasons if isinstance(r, str) and r.strip())
-    return Review(risk, summary.strip()[:1500], cleaned[:12])
+    cleaned = tuple(_plain(r)[:500] for r in reasons if isinstance(r, str) and r.strip())
+    return Review(risk, _plain(summary)[:1500], cleaned[:12])
+
+
+def _plain(text: str) -> str:
+    return _MARKER.sub(HIDDEN, text.strip())
 
 
 async def review_command(
     client: AIClient, model: str | None, shell: str, command: str
 ) -> ReviewOutcome:
-    """Envia o comando à IA. Chame somente por ação do usuário."""
+    """Envia o comando à IA, sem os segredos reconhecidos. Chame somente por ação do usuário."""
+    return await send_review(client, model, review_request(shell, command))
+
+
+async def send_review(client: AIClient, model: str | None, request: ReviewRequest) -> ReviewOutcome:
+    """Envia exatamente as mensagens de ``request``, as mesmas que a prévia mostrou."""
+    usage = Usage()
     try:
-        reply = await ask_json(
-            client, review_messages(shell, command), model=model, reasoning_effort="high"
-        )
-        return ReviewOutcome(review=parse_review(reply.data), usage=reply.usage)
+        reply = await ask_json(client, request.messages, model=model, reasoning_effort="high")
+        usage = reply.usage
+        return ReviewOutcome(parse_review(reply.data), usage=usage, withheld=request.withheld)
     except AIError as error:
-        return ReviewOutcome(failure=str(error))
+        if isinstance(error, AIResponseError):  # recusada, mas cobrada
+            usage += error.usage
+        return ReviewOutcome(failure=str(error), usage=usage, withheld=request.withheld)
 
 
 # -- risco final --------------------------------------------------------------
