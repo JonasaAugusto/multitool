@@ -131,8 +131,12 @@ Pela linha de comando, com a DeepSeek e a chave na variável de ambiente `DEEPSE
 ```text
 python -m proofreader.cli texto.md --ver-envio
 python -m proofreader.cli texto.md --objetivo "mensagem formal" --mudancas --uso
-python -m proofreader.cli - --saida corrigido.md < texto.md
+python -m proofreader.cli - --saida corrigido.md --sim < texto.md
 ```
+
+Antes de enviar, o comando mostra no terminal as instruções e o texto exatos, já mascarados, e só envia se
+você responder `s`. Sem ninguém no terminal, como num script ou com a entrada redirecionada, nada sai sem
+`--sim`, que dispensa a prévia e a pergunta.
 
 `--ver-envio` mostra o que sairia, já mascarado, e termina sem enviar nem pedir chave; `--sem-mascara`
 libera os dados pessoais. Nos outros casos, a saída padrão traz só o texto, com as mudanças sem risco; avisos, mudanças, tokens e erros vão para

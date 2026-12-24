@@ -11,8 +11,10 @@ from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
 from featherbox_kit.cli_ai import (
     add_ai,
+    add_confirmation,
     add_preview,
     client_or_env,
+    confirm_sending,
     deepseek_client,
     show_sending,
     show_usage,
@@ -37,6 +39,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     add_ai(parser, "o texto e o objetivo")
     add_preview(parser)
+    add_confirmation(parser)
     cli.add_output(parser)
     return parser
 
@@ -80,7 +83,9 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
         cli.check_output(args)
         _keep_original(args)
         request = prepare()
-        result = asyncio.run(logic.correct(client_or_env(client), args.modelo, request))
+        ready = client_or_env(client)
+        confirm_sending(logic.preview(request), yes=args.sim)
+        result = asyncio.run(logic.correct(ready, args.modelo, request))
         text = result.full_text if args.aceitar_tudo else result.text
         cli.write_output(args, f"{text}\n")
         _report(result, args)
