@@ -159,7 +159,7 @@ def test_half_of_the_volume_is_the_voice(no_ffmpeg, source, work, models):
 def test_estimates_count_blocks(monkeypatch, no_ffmpeg, source, work, models):
     """Com um relógio que anda 3 s por bloco, o tempo restante aparece no segundo e zera no fim."""
     clock, remaining = [0.0], []
-    monkeypatch.setattr(logic.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(logic.time, "perf_counter", lambda: clock[0])
 
     class Timed(logic.Status):
         def __setattr__(self, name, value):

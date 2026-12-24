@@ -167,7 +167,7 @@ def separate(
     ``track`` conta a partir de 0. Com ``start`` ou ``seconds``, separa só o trecho. Nada é baixado.
     Em erro ou cancelamento, os arquivos desta chamada são apagados.
     """
-    began = time.monotonic()
+    began = time.perf_counter()
     status = status or Status()
     model = model or catalog.CHOSEN
     if model is None:
@@ -213,7 +213,7 @@ def separate(
                 with contextlib.suppress(OSError):  # o erro original vale mais que este
                     file.unlink(missing_ok=True)
         raise
-    seconds = time.monotonic() - began
+    seconds = time.perf_counter() - began
     return Separated(song, vocals, seconds, follower.block_seconds, follower.layout)
 
 
@@ -246,7 +246,7 @@ class _Follower:
             self.layout = value
             return
         status, (ready, total) = self._status, value
-        now = time.monotonic()
+        now = time.perf_counter()
         if ready == 0:  # o modelo já está aberto
             status.start("Separando a voz")
             self._opened = now
