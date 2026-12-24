@@ -20,6 +20,14 @@ mantendo a forma como você escreve. O resultado vai para uma caixa editável.
 - **Reescrita conferida:** a tela mostra o original acima da reescrita e avisa sobre número,
   moeda, unidade, data, horário, link, nome, negação e condição ou compromisso (multa, prazo,
   “se”, “até”…) que saiu, entrou ou mudou, e sobre trecho copiado das amostras.
+- **Palavras que mudaram:** lista neutra, sem dizer que há erro, das palavras que sumiram e das que
+  apareceram. Serve para achar a troca que os avisos não reconhecem: cor, lugar, pessoa, produto.
+- **Versões:** uma resposta nova não apaga a anterior nem o que você editou; “Voltar à versão
+  anterior” traz os dois de volta. As versões somem ao fechar a tela.
+- **Quanto a conferência acerta:** em 40 casos inventados, escritos antes de rodar e sem ajuste
+  depois, os avisos pegaram **6 de 20** mudanças de fato e deram **3 alarmes falsos em 20** mudanças
+  só de tom. As 14 que passaram eram trocas de palavra comum (“preta” por “branca”, “irmão” por
+  “primo”); todas aparecem na lista de palavras. Sem aviso, portanto, não quer dizer sem mudança.
 - **Limites:** 8.000 caracteres de mensagem, 8.000 de amostras e 500 de contexto; acima disso, o
   pedido é recusado, nunca cortado. A conferência compara formatos e listas de palavras, não o
   sentido: “a azul” por “a vermelha” passa sem aviso, e uma negação retirada só pelo tom gera aviso.
@@ -75,7 +83,8 @@ asyncio.run(main())
 
 Sem `rewrite=True`, a IA só analisa, o estilo não entra no pedido e `result.text` é a mensagem
 original. `request.sending()` descreve o que sairia, para mostrar antes de enviar, e
-`personal=False` em `prepare` libera os dados pessoais. `result.alerts` traz o que conferir;
+`personal=False` em `prepare` libera os dados pessoais. `result.alerts` traz o que conferir e
+`logic.render_words(result)`, as palavras que mudaram;
 `issue.found` é falso, e `issue.excerpt` vazio, quando a citação não está na mensagem. Entrada vazia ou grande demais levanta `InputError` já em `prepare`, antes de qualquer
 envio. Falha de conexão, de chave ou resposta cortada ou fora do formato levanta `AIError`. O segundo argumento
 de `review` é o nome do modelo; `None` usa o padrão do cliente.
@@ -99,7 +108,7 @@ python -m tone_checker.cli mensagem.txt --reescrever --ver-envio
 python -m tone_checker.cli - --reescrever --estilo meus-emails.txt --uso < mensagem.txt
 ```
 
-A saída padrão traz o tom, a análise e, com `--reescrever`, a nova versão; avisos, tokens e erros vão para
+A saída padrão traz o tom, a análise e, com `--reescrever`, a nova versão; avisos, palavras que mudaram, tokens e erros vão para
 o stderr. `--ver-envio` mostra o que sairia, sem enviar nem exigir chave, e `--sem-mascara` libera os
 dados pessoais. O estilo é lido do arquivo a cada vez e nunca é guardado. `--saida` grava em arquivo, e um
 existente só é trocado com `--substituir`. `DEEPSEEK_BASE_URL` muda o endereço da API.
