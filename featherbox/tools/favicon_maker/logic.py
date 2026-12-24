@@ -9,6 +9,8 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from featherbox.core.images import FORMATS, HINT
+
 IMAGE_TYPES = ("png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff")
 FIT_MODES = ("pad", "crop")
 MAX_PIXELS = 60_000_000
@@ -70,7 +72,9 @@ def load(source: Path | bytes):
     from PIL import Image, ImageOps
 
     try:
-        with Image.open(io.BytesIO(source) if isinstance(source, bytes) else source) as image:
+        with Image.open(
+            io.BytesIO(source) if isinstance(source, bytes) else source, formats=FORMATS
+        ) as image:
             if image.width * image.height > MAX_PIXELS:
                 raise IconError("Imagem grande demais (limite de 60 megapixels).")
             result = ImageOps.exif_transpose(image).convert("RGBA")
@@ -79,7 +83,7 @@ def load(source: Path | bytes):
     except Image.DecompressionBombError as error:
         raise IconError("Imagem grande demais.") from error
     except (OSError, SyntaxError, ValueError) as error:
-        raise IconError("Não foi possível abrir a imagem.") from error
+        raise IconError(f"Não foi possível abrir a imagem. {HINT}") from error
     if result.getchannel("A").getbbox() is None:
         raise IconError("A imagem é totalmente transparente.")
     return result
