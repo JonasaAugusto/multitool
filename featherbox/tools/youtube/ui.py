@@ -283,8 +283,7 @@ class YoutubePage(ToolPage):
         name = path.name if path else artifact.name
         self.result_label.setText(f"{name}\n{logic.describe(outcome)}")
         if path:
-            self._saved_in = path.parent
-            self.open_button.show()
+            self._offer_saved(path)
             self.status.show_message(f"Pronto! Salvo em {path}", "ok")
             return
         self.save_button.set_artifact(artifact)
@@ -344,10 +343,16 @@ class YoutubePage(ToolPage):
             self.save_button.show()
 
     def _saved(self, path: Path) -> None:
-        if self._sound is not None:  # saiu da área temporária: agora é do usuário
-            self._sound = None
-            self._ready = (path, path.name)
+        self._sound = None  # saiu da área temporária: agora é do usuário
+        self._offer_saved(path)
         self.status.show_message(f"Salvo em {path}", "ok")
+
+    def _offer_saved(self, path: Path) -> None:
+        self._saved_in = path.parent
+        self.open_button.show()
+        self._ready = (path, path.name)
+        self.send_button.setText("Transcrever este arquivo")
+        self._update()
 
     def _discard(self, artifact: Any) -> None:
         """Apaga da área temporária; nunca um arquivo que o usuário salvou."""

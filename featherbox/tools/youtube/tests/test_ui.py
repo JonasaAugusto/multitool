@@ -280,6 +280,45 @@ def test_params_and_enter_never_send(page, fake_client, receiver):
     assert fake_client.downloads == 1 and not receiver.offers
 
 
+@pytest.mark.parametrize("audio", [True, False])
+def test_saved_file_is_sent_without_another_download(page, fake_client, receiver, tmp_path, audio):
+    page.audio.setChecked(audio)
+    page.start()
+    assert not receiver.offers and page.send_button.text() == "Transcrever este arquivo"
+    page.send_button.click()
+    saved = tmp_path / ("Título teste.mp3" if audio else "Título teste.mp4")
+    assert [(offer.path, offer.name) for offer in receiver.offers] == [(saved, saved.name)]
+    page.transcribe()  # o destino trocou de arquivo, mas o do usuário fica
+    assert saved.is_file() and fake_client.downloads == 2
+
+
+def test_saved_file_deleted_by_the_user(page, fake_client, receiver, tmp_path):
+    page.audio.setChecked(True)
+    page.start()
+    (tmp_path / "Título teste.mp3").unlink()
+    page.send_button.click()
+    assert not receiver.offers and "não existe mais" in page.status.text()
+    assert page.save_button.isHidden()
+
+
+def test_file_that_could_not_be_saved_is_sent_after_saving(
+    page, fake_client, receiver, monkeypatch, tmp_path
+):
+    from featherbox_kit.qt import dialogs
+
+    blocked = tmp_path / "arquivo"
+    blocked.write_text("não é pasta")
+    page.folder = blocked
+    page.audio.setChecked(True)
+    page.start()
+    assert page.send_button.isHidden()  # salvar tiraria o arquivo do lugar
+    target = tmp_path / "outro.mp3"
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *args, **kwargs: str(target))
+    page.save_button.click()
+    page.send_button.click()
+    assert receiver.offers[0].path == target
+
+
 def test_outside_the_app_on_file_receives(qtbot, tmp_path, local_video, monkeypatch):
     from featherbox_kit.qt.host import StandaloneContext
 
