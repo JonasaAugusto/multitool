@@ -5,5 +5,5 @@ category = "Mídia"
 icon = "file"
 entry = "ui:MetadataPage"
 order = 120
-keywords = ["metadados", "metadata", "exif", "gps", "foto", "pdf", "áudio", "mp3", "id3", "tags"]
+keywords = ["metadados", "metadata", "exif", "gps", "foto", "pdf", "áudio", "mp3", "id3", "tags", "onde foi tirada", "lugar", "data", "câmera"]
 output_types = ["json", "arquivo:json"]
