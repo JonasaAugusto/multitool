@@ -2,7 +2,9 @@ import json
 import time
 
 import pytest
+import yaml
 
+from .. import readers
 from ..model import MAX_BYTES, MAX_DEPTH, MAX_DIGITS, MAX_NODES, DataError, Moment, Notice, Number
 from ..model import group as group_notices
 from ..readers import ReadOptions, decode_text, read
@@ -263,3 +265,177 @@ def test_toml_limits():
     assert "dígitos" in fails_at("a = " + "9" * (MAX_DIGITS + 1), "toml", 1, 5)
     assert "dígitos" in str(fails("a = 0x" + "f" * (MAX_DIGITS - 10), "toml"))
     assert value("", "toml") == {}
+
+
+# YAML
+
+
+@pytest.fixture(params=["libyaml", "python"])
+def loader(request, monkeypatch):
+    """Cada teste roda com o leitor em C e com o leitor em Python."""
+    if request.param == "python":
+        monkeypatch.setattr(readers, "_yaml_loader", lambda: yaml.SafeLoader)
+    elif not yaml.__with_libyaml__:
+        pytest.skip("PyYAML sem a libyaml")
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["NO", "no", "yes", "on", "Off", "y", "0123", "0890", "-007", "00.5", "1_000", "12:30:45"]
+    + ["190:20:30", "2026-02-30", "2001-1-1 1:02:03"],
+)
+def test_yaml_ambiguous_text_is_kept_with_a_notice(loader, text):
+    assert value(f"a: [{text}]", "yaml") == {"a": [text]}
+    assert notices(f"a: [{text}]", "yaml") == {"texto-sem-aspas": (False, 1, "a[0]")}
+    for quote in "'\"":
+        assert value(f"a: {quote}{text}{quote}", "yaml") == {"a": text}
+        assert notices(f"a: {quote}{text}{quote}", "yaml") == {}
+
+
+@pytest.mark.parametrize(
+    ("text", "expected", "code"),
+    [
+        ("", None, None),
+        ("~", None, None),
+        ("null", None, None),
+        ("true", True, None),
+        ("False", False, None),
+        ("12345678901234567890123", Number("12345678901234567890123", True), None),
+        ("-0", Number("-0", True), None),
+        ("1.10", Number("1.10", False), None),
+        (".5", Number("0.5", False), None),
+        ("-1.", Number("-1.0", False), None),
+        ("1.0e+999", Number("1.0e+999", False), None),
+        ("1E+400", Number("1E+400", False), "expoente-sem-ponto"),
+        ("+5511999998888", Number("5511999998888", True), "sinal-de-mais"),
+        ("0o17", Number("15", True), "base"),
+        ("0xFF", Number("255", True), "base"),
+        ("-.INF", Number("-inf", False), None),
+        (".nan", Number("nan", False), None),
+        ("2026-12-23", Moment("data", "2026-12-23"), None),
+        ("2026-12-23 07:32:00.5Z", Moment("data-hora", "2026-12-23 07:32:00.5Z"), None),
+        ("nada", "nada", None),
+        ("1.2.3", "1.2.3", None),
+        (".", ".", None),
+        ("! 12", "12", None),
+        ("!!str 12", "12", None),
+        ("!!str NO", "NO", None),
+        ("!!int '12'", Number("12", True), None),
+        ("!!float 3", Number("3.0", False), None),
+        ("!!timestamp '2026-12-23'", Moment("data", "2026-12-23"), None),
+        ("|\n  0123\n", "0123\n", None),
+    ],
+)
+def test_yaml_types_follow_version_1_2(loader, text, expected, code):
+    assert value(f"a: {text}", "yaml") == {"a": expected}
+    assert list(notices(f"a: {text}", "yaml")) == ([code] if code else [])
+
+
+def test_yaml_keys_become_text(loader):
+    data = "1: a\ntrue: b\n2026-12-23: c\n~: d\nno: e\n0x1F: f\n'2': g"
+    assert list(value(data, "yaml")) == ["1", "true", "2026-12-23", "~", "no", "0x1F", "2"]
+    assert notices(data, "yaml") == {
+        "chave-nao-texto": (False, 5, '1, true, 2026-12-23, "~", 0x1F'),
+        "texto-sem-aspas": (False, 1, "no"),
+    }
+    assert "Chave repetida: 1" in fails_at("1: a\n'1': b", "yaml", 2, 1)
+    assert fails_at("? [1, 2]\n: a", "yaml", 1, 3)
+
+
+def test_yaml_repeated_key(loader):
+    data = "servidor:\n  - a: 1\n    a: 2"
+    assert "servidor[0].a" in fails_at(data, "yaml", 3, 5)
+    assert value(data, "yaml", LAST) == {"servidor": [{"a": Number("2", True)}]}
+    assert notices(data, "yaml", LAST) == {"chave-repetida": (True, 1, "servidor[0].a")}
+
+
+@pytest.mark.parametrize(
+    ("data", "tag"),
+    [
+        ("!!python/object/apply:os.system ['echo oi']", "!!python/object/apply:os.system"),
+        ("!!python/name:os.system ''", "!!python/name:os.system"),
+        ("!minha {a: 1}", "!minha"),
+        ("!!binary aGk=", "!!binary"),
+        ("!!set {a, b}", "!!set"),
+        ("!!map [1]", "!!map"),
+        ("!<tag:exemplo.com,2026:x> 1", "tag:exemplo.com,2026:x"),
+    ],
+)
+def test_yaml_object_tags_are_refused(loader, data, tag):
+    assert tag in fails_at(f"a: {data}", "yaml", 1, 4)
+
+
+def test_yaml_value_that_does_not_match_the_tag(loader):
+    for text in ("!!int abc", "!!int 1.5", "!!bool yes", "!!null x", "!!timestamp ontem"):
+        assert "não combina" in fails_at(f"a: {text}", "yaml", 1, 4)
+
+
+def test_yaml_aliases_are_copied(loader):
+    data = "a: &x [1, {b: 2}]\nc: *x\nd: *x"
+    result = value(data, "yaml")
+    assert result["a"] == result["c"] == result["d"]
+    assert result["a"] is not result["c"] and result["a"][1] is not result["c"][1]
+    assert notices(data, "yaml") == {"alias": (False, 2, "")}
+
+
+def test_yaml_bomb_is_refused_before_expanding(loader):
+    lines = ["a0: &a0 [x, x, x, x, x, x, x, x, x]"]
+    for level in range(1, 9):
+        lines.append(f"a{level}: &a{level} [{', '.join([f'*a{level - 1}'] * 9)}]")
+    started = time.perf_counter()
+    assert "200.000 valores" in str(fails("\n".join(lines), "yaml"))
+    assert time.perf_counter() - started < 1
+    text = "a: &a '" + "x" * 1_000_000 + "'\nb: [" + "*a, " * 20 + "]"
+    assert "texto demais" in str(fails(text, "yaml"))
+
+
+def test_yaml_depth_counts_what_aliases_hide(loader):
+    assert "níveis" in fails_at("[" * 50_000, "yaml", 1, MAX_DEPTH + 1)
+    assert "níveis" in str(fails("- " * 50_000, "yaml"))
+    half = "[" * 60 + "]" * 60
+    assert "níveis" in str(fails(f"- &a {half}\n- {'[' * 50}*a{']' * 50}", "yaml"))
+    exact = "[" * MAX_DEPTH + "]" * MAX_DEPTH
+    assert read(exact, "yaml")
+
+
+def test_yaml_references_without_a_target(loader):
+    assert "contém" in fails_at("a: &a\n  b: *a", "yaml", 2, 6)
+    assert "âncora" in fails_at("a: *x", "yaml", 1, 4)
+    assert "âncora" in str(fails("a: &x 1\n---\nb: *x", "yaml"))
+
+
+def test_yaml_documents(loader):
+    assert value("a: 1\n---\nb\n", "yaml") == [{"a": Number("1", True)}, "b"]
+    assert notices("a\n---\nb\n", "yaml") == {"varios-documentos": (False, 1, "")}
+    assert value("", "yaml") is None
+
+
+@pytest.mark.parametrize(
+    ("data", "line", "message"),
+    [
+        ("a: 1\nb: c: d", 2, "Dois-pontos"),
+        ("a: 1\n\tb: 2", 2, ""),
+        ("a: [1, 2", 1, "fechamento"),
+        ("a: 'x", 1, "aspas"),
+        ('a: "\\z"', 1, "Barra"),
+        ("a:\n  - b\n c: d", 3, "Recuo"),
+        ("é: \x01", 1, "controle"),
+        ("a: @x", 1, "crase"),
+        ("a: !x!y 1", 1, "prefixo"),
+    ],
+)
+def test_yaml_errors_are_translated_and_have_a_position(loader, data, line, message):
+    error = fails(data, "yaml")
+    assert error.line == line and error.column >= 1
+    assert message in str(error)
+    assert "expected" not in str(error) and "found" not in str(error)
+
+
+def test_yaml_half_character_and_huge_code_are_refused(loader):
+    assert fails('a: "\\ud800"', "yaml")
+    assert fails('a: "\\UFFFFFFFF"', "yaml")
+
+
+def test_yaml_long_number(loader):
+    assert "dígitos" in fails_at("a: " + "9" * (MAX_DIGITS + 1), "yaml", 1, 4)
+    assert "dígitos" in fails_at("a: 0x" + "f" * (MAX_DIGITS - 10), "yaml", 1, 4)

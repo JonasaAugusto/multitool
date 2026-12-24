@@ -9,8 +9,10 @@ from __future__ import annotations
 import codecs
 import json
 import re
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
 
 from .model import (
     FORMATS,
@@ -477,7 +479,355 @@ class _TomlValues:
         return Number(text, not re.search(r"[.eE]", text))
 
 
+# YAML
+
+_YAML_TAG = "tag:yaml.org,2002:"
+_YAML_TAGS = {
+    "scalar": {"str", "int", "float", "bool", "null", "timestamp"},
+    "seq": {"seq"},
+    "map": {"map"},
+}
+_YAML_NULL = ("", "~", "null", "Null", "NULL")
+_YAML_BOOL = {"true": True, "True": True, "TRUE": True}
+_YAML_BOOL |= {"false": False, "False": False, "FALSE": False}
+_YAML_INTEGER = re.compile(r"[-+]?(?:0|[1-9][0-9]*+)")
+_YAML_BASE = re.compile(r"0o[0-7]++|0x[0-9a-fA-F]++")
+_YAML_FLOAT = re.compile(r"([-+]?)([0-9]*+)(?:\.([0-9]*+))?([eE][-+]?[0-9]++)?")
+_YAML_LONG = re.compile(r"[-+]?(?:0x[0-9a-fA-F]++|0o[0-7]++|[0-9.][0-9._eE+-]*+)")
+_YAML_SPECIAL = re.compile(r"[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)")
+_YAML_LEADING_ZERO = re.compile(r"[-+]?0[0-9_]+(?:\.[0-9_]*)?(?:[eE][-+]?[0-9]+)?")
+_YAML_MOMENT = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    r"(?P<time>[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,100})?(?:[Zz]|[-+][0-9]{2}:[0-9]{2})?)?"
+)
+_YAML_11_TAGS = tuple(_YAML_TAG + name for name in ("bool", "int", "float", "timestamp"))
+_YAML_ERRORS = (
+    (
+        "mapping values are not allowed",
+        "Dois-pontos fora do lugar; texto com ': ' precisa de aspas",
+    ),
+    ("found character", "Caractere que não pode começar um valor (tabulação, @ ou crase)"),
+    ("found unexpected end of stream", "Texto sem as aspas de fechamento"),
+    ("found unknown escape", "Barra invertida seguida de código inválido"),
+    ("found invalid Unicode", "Código de caractere inválido"),
+    ("found undefined tag handle", "Tag com um prefixo que não foi declarado"),
+    ("found incompatible YAML", "Versão do YAML não reconhecida"),
+    ("could not find expected ':'", "Faltam os dois-pontos depois da chave"),
+    ("did not find expected ','", "Falta uma vírgula ou o fechamento da lista ou do objeto"),
+    ("expected ','", "Falta uma vírgula ou o fechamento da lista ou do objeto"),
+    ("did not find expected", "Recuo ou estrutura inválida"),
+    ("expected", "Recuo ou estrutura inválida"),
+)
+
+
+def _yaml_loader() -> type:
+    """O leitor seguro em C; sem a libyaml, o equivalente em Python."""
+    import yaml
+
+    return getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+def _read_yaml(text: str, options: ReadOptions, notes: _Notes) -> Value:
+    import yaml
+
+    loader = _yaml_loader()
+    try:
+        documents = _YamlTree(notes).build(yaml.parse(text, Loader=loader))
+    except DataError:
+        raise
+    except yaml.MarkedYAMLError as error:
+        raise _yaml_error(text, error) from None
+    except yaml.reader.ReaderError as error:
+        offset = error.position
+        if loader is not yaml.SafeLoader:  # a libyaml conta em bytes
+            offset = len(text.encode()[:offset].decode(errors="ignore"))
+        message = "Caractere de controle, que o YAML não aceita"
+        raise DataError(message, *_position(text, offset)) from None
+    except (ValueError, OverflowError):  # o leitor em Python não trata todo código de caractere
+        raise DataError("O YAML tem um código ou uma versão inválida") from None
+    values = _YamlValues(options, notes)
+    if not documents:
+        return None
+    if len(documents) == 1:
+        return values.convert(documents[0])
+    notes.add("varios-documentos", "Vários documentos no mesmo arquivo viraram uma lista")
+    return values.items(documents)
+
+
+def _yaml_error(text: str, error: Any) -> DataError:
+    problem = error.problem or ""
+    mark = error.problem_mark or error.context_mark
+    line, column = _position(text, len(text))
+    if mark is not None and mark.line < line:  # a libyaml aponta uma linha depois do fim
+        line, column = mark.line + 1, mark.column + 1
+    for prefix, message in _YAML_ERRORS:
+        if problem.startswith(prefix):
+            return DataError(message, line, column)
+    return DataError("YAML inválido", line, column)
+
+
+@dataclass(eq=False, slots=True)
+class _YamlNode:
+    kind: str  # "scalar" | "seq" | "map"
+    line: int
+    column: int
+    tag: str = ""  # só a escrita no arquivo, sem o prefixo do YAML
+    plain: bool = False  # escalar sem aspas
+    text: str = ""
+    children: list[_YamlNode] = field(default_factory=list)  # em "map": chave, valor, chave...
+    nodes: int = 1  # já com os aliases expandidos, como "characters" e "height"
+    characters: int = 0
+    height: int = 0
+    is_open: bool = False
+
+    @property
+    def place(self) -> tuple[int, int]:
+        return self.line, self.column
+
+
+class _YamlTree:
+    """Monta a árvore a partir dos eventos, sem construtores e sem expandir aliases.
+
+    O tamanho que a expansão teria é somado aqui; passou do limite, o arquivo é recusado antes.
+    """
+
+    def __init__(self, notes: _Notes) -> None:
+        self._notes = notes
+        self._open: list[_YamlNode] = []
+        self._anchors: dict[str, _YamlNode] = {}
+        self._documents: list[_YamlNode] = []
+        self._nodes = 0
+        self._characters = 0
+
+    def build(self, events: Iterable[Any]) -> list[_YamlNode]:
+        import yaml
+
+        for event in events:
+            if isinstance(event, yaml.ScalarEvent):
+                node = self._new("scalar", event)
+                node.text = event.value
+                node.plain = not event.style and node.tag != "!"
+                node.characters = len(event.value)
+                self._attach(node, node.place)
+            elif isinstance(event, yaml.SequenceStartEvent):
+                self._start(self._new("seq", event))
+            elif isinstance(event, yaml.MappingStartEvent):
+                self._start(self._new("map", event))
+            elif isinstance(event, yaml.CollectionEndEvent):
+                node = self._open.pop()
+                node.is_open = False
+                self._attach(node, node.place, counted=True)
+            elif isinstance(event, yaml.AliasEvent):
+                self._alias(event)
+            elif isinstance(event, yaml.DocumentStartEvent):
+                self._anchors = {}
+        return self._documents
+
+    def _new(self, kind: str, event: Any) -> _YamlNode:
+        mark = event.start_mark
+        node = _YamlNode(kind, mark.line + 1, mark.column + 1)
+        if event.tag:
+            node.tag = event.tag.removeprefix(_YAML_TAG)
+            core = event.tag.startswith(_YAML_TAG) and node.tag in _YAML_TAGS[kind]
+            if not core and event.tag != "!":
+                tag = event.tag.replace(_YAML_TAG, "!!", 1)
+                tag = tag if len(tag) <= 60 else tag[:60] + "…"
+                raise DataError(f"Tag não aceita neste valor: {tag}", *node.place)
+        if event.anchor:
+            self._anchors[event.anchor] = node
+        return node
+
+    def _start(self, node: _YamlNode) -> None:
+        node.is_open = True
+        self._open.append(node)
+        if len(self._open) > MAX_DEPTH:
+            raise _too_deep(*node.place)
+        self._count(1, 0, node.place)
+
+    def _alias(self, event: Any) -> None:
+        place = event.start_mark.line + 1, event.start_mark.column + 1
+        target = self._anchors.get(event.anchor)
+        name = event.anchor if len(event.anchor) <= 40 else event.anchor[:40] + "…"
+        if target is None:
+            raise DataError(f"A referência *{name} não tem âncora antes dela", *place)
+        if target.is_open:
+            raise DataError(f"A referência *{name} aponta para o valor que a contém", *place)
+        if len(self._open) + target.height > MAX_DEPTH:
+            raise _too_deep(*place)
+        self._notes.add("alias", "Referência a uma âncora trocada por uma cópia do valor")
+        self._attach(target, place)
+
+    def _attach(self, node: _YamlNode, place: tuple[int, int], counted: bool = False) -> None:
+        parent = self._open[-1] if self._open else None
+        is_key = parent is not None and parent.kind == "map" and len(parent.children) % 2 == 0
+        nodes = 0 if is_key else node.nodes  # como nos outros formatos, a chave não conta
+        if not counted:
+            self._count(nodes, node.characters, place)
+        if parent is None:
+            self._documents.append(node)
+            return
+        parent.children.append(node)
+        parent.nodes += nodes
+        parent.characters += node.characters
+        parent.height = max(parent.height, node.height + (node.kind != "scalar"))
+
+    def _count(self, nodes: int, characters: int, place: tuple[int, int]) -> None:
+        self._nodes += nodes
+        self._characters += characters
+        if self._nodes > MAX_NODES:
+            raise _too_many(*place)
+        if self._characters > 2 * MAX_BYTES:
+            raise DataError("As referências do YAML repetem texto demais", *place)
+
+
+class _YamlValues:
+    """Converte a árvore em valores, com os tipos do YAML 1.2."""
+
+    def __init__(self, options: ReadOptions, notes: _Notes) -> None:
+        self._options = options
+        self._notes = notes
+        self._path: list[str | int] = []
+
+    def convert(self, node: _YamlNode) -> Value:
+        if node.kind == "seq":
+            return self.items(node.children)
+        if node.kind == "map":
+            return self._mapping(node)
+        if _SURROGATE.search(node.text):
+            raise DataError(_BROKEN_CHARACTER, *node.place)
+        if node.tag not in ("", "!"):
+            return self._tagged(node)
+        return self._plain(node) if node.plain else node.text
+
+    def items(self, nodes: list[_YamlNode]) -> list[Value]:
+        result = []
+        for index, node in enumerate(nodes):
+            self._path.append(index)
+            result.append(self.convert(node))
+            self._path.pop()
+        return result
+
+    def _mapping(self, node: _YamlNode) -> dict[str, Value]:
+        result: dict[str, Value] = {}
+        for key_node, item in zip(node.children[::2], node.children[1::2], strict=True):
+            key = self._key(key_node)
+            self._path.append(key)
+            if key in result:
+                _repeated(self._path, self._options, self._notes, *key_node.place)
+            result[key] = self.convert(item)
+            self._path.pop()
+        return result
+
+    def _key(self, node: _YamlNode) -> str:
+        if node.kind != "scalar":
+            raise DataError("Lista ou objeto como chave não tem equivalente", *node.place)
+        self._path.append(node.text)
+        # O valor só interessa para saber o tipo: os avisos sobre ele não valem para a chave.
+        value = _YamlValues(self._options, _Notes()).convert(node)
+        if not isinstance(value, str):
+            message = "Chave que era número, data, nulo ou verdadeiro/falso virou texto"
+            self._notes.add("chave-nao-texto", message, self._path)
+        elif node.plain and not node.tag:
+            self._warn_text(node.text)
+        self._path.pop()
+        return node.text
+
+    def _plain(self, node: _YamlNode) -> Value:
+        text = node.text
+        if text in _YAML_NULL:
+            return None
+        if text in _YAML_BOOL:
+            return _YAML_BOOL[text]
+        number = self._number(node)
+        if number is not None:
+            return number
+        moment = self._moment(text)
+        if moment is not None:
+            return moment
+        self._warn_text(text)
+        return text
+
+    def _warn_text(self, text: str) -> None:
+        if _looks_typed(text):
+            self._notes.add(
+                "texto-sem-aspas",
+                "Valor sem aspas mantido como texto, igual ao escrito; programas em YAML 1.1 "
+                "podem ler outra coisa (número, data ou verdadeiro/falso)",
+                self._path,
+            )
+
+    def _number(self, node: _YamlNode) -> Number | None:
+        text = node.text
+        if len(text) > MAX_DIGITS and _YAML_LONG.fullmatch(text):
+            raise _long_number(*node.place)
+        if _YAML_INTEGER.fullmatch(text):
+            return self._signed(text, Number(text.removeprefix("+"), True))
+        if _YAML_BASE.fullmatch(text):
+            return _other_base(text, self._path, self._notes, *node.place)
+        if _YAML_SPECIAL.fullmatch(text):
+            return Number(text.lower().replace(".", "").removeprefix("+"), False)
+        match = _YAML_FLOAT.fullmatch(text)
+        if match is None or not (match[2] or match[3]) or _YAML_LEADING_ZERO.fullmatch(text):
+            return None
+        sign, whole, fraction, exponent = match.groups()
+        if fraction is not None:
+            fraction = "." + (fraction or "0")
+        elif exponent:
+            message = "Número com expoente e sem ponto: programas em YAML 1.1 o leem como texto"
+            self._notes.add("expoente-sem-ponto", message, self._path)
+        text = f"{sign.replace('+', '')}{whole or '0'}{fraction or ''}{exponent or ''}"
+        return self._signed(node.text, Number(text, False))
+
+    def _signed(self, text: str, number: Number) -> Number:
+        if text.startswith("+"):
+            message = "Número com sinal de mais, que não é mantido; telefone precisa de aspas"
+            self._notes.add("sinal-de-mais", message, self._path)
+        return number
+
+    def _moment(self, text: str) -> Moment | None:
+        match = _YAML_MOMENT.fullmatch(text)
+        if match is None:
+            return None
+        try:
+            datetime.fromisoformat(text.upper())
+        except ValueError:
+            return None
+        return _moment("data-hora" if match["time"] else "data", text, self._path, self._notes)
+
+    def _tagged(self, node: _YamlNode) -> Value:
+        text = node.text
+        value: Value = None
+        if node.tag == "str":
+            return text
+        if node.tag == "null" and text in _YAML_NULL:
+            return None
+        if node.tag == "bool" and text in _YAML_BOOL:
+            return _YAML_BOOL[text]
+        if node.tag in ("int", "float"):
+            value = self._number(node)
+            if node.tag == "int" and value is not None and not value.integer:
+                value = None
+            elif node.tag == "float" and value is not None and value.integer:
+                value = Number(value.text + ".0", False)
+        elif node.tag == "timestamp":
+            value = self._moment(text)
+        if value is None:
+            raise DataError(f"O valor não combina com a tag !!{node.tag}", *node.place)
+        return value
+
+
+def _looks_typed(text: str) -> bool:
+    """Diz se um leitor de YAML 1.1 daria outro tipo a este texto sem aspas."""
+    import yaml
+
+    if text in ("y", "Y", "n", "N") or _YAML_LEADING_ZERO.fullmatch(text):
+        return True
+    resolvers = yaml.SafeLoader.yaml_implicit_resolvers.get(text[0], ())
+    return any(tag in _YAML_11_TAGS and pattern.match(text) for tag, pattern in resolvers)
+
+
 _READERS: dict[str, Callable[..., Value]] = {
     "json": _read_json,
+    "yaml": _read_yaml,
     "toml": _read_toml,
 }
