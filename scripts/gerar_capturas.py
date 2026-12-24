@@ -223,7 +223,11 @@ async def rename(studio: Studio) -> None:
     page.replace.setText("Feira de ciências ")
     page.spaces.setCurrentIndex(page.spaces.findData("-"))
     page.fill_with_rules()
-    await studio.until(page.rename_button.isEnabled, "a prévia não ficou pronta")
+    try:
+        await studio.until(page.rename_button.isEnabled, "a prévia não ficou pronta")
+    except TimeoutError as error:
+        reasons = {row.reason for row in page.plan.rows if row.reason} if page.plan else set()
+        raise TimeoutError(" ".join([f"{error}.", *sorted(reasons)])) from None
     await studio.show(page.summary)
 
 
@@ -359,7 +363,9 @@ def shoot(output: Path, mode: str) -> None:
     window = MainWindow(services, AutoBackup(BackupManager(services)))
     window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
     window.resize(*SIZE)
-    work = folder / f"arquivos-{mode}"
+    # Fora do perfil e com nome curto: o renomear em lote recusa caminho acima de 259 caracteres, e
+    # a pasta temporária do computador já pode ser funda.
+    work = folder.parents[1] / mode[0]
     work.mkdir()
     try:
         with loop:
@@ -386,7 +392,7 @@ def generate(output: Path, modes: Iterable[str] = tuple(MODES)) -> None:
     import executavel
 
     output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="fb-capturas-", ignore_cleanup_errors=True) as folder:
+    with tempfile.TemporaryDirectory(prefix="fb-", ignore_cleanup_errors=True) as folder:
         for mode in modes:
             made = Path(folder) / mode
             made.mkdir()

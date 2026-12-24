@@ -101,8 +101,10 @@ def test_a_changed_digit_is_a_difference(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="áreas de trabalho do Windows")
 def test_two_runs_make_the_same_images(tmp_path, monkeypatch):
-    """Uma das pastas temporárias imita a do Windows, que fica dentro de Users."""
-    for folder, place in (("a", "Users/ana/AppData/Local/Temp"), ("b", "t")):
+    """Uma das pastas temporárias imita a do Windows, que fica dentro de Users, e é funda."""
+    deep = "Users/ana/AppData/Local/Temp/"
+    deep += "f" * max(1, 180 - len(str(tmp_path / deep)) - 1)
+    for folder, place in (("a", deep), ("b", "t")):
         (tmp_path / place).mkdir(parents=True)
         monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / place))
         capturas.generate(tmp_path / folder, ["light"])
