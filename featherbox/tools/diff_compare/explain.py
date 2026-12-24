@@ -77,6 +77,7 @@ class Request:
 class Explanation:
     summary: str
     points: tuple[Point, ...]
+    commit: str  # vazia se a IA não sugeriu ou se faltou alguma parte do diff
     warnings: tuple[str, ...]
     usage: Usage
     model: str = ""
@@ -234,11 +235,18 @@ async def explain(
             f"{unknown} trecho(s) citado(s) não foram encontrados no diff: veja os marcados como "
             "não conferidos."
         )
-    said = "\n".join([*summaries, *(point.text for point in points)])
+    commit = ""
+    if missing:
+        warnings.append("Sem mensagem de commit: ela não falaria das partes que faltam.")
+    else:
+        commit, notes = _commit(list(answers.values()), request)
+        warnings += notes
+    said = "\n".join([*summaries, *(point.text for point in points), commit])
     warnings += _unknown_files(said, request)
     return Explanation(
         summary="\n".join(summaries),
         points=tuple(points),
+        commit=commit,
         warnings=tuple(warnings),
         usage=run.usage,
         model=used_model,
@@ -332,6 +340,8 @@ def render(result: Explanation) -> str:
         blocks.append(f"RESUMO\n{result.summary}")
     if result.points:
         blocks.append("PONTOS\n" + "\n".join(map(_render_point, result.points)))
+    if result.commit:
+        blocks.append(f"MENSAGEM DE COMMIT SUGERIDA\n{result.commit}")
     return "\n\n".join(blocks)
 
 
@@ -343,3 +353,83 @@ def _render_point(point: Point) -> str:
     if point.found:
         return f"- “{excerpt}”{where}: {point.text}"
     return f"- [não conferido] {excerpt or 'sem trecho'}{where}: {point.text}"
+
+
+# -- mensagem de commit -----------------------------------------------------
+_GIT = (
+    r"git\s+(?:-\S+\s+)*(?:add|am|apply|branch|checkout|cherry-pick|clean|clone|commit|config|fetch"
+    r"|init|merge|mv|pull|push|rebase|remote|reset|restore|revert|rm|stash|switch|tag)\b"
+)
+_COMMAND = re.compile(
+    rf"^[\s\"'#>%$]*(?:sudo\s+)?(?:{_GIT}|gh\s+(?:pr|repo|api|release)\b|rm\s+-|curl\s+\S*[-:/]"
+    r"|(?:bash|sh|powershell|pwsh|cmd)\s+[-/])|^\s*\$\s+\S",
+    re.IGNORECASE,
+)
+_MESSAGE = re.compile(r"""\bgit\s+commit\b.*?\s(?:-\w*m|--message)[=\s]*(["'])(.+?)\1""", re.DOTALL)
+_SUBSTITUTION = re.compile(r"\$\(|\$\{|&&|\|\||;\s*(?:rm|git|curl|del)\b")
+
+
+def check_commit(text: str) -> tuple[str, tuple[str, ...]]:
+    """Limpa a mensagem sugerida e diz o que conferir. O resultado nunca começa com um comando.
+
+    Tira crases, linhas que são comandos e caracteres invisíveis; separa título e corpo com uma
+    linha em branco. Título longo é apontado, não cortado.
+    """
+    warnings = []
+    text = _visible(text.replace("\r\n", "\n").replace("\r", "\n"))
+    if match := _MESSAGE.search(text):
+        text = match[2]
+        warnings.append("A IA mandou um comando git; ficou só a mensagem que estava nele.")
+    text = re.sub(r"(?m)^\s*```.*$", "", text).replace("`", "")
+    lines = [line.rstrip() for line in text.split("\n")]
+    kept = [line for line in lines if not _COMMAND.search(line)]
+    if len(kept) < len(lines):
+        warnings.append("Linhas com comando foram retiradas da mensagem de commit.")
+    while kept and not kept[0].strip():
+        kept.pop(0)
+    if not kept:
+        return "", (*warnings, "A IA não sugeriu uma mensagem de commit aproveitável.")
+    title = re.sub(r"^#+\s+", "", kept[0].strip())
+    if len(title) > 1 and title[0] == title[-1] and title[0] in "\"'":
+        title = title[1:-1].strip()
+    if len(kept) > 1 and kept[1].strip():
+        warnings.append("O título da mensagem veio em várias linhas; o resto foi para o corpo.")
+    if len(title) > MAX_TITLE:
+        warnings.append(
+            f"O título da mensagem de commit tem {len(title)} caracteres; o recomendado é até "
+            f"{MAX_TITLE}."
+        )
+    body = re.sub(r"\n{3,}", "\n\n", "\n".join(kept[1:])).strip("\n")
+    message = f"{title}\n\n{body}" if body else title
+    if _SUBSTITUTION.search(message):
+        warnings.append(
+            "A mensagem tem trechos que um terminal executaria, como $( ou &&: não a cole dentro "
+            "de um comando."
+        )
+    return message, tuple(warnings)
+
+
+def _commit(answers: Sequence[dict[str, Any]], request: Request) -> tuple[str, tuple[str, ...]]:
+    """Junta as sugestões das partes aqui mesmo: um resumo delas exigiria outro pedido à IA."""
+    messages, warnings = [], []
+    for data in answers:
+        commit = data.get("commit")
+        commit = commit if isinstance(commit, dict) else {}
+        title, body = (_shown(commit.get(key), request) for key in ("titulo", "corpo"))
+        message, notes = check_commit(f"{title}\n\n{body}" if title else body)
+        warnings += notes
+        if message:
+            messages.append(message)
+    warnings = list(dict.fromkeys(warnings))
+    if len(answers) == 1 or not messages:
+        return "".join(messages), tuple(warnings)
+    warnings.append(
+        f"O diff foi em {len(answers)} partes: o título é o da primeira e o corpo junta as "
+        "sugestões de todas. Revise a mensagem."
+    )
+    title = messages[0].partition("\n")[0]
+    items = [message.partition("\n") for message in messages]
+    body = "\n".join(
+        f"- {first}{rest and chr(10)}{rest.strip()}".rstrip() for first, _, rest in items
+    )
+    return f"{title}\n\n{body}", tuple(warnings)

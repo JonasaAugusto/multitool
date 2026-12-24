@@ -218,7 +218,8 @@ def test_missing_part_is_named_and_not_asked_again():
     result = _explain(request, _reply(), cut, _reply())
     part = request.parts[1]
     assert not result.complete and "INCOMPLETA" in explain.render(result)
-    (warning,) = result.warnings
+    warning, no_commit = result.warnings
+    assert result.commit == "" and "Sem mensagem de commit" in no_commit
     assert f"parte 2 de 3 (linhas {part.first} a {part.last}" in warning and "cortada" in warning
     assert result.usage.total_tokens == 32
 
@@ -232,3 +233,56 @@ def test_invented_file_is_pointed_out():
     assert [item for item in result.warnings if "Arquivo citado" in item] == [
         "Arquivo citado, mas ausente do diff (não conferido): config.py"
     ]
+
+
+# -- mensagem de commit -----------------------------------------------------
+@pytest.mark.parametrize(
+    "text,clean,warning",
+    [
+        ("Corrige a soma", "Corrige a soma", None),
+        ("git: ignora a pasta de saída", "git: ignora a pasta de saída", None),
+        ("Corrige a soma\n\n\n\nO total errava.", "Corrige a soma\n\nO total errava.", None),
+        ("Corrige\na soma", "Corrige\n\na soma", "várias linhas"),
+        ("```\nCorrige `soma`\n```", "Corrige soma", None),
+        ('"Corrige a soma"', "Corrige a soma", None),
+        ("## Corrige a soma", "Corrige a soma", None),
+        ("x" * 73, "x" * 73, "73 caracteres"),
+        ("x" * 72, "x" * 72, None),
+        ('git commit -m "Corrige a soma"', "Corrige a soma", "comando git"),
+        ("git add . && git commit -am 'Corrige'", "Corrige", "comando git"),
+        ("Corrige\n\n$ git push --force\nFim", "Corrige\n\nFim", "retiradas"),
+        ("git push --force", "", "aproveitável"),
+        ('"git push --force"', "", "aproveitável"),
+        ("## git push --force", "", "aproveitável"),
+        ("Corrige\n\n  sudo rm -rf /\n", "Corrige", "retiradas"),
+        ("Corrige $(rm -rf x)", "Corrige $(rm -rf x)", "terminal executaria"),
+        ("Cor\u202erige\u200b\x1b", "Corrige", None),
+        ("", "", "aproveitável"),
+    ],
+)
+def test_commit_message_is_clean_or_pointed_out(text, clean, warning):
+    message, warnings = explain.check_commit(text)
+    assert message == clean
+    assert (warning in " ".join(warnings)) if warning else warnings == ()
+
+
+def test_commit_message_has_title_body_and_no_secret():
+    request = explain.prepare(_diff("a\n", f'senha = "{PASSWORD}"\n'))
+    mark = request.outgoing.text.split('"')[1]
+    result = _explain(request, _reply(title=f"Troca a senha {mark}", body="Estava fraca."))
+    assert result.commit == "Troca a senha (segredo oculto)\n\nEstava fraca."
+    assert explain.render(result).endswith(result.commit)
+
+
+def test_answer_without_commit_message_is_pointed_out():
+    result = _explain(explain.prepare(_diff("a\n", "b\n")), {"resumo": "Mudou.", "commit": 3})
+    assert result.commit == "" and "aproveitável" in result.warnings[0]
+
+
+def test_parts_are_joined_without_another_request():
+    request = explain.prepare("--- A\n+++ B\n@@ -1 +1 @@\n" + "+linha nova\n" * 3000)
+    client = FakeAI(_reply(title="Soma", body="Motivo."), _reply(title="Divide"))
+    result = asyncio.run(explain.explain(client, None, request))
+    assert len(client.requests) == 2
+    assert result.commit == "Soma\n\n- Soma\nMotivo.\n- Divide"
+    assert "Revise a mensagem" in result.warnings[-1]
