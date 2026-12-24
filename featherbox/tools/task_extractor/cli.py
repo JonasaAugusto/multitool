@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
-from datetime import date
+from datetime import UTC, date, datetime
 
 from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
@@ -18,7 +18,7 @@ from featherbox_kit.cli_ai import (
     show_usage,
 )
 
-from . import logic
+from . import ics, logic
 
 __all__ = ["deepseek_client", "main"]  # a tela avulsa (ui.py) usa o mesmo cliente
 
@@ -29,18 +29,35 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("arquivo", help='mensagem em UTF-8; "-" lê da entrada padrão')
     parser.add_argument(
-        "--formato", choices=list(logic.FORMATS), default="md", help="formato da lista (padrão: md)"
+        "--formato",
+        choices=list(ics.FORMATS),
+        default="md",
+        help="formato da lista (padrão: md); ics é um arquivo de calendário",
     )
     parser.add_argument(
         "--hoje",
         type=date.fromisoformat,
         metavar="AAAA-MM-DD",
-        help="data usada para calcular prazos relativos (padrão: a de hoje)",
+        help="data de referência para calcular “sexta”, “amanhã” (padrão: a de hoje)",
     )
     add_ai(parser, "o texto da mensagem e a data")
     add_preview(parser)
     cli.add_output(parser)
     return parser
+
+
+def _report(request: logic.Request, result: logic.Extraction) -> None:
+    """O que conferir, no stderr."""
+    lines = list(result.warnings)
+    if result.questions:
+        lines += ["Pontos a confirmar:", *(f"• {question}" for question in result.questions)]
+    if doubts := [task for task in result.tasks if task.issues]:
+        lines += ["Tarefas a conferir:"]
+        lines += [f"• {task.title}: {'; '.join(task.issues)}" for task in doubts]
+    if any(task.due for task in result.tasks):
+        lines.append(f"Data de referência dos prazos: {logic.day(request.today)}.")
+    if lines:
+        print(*lines, sep="\n", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
@@ -58,16 +75,17 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
         result = asyncio.run(logic.extract(client_or_env(client), args.modelo, request))
         if args.uso:
             show_usage(result.usage, result.model)
-        if result.questions:
-            print(
-                "Pontos a confirmar:",
-                *(f"• {q}" for q in result.questions),
-                sep="\n",
-                file=sys.stderr,
-            )
+        _report(request, result)
         if not result.tasks:
             raise logic.TaskError("nenhuma tarefa encontrada nessa mensagem; nada foi gerado.")
-        cli.write_output(args, logic.export(result.tasks, args.formato))
+        if args.formato == "ics":
+            data, left_out = ics.to_ics(result.tasks, now=datetime.now(UTC))
+            print(ics.report(result.tasks, left_out), file=sys.stderr)
+        else:
+            data = logic.export(result.tasks, args.formato)
+        cli.write_output(args, data)
+        if result.missing:
+            raise logic.TaskError("lista incompleta; só o que chegou da IA foi gerado.")
 
     return cli.run(action, logic.TaskError, AIError)
 

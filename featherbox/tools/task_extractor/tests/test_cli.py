@@ -9,7 +9,8 @@ import pytest
 from featherbox_kit.ai import Usage
 
 from .. import cli, logic
-from .test_logic import REPLY, ChatOnly
+from .test_ics import read
+from .test_logic import REPLY, ChatOnly, Reader, long_text
 
 TEXT = "Revise a documentação.\nAtualize o logo."
 TASKS = logic.parse_extraction(json.loads(REPLY), TEXT).tasks
@@ -126,3 +127,43 @@ def test_help_warns_about_sending(capsys):
     assert stop.value.code == 0
     text = " ".join(capsys.readouterr().out.split())
     assert "enviados à DeepSeek" in text and "DEEPSEEK_API_KEY" in text
+
+
+def test_calendar(source, tmp_path, capsys):
+    items = [("A", "2090-01-06"), ("B", "sexta"), ("C", "07/01/2090"), ("D", None), ("E", "")]
+    reply = {"tarefas": [{"titulo": title, "prazo": due} for title, due in items]}
+    target = tmp_path / "tarefas.ics"
+    arguments = [source, "--formato", "ics", "--hoje", "2090-01-05", "--saida", str(target)]
+    assert cli.main(arguments, ChatOnly(json.dumps(reply))) == 0
+    assert [event["SUMMARY"] for event in read(target.read_bytes())] == ["A", "C"]
+    err = capsys.readouterr().err
+    assert "de fora 3: B; D; E" in err and "05/01/2090 (quinta-feira)" in err
+    assert "• B: prazo a confirmar" in err and "calculado a partir de 05/01/2090" in err
+
+
+def test_calendar_without_any_date_creates_nothing(source, tmp_path, capsys):
+    target = tmp_path / "tarefas.ics"
+    reply = ChatOnly('{"tarefas": [{"titulo": "A"}]}')
+    assert cli.main([source, "--formato", "ics", "--saida", str(target)], reply) == 1
+    assert "prazo com data" in capsys.readouterr().err and not target.exists()
+
+
+def test_json_and_csv_gain_the_source_and_the_problems(source, client, capsysbinary):
+    assert cli.main([source, "--formato", "json"], client) == 0
+    first = json.loads(capsysbinary.readouterr().out)["tarefas"][0]
+    assert list(first) == [
+        *("titulo", "prioridade", "prazo", "responsavel", "detalhes", "trecho", "problemas")
+    ]
+    assert first["trecho"] == "Revise a documentação" and isinstance(first["problemas"], list)
+    assert cli.main([source, "--formato", "csv"], client) == 0
+    header = capsysbinary.readouterr().out.decode("utf-8-sig").splitlines()[0]
+    assert header == "tarefa;prioridade;prazo;responsavel;detalhes;trecho;problemas"
+
+
+def test_incomplete_list_is_written_but_reported_as_a_failure(tmp_path, capsys):
+    file, target = tmp_path / "longo.txt", tmp_path / "tarefas.md"
+    file.write_text(long_text(400, "\n"), "utf-8")
+    assert cli.main([str(file), "--saida", str(target)], Reader(broken=[2])) == 1
+    err = capsys.readouterr().err
+    assert "a parte 2 de" in err and "Erro: lista incompleta" in err
+    assert "Tarefa 0" in target.read_text("utf-8")
