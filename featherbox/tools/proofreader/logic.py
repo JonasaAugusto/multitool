@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from bisect import bisect_left, bisect_right
+from collections import Counter
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from typing import Any
 
 from featherbox_kit import textdiff
@@ -130,16 +134,13 @@ def parse(data: Any, request: Request) -> Correction:
     except textdiff.TextTooLargeError as error:
         raise ResponseError(f"Não foi possível conferir a resposta. {error}") from error
     reasons, invented = _match_reasons(edits, data.get("alteracoes"))
-    changes = tuple(map(Change, edits, reasons))
-    alerts = []
+    risks, alerts = _Review(request.original, full, edits).run()
+    changes = tuple(map(Change, edits, reasons, risks))
     if invented:
-        alerts.append(
-            Alert(
-                "inventada",
-                f"A IA declarou {_count(invented, 'mudança', 'mudanças')} que não "
-                f"{'existe' if invented == 1 else 'existem'} no texto devolvido.",
-            )
-        )
+        verb = "existe" if invented == 1 else "existem"
+        counted = _count(invented, "mudança", "mudanças")
+        message = f"A IA declarou {counted} que não {verb} no texto devolvido."
+        alerts.append(Alert("inventada", message))
     safe = [index for index, change in enumerate(changes) if not change.risk]
     return Correction(
         compose(request.original, changes, safe),
@@ -248,3 +249,400 @@ def _tokens(text: str) -> str:
 
 def _overlaps(declared: str, real: str) -> bool:
     return declared in real or (real in declared and declared != "\0")
+
+
+# --- Riscos: o que o texto pode perder. Só regras fixas: a comparação não julga o sentido. ---
+
+_DELETES, _ADDS, _MOVES = "apaga texto", "acrescenta texto", "muda a ordem"
+_SWAPS, _BREAKS = "troca palavra", "muda quebras de linha"
+_DEPENDS = "depende de outra mudança"
+_FACTS = {  # tipo do aviso: (risco, começo do aviso)
+    "numero": ("muda número", "Números alterados"),
+    "link": ("muda link", "Links, e-mails ou arquivos alterados"),
+    "codigo": ("altera código", "Código alterado"),
+    "negacao": ("muda negação", "Negação alterada"),
+    "nome": ("pode mudar um nome", "Possíveis nomes alterados"),
+}
+
+_WORD = re.compile(r"[\w\u0300-\u036f]+")
+_BREAK = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+_NUMBER = re.compile(
+    r"(?:(?:\b(?:R|US)\$|[$€£])[ \xa0]?|(?<![\w)])[-−+])?"
+    r"[\d²³¹⁰⁴-⁹½¼¾]+(?:[.,/:–-]\d+)*(?:[ \xa0]?[%‰º°ª])?"
+)
+_URL = re.compile(r"(?i)\b(?:https?://|ftp://|www\.|mailto:)[^\s<>\"`“”]+")
+_ADDRESS = re.compile(  # e-mail, @perfil, #assunto, site sem "http" ou nome de arquivo
+    r"(?i)(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)*|(?<!\w)[@#]\w+"
+    r"|(?<![\w.\-/\\])[\w.\-/\\]+\.(?:com|br|org|net|gov|edu|io|dev|app|ai|pdf|docx?|xlsx?|pptx?"
+    r"|csv|txt|md|json|ya?ml|toml|py|js|ts|html?|css|png|jpe?g|gif|svg|mp[34]|zip|exe|sh|ps1|bat)\b"
+    r"(?:/[^\s<>\"`“”]*)?"
+)
+_INLINE_CODE = re.compile(r"`[^`\n]+`")
+
+_NEGATIONS = {
+    **{word: word for word in ("nunca", "sem", "nem", "jamais", "nada", "nenhum")},
+    **{"nao": "não", "naum": "não", "ninguem": "ninguém", "tampouco": "nem", "nenhuma": "nenhum"},
+}
+_NUMERALS = {
+    word: str(value)
+    for value, words in {
+        **{2: "dois duas", 3: "tres", 4: "quatro", 5: "cinco", 6: "seis", 7: "sete", 8: "oito"},
+        **{9: "nove", 10: "dez", 11: "onze", 12: "doze", 13: "treze", 14: "quatorze catorze"},
+        **{15: "quinze", 16: "dezesseis", 17: "dezessete", 18: "dezoito", 19: "dezenove"},
+        **{20: "vinte", 30: "trinta", 40: "quarenta", 50: "cinquenta", 60: "sessenta"},
+        **{70: "setenta", 80: "oitenta", 90: "noventa", 100: "cem cento", 1000: "mil"},
+        **{10**6: "milhao milhoes", 10**9: "bilhao bilhoes"},
+    }.items()
+    for word in words.split()
+}
+# Retirar uma destas é correção comum de regência ou de estilo; qualquer outra espera decisão.
+_GLUE = set(
+    "a o as os ao aos um uma de do da dos das em no na nos nas que se me te lhe lhes".split()
+)
+_LINKS = _GLUE | {"com", "e", "para", "por"}  # o mesmo, para palavra acrescentada
+_COMMON = set("para pelo pela como mais esta este esse essa isso isto voce quando".split())
+
+
+def _fold(text: str) -> str:
+    """Sem acentos nem maiúsculas: “Tres” e “três” ficam iguais."""
+    parts = unicodedata.normalize("NFD", text)
+    return "".join(char for char in parts if unicodedata.category(char) != "Mn").casefold()
+
+
+def _similar(one: str, other: str) -> bool:
+    """Mesma palavra com outra grafia ou flexão: começo e fim em comum somam metade dela."""
+    short, size = min(len(one), len(other)), max(len(one), len(other))
+    start = 0
+    while start < short and one[start] == other[start]:
+        start += 1
+    end = 0
+    while end < short - start and one[-1 - end] == other[-1 - end]:
+        end += 1
+    return 2 * (start + end) >= size
+
+
+def _symbols(text: str) -> Counter[str]:
+    """Emojis, moedas e sinais de conta, que não são palavras nem pontuação."""
+    return Counter(char for char in text if unicodedata.category(char) in ("So", "Sc", "Sm"))
+
+
+def _solid(text: str) -> int:
+    return len("".join(text.split()))
+
+
+class _Spans:
+    """Trechos sem sobreposição, em ordem, com o valor a comparar de cada um."""
+
+    def __init__(self, spans: list[tuple[int, int, str]]) -> None:
+        self.items = spans
+        self.starts = [span[0] for span in spans]
+        self.ends = [span[1] for span in spans]
+
+    def touched(self, start: int, end: int) -> list[str]:
+        """Valores alcançados por [start, end); encostar na borda não conta."""
+        first, last = bisect_right(self.ends, start), bisect_left(self.starts, end)
+        return [span[2] for span in self.items[first:last]]
+
+    def inside(self, start: int, end: int) -> list[str]:
+        first, last = bisect_left(self.starts, start), bisect_right(self.ends, end)
+        return [span[2] for span in self.items[first:last]]
+
+
+class _Side:
+    """O que não pode se perder em um dos dois textos."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.words = _Spans([(m.start(), m.end(), _fold(m[0])) for m in _WORD.finditer(text)])
+        numbers = [(m.start(), m.end(), "".join(m[0].split())) for m in _NUMBER.finditer(text)]
+        numbers += [(*w[:2], _NUMERALS[w[2]]) for w in self.words.items if w[2] in _NUMERALS]
+        # Como o valor está escrito, para o aviso: “três” é comparado como "3".
+        self.written = {value: text[start:end] for start, end, value in numbers}
+        self.facts = {
+            "numero": _Spans(sorted(numbers)),
+            "link": _Spans(_links(text)),
+            "codigo": _Spans(_code(text)),
+        }
+        lines = []
+        position = 0
+        for line in text.splitlines(keepends=True):
+            content = line.strip()
+            if content:
+                start = position + line.index(content)
+                lines.append((start, start + len(content), content))
+            position += len(line)
+        self.lines = _Spans(lines)
+
+    def opens_sentence(self, position: int) -> bool:
+        before = self.text[max(0, position - 20) : position].rstrip(" \t\"'“”‘’(*_#>-–—•")
+        return not before or before[-1] in ".!?:…\n"
+
+
+def _links(text: str) -> list[tuple[int, int, str]]:
+    spans = []
+    for match in _URL.finditer(text):
+        value = match[0]
+        extra = value.count(")") - value.count("(")
+        end = len(value)
+        while end and (value[end - 1] in ".,;:!?*_'\"]" or (value[end - 1] == ")" and extra > 0)):
+            end -= 1
+            extra -= value[end] == ")"
+        spans.append((match.start(), match.start() + end, value[:end]))
+    known = _Spans(spans)
+    for match in _ADDRESS.finditer(text):
+        if not known.touched(*match.span()):
+            spans.append((*match.span(), match[0]))
+    return sorted(spans)
+
+
+def _code(text: str) -> list[tuple[int, int, str]]:
+    """Blocos entre ``` ou ~~~ (mesmo sem fechar) e código entre crases."""
+    spans = []
+    position = 0
+    fence, start = "", 0
+    for line in text.splitlines(keepends=True):
+        mark = line.lstrip()[:3]
+        end = position + len(line)
+        if fence:
+            if mark == fence:
+                spans.append((start, end, text[start:end].rstrip()))
+                fence = ""
+        elif mark in ("```", "~~~"):
+            fence, start = mark, position
+        else:
+            spans += [
+                (position + m.start(), position + m.end(), m[0])
+                for m in _INLINE_CODE.finditer(line)
+            ]
+        position = end
+    if fence:
+        spans.append((start, len(text), text[start:].rstrip()))
+    return spans
+
+
+class _Edit:
+    """Uma mudança com as palavras de cada lado e a posição no texto devolvido."""
+
+    def __init__(self, edit: textdiff.Edit, new_start: int, old: _Side, new: _Side) -> None:
+        self.edit = edit
+        self.old_range = (edit.start, edit.end)
+        self.new_range = (new_start, new_start + len(edit.after))
+        self.old = old.words.inside(*self.old_range)
+        self.new = new.words.inside(*self.new_range)
+        self.removed = Counter(self.old) - Counter(self.new)
+        self.added = Counter(self.new) - Counter(self.old)
+        self.repeated = self._is_repeated(old.words)
+        self.risks: list[str] = []
+
+    def _is_repeated(self, words: _Spans) -> bool:
+        """Retira só uma palavra que já aparece colada antes ou depois."""
+        if self.edit.after.strip() or len(self.old) != 1:
+            return False
+        index = bisect_left(words.starts, self.edit.start)
+        around = words.items[max(0, index - 1) : index] + words.items[index + 1 : index + 2]
+        return any(item[2] == self.old[0] for item in around)
+
+    @property
+    def small(self) -> bool:
+        """Troca de grafia ou flexão, que faz sentido mesmo sem as mudanças vizinhas."""
+        return len(self.old) == len(self.new) and all(map(_similar, self.old, self.new))
+
+
+class _Review:
+    """Decide que mudanças esperam o usuário e o que ele precisa saber."""
+
+    def __init__(self, original: str, full: str, edits: Sequence[textdiff.Edit]) -> None:
+        self.old, self.new = _Side(original), _Side(full)
+        self.edits = []
+        shift = 0
+        for edit in edits:
+            self.edits.append(_Edit(edit, edit.start + shift, self.old, self.new))
+            shift += len(edit.after) - len(edit.before)
+        self.gone: list[str] = []
+        self.moved: list[str] = []
+        self.swapped: list[str] = []
+        self.breaks = 0
+        self.lost = {kind: Counter() for kind in _FACTS}
+        self.gained = {kind: Counter() for kind in _FACTS}
+
+    def run(self) -> tuple[list[str], list[Alert]]:
+        self._find_moves()
+        for item in self.edits:
+            self._check_text(item)
+            self._check_facts(item)
+        self._hold_neighbours()
+        return [", ".join(item.risks) for item in self.edits], self._alerts()
+
+    def _find_moves(self) -> None:
+        """Palavras que saem de um lugar e entram em outro: aceitar só metade duplica ou apaga."""
+        self.total_removed: Counter[str] = Counter()
+        self.total_added: Counter[str] = Counter()
+        for item in self.edits:
+            self.total_removed += item.removed
+            self.total_added += item.added
+        sequences = {tuple(i.old) for i in self.edits} & {tuple(i.new) for i in self.edits}
+        for item in self.edits:
+            words = [w for w in item.removed if w in self.total_added]
+            words += [w for w in item.added if w in self.total_removed]
+            shuffled = item.old != item.new and not item.removed and not item.added
+            whole = any(len(side) > 1 and tuple(side) in sequences for side in (item.old, item.new))
+            if shuffled or whole or any(len(w) > 3 and w not in _COMMON for w in words):
+                item.risks.append(_MOVES)
+                self.moved.append(item.edit.before.strip() or item.edit.after.strip())
+
+    def _check_text(self, item: _Edit) -> None:
+        before, after = item.edit.before, item.edit.after
+        old, new = item.old, item.new
+        if _MOVES in item.risks:  # o que só mudou de lugar não foi apagado nem acrescentado
+            old = [w for w in old if self.total_added[w] < self.total_removed[w]]
+            new = [w for w in new if self.total_removed[w] < self.total_added[w]]
+        same = "".join(old) == "".join(new)  # só acento, maiúscula ou espaço
+        lost = [] if same else _without_match(old, new)
+        extra = [] if same else _without_match(new, old)
+
+        lines = self.old.lines.inside(*item.old_range)
+        new_lines = self.new.lines.inside(*item.new_range)
+        vanished = []
+        if old or not item.old:
+            missing = set(lost)
+            for line in lines:
+                words = list(map(_fold, _WORD.findall(line)))
+                if (words and missing.issuperset(words)) or len(lines) > len(new_lines):
+                    vanished.append(line)
+        cut = (
+            item.new_range[1] == len(self.new.text)
+            and bool(item.new)
+            and len(_fold(after)) < len(_fold(before))
+            and _fold(before).startswith(_fold(after))
+        )
+        if (
+            vanished
+            or cut
+            or len(old) - len(new) >= 3
+            or len(lost) >= 3
+            or (len(old) > len(new) and not item.repeated and not _GLUE.issuperset(lost))
+            or _symbols(before) - _symbols(after)
+        ):
+            item.risks.append(_DELETES)
+            self.gone += vanished or [before.strip()]
+        if (
+            len(new) - len(old) >= 8
+            or len(extra) >= 8
+            or (not item.old and not _LINKS.issuperset(extra))
+            or (len(new_lines) > len(lines) and (new or not item.new))
+        ):
+            item.risks.append(_ADDS)
+        elif item.new and not item.risks and any(len(w) > 3 for w in lost):
+            # Outra palavra, não outra grafia da mesma.
+            item.risks.append(_SWAPS)
+            self.swapped.append(f"{before.strip()} → {after.strip()}")
+        if not item.risks and len(_BREAK.findall(before)) != len(_BREAK.findall(after)):
+            item.risks.append(_BREAKS)
+            self.breaks += 1
+
+    def _check_facts(self, item: _Edit) -> None:
+        sides = {
+            kind: (spans.touched(*item.old_range), self.new.facts[kind].touched(*item.new_range))
+            for kind, spans in self.old.facts.items()
+        }
+        if sides["numero"][0] == sides["numero"][1]:  # códigos como "B12" → "C12"
+            codes = [[w for w in side if re.search(r"\d", w)] for side in (item.old, item.new)]
+            if codes[0] != codes[1]:
+                sides["numero"] = (codes[0], codes[1])
+        sides["negacao"] = tuple(
+            [_NEGATIONS[w] for w in side if w in _NEGATIONS] for side in (item.old, item.new)
+        )
+        sides["nome"] = self._names(item)
+        for kind, (old, new) in sides.items():
+            if old != new:
+                item.risks.append(_FACTS[kind][0])
+                self.lost[kind].update(old)
+                self.gained[kind].update(new)
+
+    def _names(self, item: _Edit) -> tuple[list[str], list[str]]:
+        """Palavras com inicial maiúscula trocadas por outras, e não só acentuadas."""
+        found: tuple[list[str], list[str]] = ([], [])
+        if item.new:  # sem nada no lugar, já conta como texto apagado
+            for match in _WORD.finditer(item.edit.before):
+                if _looks_like_name(match[0]) and _fold(match[0]) in item.removed:
+                    found[0].append(match[0])
+        for match in _WORD.finditer(item.edit.after):
+            if _looks_like_name(match[0]) and _fold(match[0]) in item.added:
+                if found[0] or not self.new.opens_sentence(item.new_range[0] + match.start()):
+                    found[1].append(match[0])
+        return found
+
+    def _hold_neighbours(self) -> None:
+        """Numa linha reescrita, aplicar só parte das trocas deixaria a frase quebrada."""
+        starts = self.old.lines.starts
+        structural = {_DELETES, _ADDS, _MOVES, _SWAPS}
+        rewritten = set()
+        for item in self.edits:
+            if structural.intersection(item.risks):
+                rewritten.add(bisect_right(starts, item.edit.start))
+                rewritten.add(bisect_right(starts, max(item.edit.start, item.edit.end - 1)))
+        for item in self.edits:
+            if not item.risks and not item.small:
+                if bisect_right(starts, item.edit.start) in rewritten:
+                    item.risks.append(_DEPENDS)
+        # “com migo” → “comigo” pode vir em duas mudanças coladas: metade dela cria outra palavra.
+        for first, second in pairwise(self.edits):
+            if not self.old.text[first.edit.end : second.edit.start].strip():
+                for item, other in ((first, second), (second, first)):
+                    held = structural.intersection(other.risks)
+                    if held and not item.risks and item.old != item.new:
+                        item.risks.append(_DEPENDS)
+
+    def _alerts(self) -> list[Alert]:
+        alerts = []
+        repeated = sum(_solid(item.edit.before) for item in self.edits if item.repeated)
+        before, after = _solid(self.old.text) - repeated, _solid(self.new.text)
+        sizes = f"de {len(self.old.text)} para {len(self.new.text)} caracteres"
+        if after < 0.9 * before and before - after > 3:
+            alerts.append(Alert("encolheu", f"O texto devolvido encolheu {sizes}."))
+        if after > 1.3 * before and after - before > 9:
+            alerts.append(Alert("cresceu", f"O texto devolvido cresceu {sizes}."))
+        if self.gone:
+            alerts.append(Alert("removido", f"Trechos retirados pela IA: {_listing(self.gone)}."))
+        for kind, (_, title) in _FACTS.items():
+            parts = []
+            lost, gained = self.lost[kind], self.gained[kind]
+            for verb, side, values in (
+                ("saiu", self.old, lost - gained),
+                ("entrou", self.new, gained - lost),
+            ):
+                if values:
+                    shown = [side.written.get(v, v) for v in values] if kind == "numero" else values
+                    parts.append(f"{verb} {_listing(shown)}")
+            if lost or gained:
+                alerts.append(Alert(kind, f"{title}: {'; '.join(parts) or 'ordem trocada'}."))
+        if self.moved:
+            alerts.append(Alert("ordem", f"Trechos que mudaram de lugar: {_listing(self.moved)}."))
+        if self.swapped:
+            alerts.append(
+                Alert("trocado", f"Palavras trocadas por outras: {_listing(self.swapped)}.")
+            )
+        if self.breaks:
+            points = _count(self.breaks, "ponto", "pontos")
+            alerts.append(Alert("quebra", f"Quebras de linha alteradas em {points}."))
+        return alerts
+
+
+def _looks_like_name(word: str) -> bool:
+    if len(word) < 2 or not word[0].isupper() or any(map(str.isdigit, word)):
+        return False
+    return _fold(word) not in _NEGATIONS
+
+
+def _without_match(words: Sequence[str], others: Sequence[str]) -> list[str]:
+    """Palavras sem outra igual ou parecida do outro lado."""
+    known = set(others)
+    # Em trecho grande, comparar todas com todas seria lento: ali só a palavra igual conta.
+    near = others if len(words) <= 12 and len(others) <= 12 else ()
+    return [w for w in words if w not in known and not any(_similar(w, other) for other in near)]
+
+
+def _listing(values: Collection[str], limit: int = 5) -> str:
+    unique = list(dict.fromkeys(values))
+    shown = ", ".join(f"“{_excerpt(value.replace(chr(10), '↵'))}”" for value in unique[:limit])
+    return f"{shown} e mais {len(unique) - limit}" if len(unique) > limit else shown
