@@ -3,17 +3,16 @@ import os
 import re
 import shutil
 import threading
-import time
 
 import pytest
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtTest import QAbstractItemModelTester
 
 from featherbox_kit.data import JsonData
 from featherbox_kit.qt import dialogs
 from featherbox_kit.qt.host import StandaloneContext
 
-from .. import apply, cloud, journal
+from .. import apply, cloud, journal, plan, suggest
 from ..table import CURRENT, EXTENSION, FOLDER, NEW, STATE, USE
 from ..ui import RenamePage
 from .test_apply import before_step, born, preview, write
@@ -756,27 +755,36 @@ def test_in_the_app_the_request_is_the_preview(qtbot, loop, app_page, folder, fa
     assert "não estavam na lista" in page.ai.status.text() and page.plan.changes == 0
 
 
-def test_five_thousand_files_do_not_freeze_the_screen(qtbot, open_page, folder):
+def test_five_thousand_files_never_work_in_the_screen(qtbot, open_page, folder, monkeypatch):
+    """Disco, conferência e pedido ficam fora da thread da tela, e a tabela é refeita por lote, não
+    por arquivo; medir pausas falharia em máquina ocupada."""
     for index in range(5000):
         (folder / f"foto {index}.txt").touch()
     page = open_page(ai=FakeAI(renamed(str)))
-    gaps, last = [], [time.perf_counter()]
+    threads, redrawn = {}, []
 
-    def beat():
-        now = time.perf_counter()
-        gaps.append(now - last[0])
-        last[0] = now
+    def watch(module, name):
+        real = getattr(module, name)
 
-    timer = QTimer(interval=10)
-    timer.timeout.connect(beat)
-    timer.start()
+        def watched(*args, **options):
+            threads.setdefault(name, set()).add(threading.current_thread())
+            return real(*args, **options)
+
+        monkeypatch.setattr(module, name, watched)
+
+    work = ((plan, "collect"), (suggest, "review"), (suggest, "prepare"), (apply, "rename"))
+    for module, name in work:
+        watch(module, name)
+    show_plan = page.names.show_plan
+    monkeypatch.setattr(page.names, "show_plan", lambda *a: redrawn.append(1) or show_plan(*a))
     page.show()
     ready(qtbot, page, folder)
     ask_ai(qtbot, page)
     assert "50 pedidos" in page.ai.summary.text()
     page.rename_button.click()
     qtbot.waitUntil(lambda: page._worker.waiting == 0, timeout=100_000)
-    timer.stop()
     assert page.status.text() == "5.000 arquivos renomeados."
     assert len(list(folder.glob("n foto *.txt"))) == 5000
-    assert max(gaps) < 2.5, max(gaps)  # folga para uma máquina ocupada; a medida está no SUMMARY
+    assert set(threads) == {name for _, name in work}
+    assert all(threading.main_thread() not in used for used in threads.values())
+    assert 0 < len(redrawn) < 10
