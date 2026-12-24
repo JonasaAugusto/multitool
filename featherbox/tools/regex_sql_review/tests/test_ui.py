@@ -323,4 +323,7 @@ def test_no_thread_is_left_waiting(loop, make_page):
     page.code.setPlainText("a")
     page.sample.setPlainText("a")
     run_test(loop, page)
-    assert not any(isinstance(thread, threading.Timer) for thread in threading.enumerate())
+    for thread in threading.enumerate():
+        if isinstance(thread, threading.Timer):  # cancelado: só falta a thread terminar
+            thread.join(timeout=2)
+            assert not thread.is_alive()

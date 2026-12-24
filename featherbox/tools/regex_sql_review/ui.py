@@ -135,9 +135,12 @@ class RegexSqlReviewPage(ToolPage):
         card.body.addLayout(row(*boxes[:2]))
         card.body.addLayout(row(*boxes[2:]))
         self.sample = _code_edit("Cole um texto para ver o que a regex encontra.", 90)
+        self.sample.setMaximumHeight(130)
         card.body.addWidget(_titled("Texto de teste", self.sample))
         self.accept = _code_edit("Um exemplo por linha", 80)
         self.reject = _code_edit("Um exemplo por linha", 80)
+        self.accept.setMaximumHeight(100)
+        self.reject.setMaximumHeight(100)
         card.body.addLayout(
             row(
                 _titled("Devem casar", self.accept),
@@ -180,6 +183,7 @@ class RegexSqlReviewPage(ToolPage):
         self.copy_review.clicked.connect(lambda: self._copy(self.output))
         card.body.addLayout(row(self.copy_review))
         self.suggestion = _code_edit("Versão sugerida, se houver.", 100, read_only=True)
+        self.suggestion.setMaximumHeight(130)
         card.body.addWidget(_titled("Versão sugerida", self.suggestion))
         self.verdict = StatusLabel()  # antes do botão de copiar: a diferença precisa ser vista
         card.body.addWidget(self.verdict)
