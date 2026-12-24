@@ -3,6 +3,7 @@ instalado, baixa de verdade um arquivo de um servidor local."""
 
 import functools
 import http.server
+import os
 import subprocess
 import sys
 import threading
@@ -87,6 +88,7 @@ def test_explain():
 def fake_client_fixture(monkeypatch):
     """Imita yt_dlp.YoutubeDL e grava as opções recebidas."""
     state = types.SimpleNamespace(settings=None, info={}, error=None, during=lambda: None)
+    state.downloads, state.sound = 0, "saida.webm"
 
     class Client:
         def __init__(self, settings):
@@ -106,19 +108,30 @@ def fake_client_fixture(monkeypatch):
 
         def process_ie_result(self, info, download):
             assert download is True
+            state.downloads += 1
             state.during()
             data = {"status": "downloading", "downloaded_bytes": 5, "total_bytes": 10}
             state.settings["progress_hooks"][0]({**data, "info_dict": {"vcodec": "none"}})
             folder = state.settings["paths"]["home"]
-            extension = "mp3" if state.settings["format"] == "ba/b" else "mp4"
-            with open(f"{folder}/saida.{extension}", "wb") as file:
+            names = {"ba/b": "saida.mp3", "bv*+ba/b": "saida.mp4"}
+            path = os.path.join(folder, names.get(state.settings["format"], state.sound))
+            with open(path, "wb") as file:
                 file.write(b"conteudo")
-            return {**info, "height": 720}
+            return {**info, "height": 720, "requested_downloads": [{"filepath": path}]}
 
     module = types.ModuleType("yt_dlp")
     module.YoutubeDL = Client
     monkeypatch.setitem(sys.modules, "yt_dlp", module)
     monkeypatch.setattr(logic, "find_program", lambda name, env=None: f"C:/{name}.exe")
+    tools = logic.media.Tools("C:/ffmpeg.exe", "C:/ffprobe.exe")
+    monkeypatch.setattr(logic.media, "find_tools", lambda: tools)
+    state.audios = ("faixa",)
+
+    def probe(tools, path, cancel):
+        assert path.read_bytes() == b"conteudo"
+        return types.SimpleNamespace(audios=state.audios, duration=42.7)
+
+    monkeypatch.setattr(logic.media, "probe", probe)
     return state
 
 
@@ -153,6 +166,33 @@ def test_cancel(tmp_path, fake_client):
     assert not list(tmp_path.iterdir())
 
 
+def test_sound(tmp_path, fake_client):
+    status = logic.Status()
+    outcome = logic.run(logic.Job(URL, logic.SOUND), tmp_path, status=status)
+    assert outcome.path == tmp_path / "saida.webm" and outcome.name == "Título teste.webm"
+    assert outcome.path.read_bytes() == b"conteudo" and logic.describe(outcome) == "Canal · 1:15"
+    assert list(tmp_path.iterdir()) == [outcome.path]
+    assert status.stage == "Conferindo o som…"
+    assert "postprocessors" not in fake_client.settings  # nada converte nem regrava
+    fake_client.info = {"duration": None}  # desconhecida: segue, com a duração do arquivo
+    assert logic.run(logic.Job(URL, logic.SOUND), tmp_path).seconds == 42
+
+
+def test_sound_only_accepts_a_known_file_inside_the_folder(tmp_path, fake_client):
+    folder = tmp_path / "saida"
+    folder.mkdir()
+    fake_client.sound = os.path.join("..", "..", "fora.webm")
+    with pytest.raises(logic.DownloadError, match="sem gerar o arquivo"):
+        logic.run(logic.Job(URL, logic.SOUND), folder)
+    fake_client.sound = "saida.exe"
+    with pytest.raises(logic.DownloadError, match="não serve como som"):
+        logic.run(logic.Job(URL, logic.SOUND), folder)
+    fake_client.sound, fake_client.audios = "saida.webm", ()
+    with pytest.raises(logic.DownloadError, match="não tem som"):
+        logic.run(logic.Job(URL, logic.SOUND), folder)
+    assert not list(folder.iterdir())
+
+
 FFMPEG = logic.find_program("ffmpeg")
 
 
@@ -169,7 +209,21 @@ def local_video_fixture(tmp_path, monkeypatch):
     command += ["-f", "lavfi", "-i", "sine=frequency=440", "-t", "2", "-pix_fmt", "yuv420p"]
     subprocess.run([*command, str(folder / "clipe.mp4")], check=True)
 
+    state = types.SimpleNamespace(folder=folder, name="clipe.mp4", requests=[])
+
     class Handler(http.server.SimpleHTTPRequestHandler):
+        # Fixos: no Windows, os tipos vêm do registro e mudam de um computador para outro.
+        extensions_map = {
+            ".mp4": "video/mp4",
+            ".webm": "audio/webm",
+            ".m3u8": "application/x-mpegurl",
+            "": "application/octet-stream",
+        }
+
+        def do_GET(self):
+            state.requests.append(self.path)
+            super().do_GET()
+
         def log_message(self, *args):
             pass
 
@@ -177,16 +231,16 @@ def local_video_fixture(tmp_path, monkeypatch):
         ("127.0.0.1", 0), functools.partial(Handler, directory=str(folder))
     )
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    address = f"http://127.0.0.1:{server.server_port}/clipe.mp4"
+    address = f"http://127.0.0.1:{server.server_port}/"
 
     class Client(yt_dlp.YoutubeDL):
         def extract_info(self, url, *args, **options):
             assert url == URL
-            return super().extract_info(address, *args, **options)
+            return super().extract_info(address + state.name, *args, **options)
 
     monkeypatch.setattr(yt_dlp, "YoutubeDL", Client)
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-    yield
+    yield state
     server.shutdown()
     server.server_close()
 
@@ -199,11 +253,72 @@ def test_real_download_from_a_local_server(tmp_path, local_video, mode, codecs):
     outcome = logic.run(logic.Job(URL, mode), folder, status=status)
     assert outcome.name == ("clipe.mp4" if mode == "video" else "clipe.mp3")
     assert status.stage == "Finalizando o arquivo…"
+    assert codecs_of(outcome.path) == codecs
+
+
+def codecs_of(path):
     probe = [logic.find_program("ffprobe"), "-v", "error", "-show_entries", "stream=codec_name"]
     found = subprocess.run(
-        [*probe, "-of", "csv=p=0", str(outcome.path)], capture_output=True, text=True, check=True
+        [*probe, "-of", "csv=p=0", str(path)], capture_output=True, text=True, check=True
     )
-    assert {line.strip(",") for line in found.stdout.split()} == codecs
+    return {line.strip(",") for line in found.stdout.split()}
+
+
+def make(target, *arguments):
+    subprocess.run([FFMPEG, "-loglevel", "error", *arguments, str(target)], check=True)
+
+
+@pytest.fixture(name="output")
+def output_fixture(tmp_path):
+    folder = tmp_path / "saida"
+    folder.mkdir()
+    return folder
+
+
+def test_real_sound_keeps_the_format(output, local_video):
+    outcome = logic.run(logic.Job(URL, logic.SOUND), output)
+    assert outcome.name == "clipe.mp4" and codecs_of(outcome.path) == {"h264", "aac"}
+    assert outcome.path.read_bytes() == (local_video.folder / "clipe.mp4").read_bytes()
+    assert outcome.seconds == 2
+    local_video.name = "clipe.webm"
+    source = local_video.folder / local_video.name
+    make(source, "-f", "lavfi", "-i", "sine=duration=1", "-c:a", "libopus")
+    outcome = logic.run(logic.Job(URL, logic.SOUND), output)
+    assert outcome.name == "clipe.webm" and codecs_of(outcome.path) == {"opus"}
+    assert outcome.path.read_bytes() == source.read_bytes()
+
+
+def test_real_video_without_sound(output, local_video):
+    local_video.name = "mudo.mp4"
+    make(local_video.folder / "mudo.mp4", "-f", "lavfi", "-i", "testsrc=duration=1")
+    with pytest.raises(logic.DownloadError, match="não tem som"):
+        logic.run(logic.Job(URL, logic.SOUND), output)
+    assert not list(output.iterdir())
+
+
+@pytest.mark.parametrize("content", ["<!doctype html><p>Entre na sua conta</p>", "#EXTM3U\n"])
+def test_sound_refuses_other_content(output, local_video, content):
+    (local_video.folder / "clipe.mp4").write_text(content, "utf-8")
+    with pytest.raises(logic.DownloadError, match="não é um áudio ou vídeo aceito"):
+        logic.run(logic.Job(URL, logic.SOUND), output)
+    assert not list(output.iterdir())
+
+
+def test_real_sound_cancelled_in_the_middle(output, local_video):
+    with open(local_video.folder / "clipe.mp4", "ab") as file:
+        file.write(bytes(3_000_000))
+    cancel, partial = threading.Event(), []
+
+    class Watcher(logic.Status):
+        def __setattr__(self, name, value):
+            super().__setattr__(name, value)
+            if name == "fraction" and 0 < value < 1:
+                partial.extend(output.rglob("*.part"))
+                cancel.set()
+
+    with pytest.raises(logic.Cancelled):
+        logic.run(logic.Job(URL, logic.SOUND), output, cancel=cancel, status=Watcher())
+    assert partial and not list(output.iterdir())
 
 
 def test_every_ffmpeg_step_has_the_input_limits(tmp_path):
@@ -211,6 +326,8 @@ def test_every_ffmpeg_step_has_the_input_limits(tmp_path):
     from yt_dlp.postprocessor import ffmpeg
 
     limited = logic.options(logic.Job(URL), tmp_path, "ffmpeg", {})["postprocessor_args"]
+    sound = logic.options(logic.Job(URL, logic.SOUND), tmp_path, "ffmpeg", {})
+    assert sound["postprocessor_args"] == limited
     steps = {
         value.pp_key().lower()
         for name, value in vars(ffmpeg).items()
@@ -221,7 +338,7 @@ def test_every_ffmpeg_step_has_the_input_limits(tmp_path):
     }
 
 
-@pytest.mark.parametrize("mode", ["video", "audio"])
+@pytest.mark.parametrize("mode", ["video", "audio", "som"])
 def test_downloaded_file_never_opens_another(tmp_path, local_video, mode):
     """O servidor entrega, no lugar do vídeo, um texto que aponta para outra mídia do disco."""
     server, other = tmp_path / "servidor", tmp_path / "outro.m4a"
@@ -241,3 +358,4 @@ def test_downloaded_file_never_opens_another(tmp_path, local_video, mode):
         logic.run(logic.Job(URL, mode), folder)
     assert not [path for path in folder.iterdir() if b"ftyp" in path.read_bytes()[:16]]
     assert not list(folder.glob("*.mp3"))
+    assert mode != logic.SOUND or not list(folder.iterdir())

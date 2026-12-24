@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
+import gc
 import re
+import shutil
+import tempfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from featherbox_kit import media
 from featherbox_kit.media import INPUT_LIMITS
 from featherbox_kit.programs import find_program
 
 INSTALL_FFMPEG = "winget install --id Gyan.FFmpeg -e"
 INSTALL_DENO = "winget install --id DenoLand.Deno -e"
 VIDEO, AUDIO = "video", "audio"
+SOUND = "som"  # só o som, no formato em que o YouTube o guarda
+SOUND_EXTENSIONS = ("m4a", "mp4", "webm", "opus", "ogg", "mp3", "aac", "ts", "mkv")
 QUALITIES = ("melhor", "1080", "720", "480")
 
 _HOSTS = frozenset(
@@ -40,6 +46,11 @@ _FFMPEG_STEPS = (
     "fixuptimestamp",
     "fixupduration",
 )
+_SOUND_FORMAT = "ba[ext~='^(m4a|webm)$']/ba/b"
+_CANCELLED = "Download cancelado."
+_NO_FILE = "O download terminou sem gerar o arquivo. Tente de novo."
+_WRONG_TYPE = "O YouTube entregou um tipo de arquivo que não serve como som."
+_NO_SOUND = "Este vídeo não tem som."
 _ID = re.compile(r"[A-Za-z0-9_-]{11}")
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -130,6 +141,11 @@ def options(job: Job, folder: Path, ffmpeg: str, runtimes: dict[str, Any]) -> di
         "fragment_retries": 5,
     }
     metadata = {"key": "FFmpegMetadata", "add_metadata": True, "add_chapters": False}
+    if job.mode == SOUND:
+        return {
+            **result,
+            "format": _SOUND_FORMAT,
+        }
     if job.mode == AUDIO:
         extract = {
             "key": "FFmpegExtractAudio",
@@ -156,7 +172,7 @@ class _Logger:
 
     def debug(self, message: str) -> None:
         if self._cancel.is_set():
-            raise Cancelled("Download cancelado.")
+            raise Cancelled(_CANCELLED)
 
     def warning(self, message: str) -> None:
         pass
@@ -174,28 +190,96 @@ def run(
     """Baixa para `folder`. Bloqueia; chame fora da thread da interface."""
     cancel, status = cancel or threading.Event(), status or Status()
     url = parse_url(job.url)
-    if job.mode not in (VIDEO, AUDIO) or job.quality not in QUALITIES:
+    if job.mode not in (VIDEO, AUDIO, SOUND) or job.quality not in QUALITIES:
         raise DownloadError("Opção de download desconhecida.")
     ffmpeg = find_program("ffmpeg")
     if not ffmpeg:
         raise DownloadError(f"Falta o ffmpeg. Instale no terminal: {INSTALL_FFMPEG}")
+    if job.mode == SOUND:
+        return _run_sound(job, url, folder, cancel, status)
+    info = _fetch(job, url, folder, ffmpeg, cancel, status)
+
+    extension = "mp3" if job.mode == AUDIO else "mp4"
+    path = folder / f"saida.{extension}"
+    if not path.is_file() or not path.stat().st_size:
+        raise DownloadError(_NO_FILE)
+    height = 0 if job.mode == AUDIO else int(info.get("height") or 0)
+    return _outcome(path, info, int(info.get("duration") or 0), height)
+
+
+def _outcome(path: Path, info: dict[str, Any], seconds: int, height: int) -> Outcome:
+    title = str(info.get("title") or "video")
+    channel = str(info.get("channel") or info.get("uploader") or "")
+    return Outcome(path, f"{safe_name(title)}{path.suffix}", title, channel, seconds, height)
+
+
+def _run_sound(
+    job: Job, url: str, folder: Path, cancel: threading.Event, status: Status
+) -> Outcome:
+    """Baixa em uma subpasta e só entrega a `folder` o arquivo conferido; em falha, nada fica."""
+    work = Path(tempfile.mkdtemp(prefix="som-", dir=folder)).resolve()
+    try:
+        tools = media.find_tools()
+        info = _fetch(job, url, work, tools.ffmpeg, cancel, status)
+        path = _sound_file(info, work)
+        status.stage, status.fraction = "Conferindo o som…", 0.0
+        details = media.probe(tools, path, cancel)
+        if not details.audios:
+            raise DownloadError(_NO_SOUND)
+        if cancel.is_set():
+            raise Cancelled(_CANCELLED)
+        target = path.replace(folder / f"saida{path.suffix.lower()}")
+        return _outcome(target, info, int(info.get("duration") or details.duration), 0)
+    # Erro novo, sem o rastro do original: ele manteria aberto o arquivo do yt-dlp, e o Windows
+    # não apaga arquivo aberto.
+    except (Cancelled, media.MediaCancelled):
+        failure: DownloadError = Cancelled(_CANCELLED)
+    except (DownloadError, media.MediaError) as error:
+        failure = DownloadError(str(error))
+    finally:
+        _discard(work)
+    raise failure
+
+
+def _discard(work: Path) -> None:
+    shutil.rmtree(work, ignore_errors=True)
+    if work.exists():
+        gc.collect()  # o yt-dlp pode deixar o arquivo aberto em objetos que se referem entre si
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _sound_file(info: dict[str, Any], work: Path) -> Path:
+    """O arquivo que o yt-dlp informou, só se estiver em `work` e tiver uma extensão aceita."""
+    downloads = info.get("requested_downloads") or [{}]
+    path = Path(str(downloads[0].get("filepath") or "")).resolve()
+    if path.parent != work or not path.is_file() or not path.stat().st_size:
+        raise DownloadError(_NO_FILE)
+    if path.suffix[1:].lower() not in SOUND_EXTENSIONS:
+        raise DownloadError(_WRONG_TYPE)
+    return path
+
+
+def _fetch(
+    job: Job, url: str, folder: Path, ffmpeg: str, cancel: threading.Event, status: Status
+) -> dict[str, Any]:
+    """Consulta e baixa; devolve o que o yt-dlp informa."""
     status.stage = "Consultando o vídeo…"
 
     import yt_dlp
 
     def progress(data: dict[str, Any]) -> None:
         if cancel.is_set():
-            raise Cancelled("Download cancelado.")
+            raise Cancelled(_CANCELLED)
         if data.get("status") != "downloading":
             return
-        only_audio = (data.get("info_dict") or {}).get("vcodec") == "none"
+        only_audio = job.mode == SOUND or (data.get("info_dict") or {}).get("vcodec") == "none"
         total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
         status.stage = "Baixando o áudio" if only_audio else "Baixando o vídeo"
         status.fraction = min(1.0, (data.get("downloaded_bytes") or 0) / total) if total else 0.0
 
     def finishing(data: dict[str, Any]) -> None:
         if cancel.is_set():
-            raise Cancelled("Download cancelado.")
+            raise Cancelled(_CANCELLED)
         status.stage, status.fraction = "Finalizando o arquivo…", 0.0
 
     settings = {
@@ -210,28 +294,14 @@ def run(
             if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
                 raise DownloadError("Transmissão ao vivo: espere terminar para baixar.")
             if cancel.is_set():
-                raise Cancelled("Download cancelado.")
-            info = client.process_ie_result(info, download=True)
+                raise Cancelled(_CANCELLED)
+            return client.process_ie_result(info, download=True)
     except DownloadError:
         raise
     except Exception as error:
         if cancel.is_set():
-            raise Cancelled("Download cancelado.") from None
+            raise Cancelled(_CANCELLED) from None
         raise DownloadError(explain(str(error))) from error
-
-    extension = "mp3" if job.mode == AUDIO else "mp4"
-    path = folder / f"saida.{extension}"
-    if not path.is_file() or not path.stat().st_size:
-        raise DownloadError("O download terminou sem gerar o arquivo. Tente de novo.")
-    title = str(info.get("title") or "video")
-    return Outcome(
-        path,
-        f"{safe_name(title)}.{extension}",
-        title,
-        str(info.get("channel") or info.get("uploader") or ""),
-        int(info.get("duration") or 0),
-        0 if job.mode == AUDIO else int(info.get("height") or 0),
-    )
 
 
 def safe_name(title: str) -> str:
