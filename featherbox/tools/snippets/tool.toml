@@ -8,6 +8,7 @@ order = 30
 keywords = [
     "snippet", "comando", "terminal", "powershell", "cmd", "script", "copiar", "rodar",
     "gerar comando", "criar comando",
+    "salvar comando", "guardar",
 ]
 output_types = ["texto"]
 ai_model = "pro"
