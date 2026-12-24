@@ -40,6 +40,7 @@ class DigestCard(Card):
         self.request: parts.Request | None = None  # guarda as partes já pagas
         self.result: parts.Digest | None = None
         self._key: tuple[Any, ...] = ()
+        self._origin = 0  # muda a cada arquivo ou link; o OCR do mesmo arquivo não conta
         self._ticket = 0  # muda quando a prévia em preparo deixa de valer
         self._sending: tuple[parts.Request, tuple[Any, ...]] | None = None
 
@@ -76,6 +77,7 @@ class DigestCard(Card):
         self._withdraw()
         self.document = document
         if document is None:
+            self._origin += 1
             self.panel.cancel()
             self.panel.status.clear()
             self.panel.show_usage(None)
@@ -144,6 +146,7 @@ class DigestCard(Card):
         if request.replies:
             ready, total = len(request.replies), len(request.parts)
             lines.append(f"{ready} de {total} partes já chegaram e não serão pedidas de novo.")
+        lines += [f"Atenção: {note}" for note in request.document.warnings]
         self.panel.summary.setText("\n".join(lines))
 
     # -- resposta --------------------------------------------------------------------
@@ -178,10 +181,10 @@ class DigestCard(Card):
         if sent is None or not sent[0].replies:
             return
         request, key = sent
-        document = self.document
+        origin = self._origin
 
         def done(result: parts.Digest) -> None:
-            if self.document is document and self._sending is None:
+            if self._origin == origin and self._sending is None:
                 self.request, self.result, self._key = request, result, key
                 self.panel.show_usage(result.usage, result.model)
                 self._show_result()

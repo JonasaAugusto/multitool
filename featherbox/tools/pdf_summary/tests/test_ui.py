@@ -9,11 +9,12 @@ from featherbox.ui import dialogs
 from featherbox_kit.outgoing import sending
 from featherbox_kit.qt.host import StandaloneContext
 
-from .. import digest, spending, ui
+from .. import digest, pages, reading_ui, spending, ui
 from .test_blocks import make_document
 from .test_digest import FACTS, Scripted, honest
 from .test_logic import REPLY, ChatOnly, make_pdf
-from .test_pages import lines, pdf
+from .test_ocr import FakeOcr
+from .test_pages import SCAN, lines, pdf
 
 
 @pytest.fixture
@@ -113,7 +114,7 @@ def send(page, until):
 def test_reading_and_preview_send_nothing(make_page, until, fake_deepseek, tmp_path):
     page = make_page()
     open_file(page, until, write(tmp_path, make_pdf()))
-    assert page.reading.status.text() == "1 página lida."
+    assert page.reading.status.text() == "1 página."
     preview(page, until)
     panel = page.digest.panel
     assert "documento de teste" in panel.preview.toPlainText()
@@ -277,3 +278,86 @@ def test_page_outside_the_app(make_standalone, until, tmp_path):
     send(page, until)
     assert "# Edital de exemplo" in page.digest.output.toPlainText()
     assert page.ctx.ai.calls[0][1] == "deepseek-flash" and page.digest.save_button.isEnabled()
+
+
+@pytest.fixture
+def ocr(monkeypatch):
+    """OCR falso, que responde "Texto da folha N"; ``ocr[0]`` é o que está em uso."""
+    used = [FakeOcr()]
+
+    def read(*args, **options):
+        return pages.read_scans(*args, **options, extract=lambda *a, **k: used[0](*a, **k))
+
+    monkeypatch.setattr(reading_ui, "read_scans", read)
+    return used
+
+
+def test_scans_are_read_here_and_only_on_click(make_standalone, until, tmp_path, ocr):
+    page = make_standalone(ChatOnly())
+    card = page.reading
+    open_file(page, until, write(tmp_path, pdf(lines("Capa"), SCAN, SCAN)))
+    assert card.status.text() == "3 páginas, 2 digitalizadas." and not ocr[0].calls
+    assert card.ocr_button.text() == "Ler as 2 páginas digitalizadas neste computador"
+    assert "ainda sem reconhecimento: 2 a 3" in card.notes.text()
+    preview(page, until)
+    assert "ainda sem reconhecimento: 2 a 3" in page.digest.panel.summary.text()
+    card.ocr_button.click()
+    until(lambda: not card.busy)
+    assert page.digest.panel.preview_box.isHidden()  # era do texto sem as digitalizadas
+    assert ocr[0].calls == [[2, 3]] and card.ocr_button.isHidden() and not card.notes.text()
+    preview(page, until)
+    assert "Texto da folha 3" in page.digest.panel.preview.toPlainText()
+    assert not page.ctx.ai.calls
+
+
+def test_cancelled_ocr_keeps_the_ready_pages(make_standalone, until, tmp_path, ocr):
+    ocr[0] = FakeOcr(cancel_at=2)
+    page = make_standalone()
+    card = page.reading
+    open_file(page, until, write(tmp_path, pdf(*[SCAN] * 12)))
+    card.ocr_button.click()
+    until(lambda: ocr[0].calls)
+    card.cancel_button.click()
+    until(lambda: not card.busy)
+    done = [p.number for p in card.document.pages if p.origin == "ocr"]
+    assert done in ([], list(range(1, 11))) and "guardadas" in card.status.text()
+    ocr[0] = FakeOcr()
+    card.ocr_button.click()
+    until(lambda: not card.busy)
+    assert pages.pages_to_ocr(card.document) == ()
+    assert sum(map(len, ocr[0].calls)) == 12 - len(done)
+
+
+def test_new_file_during_ocr_wins(make_standalone, until, tmp_path, ocr):
+    page = make_standalone()
+    open_file(page, until, write(tmp_path, pdf(*[SCAN] * 3)))
+    page.reading.ocr_button.click()
+    page.set_file(write(tmp_path, make_pdf(), "outro.pdf"))
+    until(lambda: not page.reading.busy and not page.ctx._tasks)
+    assert page.reading.document.source == "outro.pdf" and len(page.reading.document.pages) == 1
+
+
+def test_text_is_shown_and_saved_without_ai(make_page, until, tmp_path, monkeypatch):
+    page = make_page(key="")
+    card = page.reading
+    open_file(page, until, write(tmp_path, pdf(lines("Prazo de dez dias"), SCAN)))
+    card.text_button.click()
+    text = card.text.toPlainText()
+    assert text.startswith("--- Página 1 ---\nPrazo de dez dias")
+    assert "--- Página 2 (digitalizada, sem reconhecimento) ---" in text
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: "")
+    assert card.save_button.save() is None and page.ctx.app.trash.count_pending() == 0
+    target = tmp_path / "texto.txt"
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: str(target))
+    assert card.save_button.save() == target
+    assert "Prazo de dez dias" in target.read_text("utf-8")
+
+
+def test_long_text_shows_only_the_start(make_standalone, monkeypatch):
+    monkeypatch.setattr(reading_ui, "SHOWN_CHARS", 50)
+    page = make_standalone()
+    page.reading._read(reading_ui.source.Source(make_document("a" * 500)))
+    page.reading._show_state()
+    page.reading.text_button.click()
+    text = page.reading.text.toPlainText()
+    assert len(text) < 150 and "só o começo" in text and "a" * 500 in page.reading._text_file()[1]

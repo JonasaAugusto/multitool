@@ -10,6 +10,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from .logic import SECTIONS
+from .pages import Document
 from .proof import Citation, Point
 
 if TYPE_CHECKING:
@@ -38,6 +39,20 @@ def answer_markdown(question: str, answer: Answer, source: str) -> str:
     if answer.points:
         lines += ["", *(line for point in answer.points for line in _point(point))]
     return "\n".join(lines) + "\n"
+
+
+def numbered_text(document: Document) -> str:
+    """O texto lido, sem IA. No PDF, cada página vem com o número e diz se veio do OCR."""
+    if not document.paged:
+        return f"{document.text}\n"
+    notes = {"ocr": " (reconhecida por OCR)", "vazia": " (sem texto)", "falhou": " (não lida)"}
+    parts = []
+    for page in document.pages:
+        note = notes.get(page.origin, "")
+        if page.scanned and page.origin != "ocr":
+            note = " (digitalizada, sem reconhecimento)"
+        parts.append(f"--- Página {page.number}{note} ---\n{page.text}".rstrip())
+    return "\n\n".join(parts) + "\n"
 
 
 def plain(text: str) -> str:
