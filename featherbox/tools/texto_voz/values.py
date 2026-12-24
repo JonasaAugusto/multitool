@@ -315,10 +315,159 @@ _TIMES = (
 )
 
 
+# Medidas e porcentagem. Minúscula e maiúscula importam onde mudam o sentido (m, M; g, G).
+
+_UNITS: dict[str, tuple[str, str, bool]] = {
+    # símbolo: singular, plural, feminino
+    "km": ("quilômetro", "quilômetros", False),
+    "m": ("metro", "metros", False),
+    "cm": ("centímetro", "centímetros", False),
+    "mm": ("milímetro", "milímetros", False),
+    "km²": ("quilômetro quadrado", "quilômetros quadrados", False),
+    "m²": ("metro quadrado", "metros quadrados", False),
+    "cm²": ("centímetro quadrado", "centímetros quadrados", False),
+    "m³": ("metro cúbico", "metros cúbicos", False),
+    "cm³": ("centímetro cúbico", "centímetros cúbicos", False),
+    "ha": ("hectare", "hectares", False),
+    "kg": ("quilo", "quilos", False),
+    "g": ("grama", "gramas", False),
+    "mg": ("miligrama", "miligramas", False),
+    "mcg": ("micrograma", "microgramas", False),
+    "t": ("tonelada", "toneladas", True),
+    "l": ("litro", "litros", False),
+    "L": ("litro", "litros", False),
+    "ml": ("mililitro", "mililitros", False),
+    "km/h": ("quilômetro por hora", "quilômetros por hora", False),
+    "m/s": ("metro por segundo", "metros por segundo", False),
+    "km/l": ("quilômetro por litro", "quilômetros por litro", False),
+    "min": ("minuto", "minutos", False),
+    "s": ("segundo", "segundos", False),
+    "seg": ("segundo", "segundos", False),
+    "ms": ("milissegundo", "milissegundos", False),
+    "V": ("volt", "volts", False),
+    "kV": ("quilovolt", "quilovolts", False),
+    "W": ("watt", "watts", False),
+    "kW": ("quilowatt", "quilowatts", False),
+    "MW": ("megawatt", "megawatts", False),
+    "kWh": ("quilowatt-hora", "quilowatts-hora", False),
+    "mAh": ("miliampere-hora", "miliamperes-hora", False),
+    "Hz": ("hertz", "hertz", False),
+    "kHz": ("quilohertz", "quilohertz", False),
+    "MHz": ("megahertz", "megahertz", False),
+    "GHz": ("gigahertz", "gigahertz", False),
+    "KB": ("quilobyte", "quilobytes", False),
+    "MB": ("megabyte", "megabytes", False),
+    "GB": ("gigabyte", "gigabytes", False),
+    "TB": ("terabyte", "terabytes", False),
+    "kbps": ("quilobit por segundo", "quilobits por segundo", False),
+    "Mbps": ("megabit por segundo", "megabits por segundo", False),
+    "Gbps": ("gigabit por segundo", "gigabits por segundo", False),
+    "MB/s": ("megabyte por segundo", "megabytes por segundo", False),
+    "dB": ("decibel", "decibéis", False),
+    "cal": ("caloria", "calorias", True),
+    "kcal": ("quilocaloria", "quilocalorias", True),
+    "cv": ("cavalo", "cavalos", False),
+    "px": ("pixel", "pixels", False),
+    "pol": ("polegada", "polegadas", True),
+    "rpm": ("rotação por minuto", "rotações por minuto", True),
+    "bpm": ("batimento por minuto", "batimentos por minuto", False),
+    "°C": ("grau Celsius", "graus Celsius", False),
+    "°F": ("grau Fahrenheit", "graus Fahrenheit", False),
+    "°": ("grau", "graus", False),
+}
+# Grafias comuns que só têm um sentido.
+_SAME_UNIT = {
+    "KM": "km", "Km": "km", "CM": "cm", "KG": "kg", "Kg": "kg", "mL": "ml", "ML": "ml",
+    "km2": "km²", "m2": "m²", "cm2": "cm²", "m3": "m³", "cm3": "cm³", "µg": "mcg",
+    "KM/H": "km/h", "Km/h": "km/h", "km/L": "km/l", "kwh": "kWh", "KWh": "kWh",
+    "kB": "KB", "kb": "KB", "mb": "MB", "gb": "GB", "tb": "TB", "ºC": "°C", "ºF": "°F",
+}  # fmt: skip
+_UNITS.update({alias: _UNITS[symbol] for alias, symbol in _SAME_UNIT.items()})
+_UNIT = "|".join(re.escape(symbol) for symbol in sorted(_UNITS, key=len, reverse=True))
+_PER = {
+    "h": "hora", "hora": "hora", "min": "minuto", "s": "segundo", "dia": "dia", "mês": "mês",
+    "ano": "ano", "semana": "semana", "noite": "noite", "kg": "quilo", "g": "grama", "l": "litro",
+    "L": "litro", "km": "quilômetro", "m²": "metro quadrado", "m2": "metro quadrado",
+    "pessoa": "pessoa", "unidade": "unidade", "aluno": "aluno",
+}  # fmt: skip
+_PLACE = re.compile(
+    r"\s{1,3}(?:lugar|andar|dia|turno|ano|bimestre|trimestre|semestre|grau|colocad[oa]|tempo|"
+    r"período|de (?:janeiro|maio|abril|setembro))(?!\w)"
+)
+
+
+def _signed(match: re.Match[str], number: str, *, feminine: bool = False) -> str:
+    spoken = decimal(number, feminine=feminine)
+    return f"menos {spoken}" if match["sign"] else spoken
+
+
+def _single(number: str) -> bool:
+    return number.partition(",")[0] in ("0", "1")
+
+
+def _measure(match: re.Match[str]) -> str | None:
+    number = match["number"]
+    if match["unit"] == "°" and _PLACE.match(match.string, match.end()):
+        return None  # "1° lugar" é ordinal
+    one, many, feminine = _UNITS[match["unit"]]
+    if match["thousand"]:
+        spoken = "mil" if number == "1" else _signed(match, number, feminine=feminine) + " mil"
+        return f"{spoken} {many}"
+    name = one if _single(number) else many
+    return f"{_signed(match, number, feminine=feminine)} {name}"
+
+
+def _fraction_unit(match: re.Match[str]) -> str:
+    name = _UNITS[match["unit"]][0]
+    return f" {name}" if re.search(r"(?<![0-9])1/$", _before(match)[:-1]) else f" de {name}"
+
+
+_SIZE = r"[0-9]{1,5}(?:,[0-9]{1,3})?"
+_MEASURES = (
+    _rule(
+        "porcentagem",
+        _SIGN + rf"(?P<number>{_NUMBER}){_S}%",
+        lambda match: _signed(match, match["number"]) + " por cento",
+    ),
+    _rule("intervalo", r"(?<=[0-9]%)[-–](?=[0-9])", lambda match: " a "),
+    _rule(
+        "medida",
+        _SIGN + rf"(?P<number>{_NUMBER})(?:{_S}(?P<thousand>mil) )?{_S}(?P<unit>{_UNIT})" + _END,
+        _measure,
+    ),
+    _rule(
+        "medida",
+        r"(?:(?<=[0-9])|(?<=[0-9] mil))/(?P<per>" + "|".join(_PER) + ")" + _END,
+        lambda match: f" por {_PER[match['per']]}",
+    ),
+    # "3/4 kg": três quartos de quilo
+    _rule("medida", rf"(?<=/[2-9]){_S}(?P<unit>{_UNIT})" + _END, _fraction_unit),
+    # "10x15 cm" é "dez por quinze"; "10x de R$ 50" é "dez vezes"
+    _rule(
+        "medida",
+        rf"(?<=[0-9]){_S}[xX×]{_S}(?={_SIZE}(?:{_S}[xX×]{_S}{_SIZE})?{_S}(?:mm|cm|m|km|px)(?!\w))",
+        # o número colado em letra já põe o próprio espaço
+        lambda match: (
+            ("" if match.group()[0].isalpha() else " ")
+            + "por"
+            + ("" if match.group()[-1].isalpha() else " ")
+        ),
+    ),
+    _rule(
+        "vezes",
+        _START + r"(?P<number>[0-9]{1,3})[xX]" + _END,
+        lambda match: _count(int(match["number"]), "vez", "vezes", feminine=True),
+    ),
+    _rule("número", r"(?<=[0-9])²", lambda match: "ao quadrado"),
+    _rule("número", r"(?<=[0-9])³", lambda match: "ao cubo"),
+)
+
+
 # Da mais específica para a mais geral.
 RULES: tuple[Rule, ...] = (
     *_MONEY,
     *_DATES,
     *_TIMES,
+    *_MEASURES,
     *_LITERALS,
 )

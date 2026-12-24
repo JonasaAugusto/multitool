@@ -120,3 +120,35 @@ def test_dates_and_fractions(text, expected):
 )
 def test_times(text, expected):
     assert read(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("12,5%", "doze vírgula cinco por cento"),
+        ("100 %", "cem por cento"),
+        ("-3%", "menos três por cento"),
+        ("5%-10%", "cinco por cento a dez por cento"),
+        ("1 km", "um quilômetro"),
+        ("1,5 km", "um vírgula cinco quilômetro"),
+        ("80 km/h", "oitenta quilômetros por hora"),
+        ("10 m²", "dez metros quadrados"),
+        ("10 m2", "dez metros quadrados"),
+        ("-3 °C", "menos três graus Celsius"),
+        ("30ºC", "trinta graus Celsius"),
+        ("40°", "quarenta graus"),
+        ("16 GB", "dezesseis gigabytes"),
+        ("220 V", "duzentos e vinte volts"),
+        ("200 g", "duzentos gramas"),
+        ("2 t", "duas toneladas"),
+        ("2,5 t", "duas vírgula cinco toneladas"),
+        ("200 mil t", "duzentas mil toneladas"),
+        ("1/2 kg", "um meio quilo"),
+        ("3/4 kg", "três quartos de quilo"),
+        ("30 min", "trinta minutos"),
+        ("R$ 5,50/kg", "cinco reais e cinquenta centavos por quilo"),
+        ("em 2x de R$ 50", "em duas vezes de cinquenta reais"),
+    ],
+)
+def test_measures(text, expected):
+    assert read(text) == expected
