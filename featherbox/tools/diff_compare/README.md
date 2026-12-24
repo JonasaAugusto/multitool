@@ -30,7 +30,8 @@ Compara dois textos, dois documentos JSON ou duas imagens. **A comparação é l
   explicação sai marcada como incompleta, diz quais linhas faltaram e não sugere commit.
 - Cancelar guarda as partes que já chegaram e mostra a explicação como incompleta: o próprio texto, que
   é o que se copia, começa com o que ficou de fora. "Pedir o que falta" envia só o resto, com a própria
-  prévia. As respostas ficam na memória: pedir outra explicação ou fechar a tela as perde. Na linha de
+  prévia. As respostas ficam na memória: antes de pedir outra explicação ou fechar a tela, ela oferece
+  salvar o que não foi salvo. O arquivo pode ter trechos dos textos, sem máscara. Na linha de
   comando, Ctrl+C no meio escreve o que chegou, com a mesma marca.
 - O trecho e o arquivo (A ou B) que a IA cita são procurados no diff; o que não está lá aparece como
   "não conferido". A explicação em si não pode ser conferida: revise.

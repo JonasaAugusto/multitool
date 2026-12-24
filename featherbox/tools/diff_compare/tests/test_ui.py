@@ -97,7 +97,24 @@ class FakeAI:
 
 
 @pytest.fixture
-def ai_page(qtbot, tool_context, monkeypatch, loop):
+def offers(monkeypatch):
+    """O que foi oferecido para salvar, sem abrir janela. ``answer`` é a escolha da pessoa."""
+
+    class Offers(list):
+        answer = dialogs.DROPPED
+
+    made = Offers()
+
+    def offer(_parent, _title, _text, name, content, *, can_cancel=False):
+        made.append((name, content, can_cancel))
+        return made.answer
+
+    monkeypatch.setattr(dialogs, "offer_to_save", offer)
+    return made
+
+
+@pytest.fixture
+def ai_page(qtbot, tool_context, monkeypatch, loop, offers):
     ctx, page = _page(qtbot, tool_context)
     client = FakeAI()
     monkeypatch.setattr(type(ctx), "ai", property(lambda self: client))
@@ -323,3 +340,54 @@ def test_changing_the_mask_says_how_the_rest_goes(cancelled):
     page.ai.mask_box.setChecked(False)
     page.ai_retry.click()
     assert "vão mascarados" in page.ai.summary.text()
+
+
+def test_closing_offers_to_save_what_was_paid(ai_page, loop, offers):
+    page, _ = ai_page
+    _compare(loop, page)
+    _preview(loop, page)
+    assert page.may_forget(can_cancel=False) and not offers  # nada foi pago
+    _send(loop, page)
+    offers.answer = dialogs.SAVED
+    page.shutdown()
+    ((name, text, can_cancel),) = offers
+    assert name.endswith(".txt") and not can_cancel
+    assert "Mudou." in text and "Troca o número" in text  # a mensagem de commit também
+    page.shutdown()
+    assert len(offers) == 1
+
+
+def test_a_partial_answer_is_offered_too(cancelled, offers):
+    page, _ = cancelled
+    page.shutdown()
+    assert len(offers) == 1 and offers[0][1].startswith("EXPLICAÇÃO INCOMPLETA")
+
+
+def test_the_saved_explanation_is_not_offered(cancelled, loop, offers, tmp_path, monkeypatch):
+    page, _ = cancelled
+    target = tmp_path / "explicacao.txt"
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a: "")
+    page.ai_save.click()
+    assert page._answers() == 1
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a: str(target))
+    page.ai_save.click()
+    assert "INCOMPLETA" in target.read_text("utf-8") and "salva em" in page.ai.status.text()
+    assert page.may_forget() and not offers
+    page.ai_retry.click()  # o resto que chegar depois não está no arquivo
+    _send(loop, page)
+    page.shutdown()
+    assert len(offers) == 1 and "INCOMPLETA" not in offers[0][1]
+
+
+def test_asking_for_another_explanation_offers_first(ai_page, loop, offers):
+    page, client = ai_page
+    _compare(loop, page)
+    _preview(loop, page)
+    _send(loop, page)
+    offers.answer = dialogs.CANCELLED
+    page.ai.run_button.click()
+    assert offers[0][2] and page.ai.preview_box.isHidden() and page._answers() == 1
+    assert "Mudou." in page.explanation.toPlainText()
+    offers.answer = dialogs.DROPPED
+    _preview(loop, page)
+    assert len(offers) == 2 and page._answers() == 0 and len(client.requests) == 1

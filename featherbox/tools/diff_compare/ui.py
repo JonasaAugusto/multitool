@@ -296,6 +296,7 @@ class DiffPage(ToolPage):
         self._request: explain.Request | None = None  # guarda as partes já respondidas
         self._request_source: tuple[str, str, str, str] | None = None
         self._request_personal = True
+        self._kept = 0  # quantas respostas de `_request` já estão num arquivo
         self.ai.back_button.clicked.connect(self._sync_ai)  # o painel religa sem olhar o diff
         self.ai.cancel_button.clicked.connect(self._cancelled)
         self.ai.mask_changed.connect(self._sync_ai)
@@ -312,7 +313,9 @@ class DiffPage(ToolPage):
         shown.addWidget(self.explanation)
         self.ai_retry = button("Pedir o que falta")
         self.ai_retry.clicked.connect(self.explain_rest)
-        shown.addLayout(row(self.ai_retry))
+        self.ai_save = button("Salvar explicação")
+        self.ai_save.clicked.connect(self.save_explanation)
+        shown.addLayout(row(self.ai_retry, self.ai_save))
         self.commit_box = QWidget()
         commit = QVBoxLayout(self.commit_box)
         commit.setContentsMargins(0, 0, 0, 0)
@@ -378,6 +381,7 @@ class DiffPage(ToolPage):
         self.explanation.clear()
         self.commit_text.clear()
         self._request = None
+        self._kept = 0
 
     def explain(self) -> None:
         """Mostra o que seria enviado. Quem envia é o "Enviar agora" do painel."""
@@ -388,6 +392,8 @@ class DiffPage(ToolPage):
         personal = self.ai.mask_personal
         if self.ai_retry.isEnabled() and personal == self._request_personal:
             self.explain_rest()  # o que já chegou não é pedido, nem pago, outra vez
+            return
+        if not self.may_forget():
             return
         self._clear_explanation()
 
@@ -424,6 +430,8 @@ class DiffPage(ToolPage):
         self, request: explain.Request, source: tuple[str, str, str, str], personal: bool
     ) -> None:
         def send() -> Any:
+            if request is not self._request:
+                self._kept = 0
             self._request, self._request_source = request, source
             self._request_personal = personal
             return explain.explain(
@@ -490,7 +498,43 @@ class DiffPage(ToolPage):
         QGuiApplication.clipboard().setText(self.commit_text.toPlainText())
         self.ai.status.show_message("Mensagem copiada. Nenhum commit foi feito.", "ok")
 
+    def _answers(self) -> int:
+        """Quantas respostas pagas não estão em nenhum arquivo."""
+        return len(self._request.received.answers) - self._kept if self._request else 0
+
+    def _report(self) -> tuple[str, str]:
+        return f"explicacao-{_stamp()}.txt", explain.render(explain.assemble(self._request))
+
+    def save_explanation(self) -> None:
+        if self._request is None:
+            return
+        count = len(self._request.received.answers)
+        if path := dialogs.save_content(self, *self._report()):
+            self._kept = count
+            self.ai.status.show_message(f"Explicação salva em {path}", "ok")
+
+    def may_forget(self, can_cancel: bool = True) -> bool:
+        """Antes de perder respostas já pagas, oferece salvar. False: a pessoa desistiu."""
+        while self._answers():  # durante a pergunta ainda pode chegar outra parte
+            count = len(self._request.received.answers)
+            choice = dialogs.offer_to_save(
+                self,
+                "Salvar a explicação?",
+                "A explicação da IA não foi salva. Sem salvar, pedir de novo será cobrado outra "
+                "vez.\n\nO arquivo pode ter trechos dos textos comparados, sem máscara.",
+                *self._report(),
+                can_cancel=can_cancel,
+            )
+            if choice == dialogs.CANCELLED:
+                return False
+            if choice == dialogs.DROPPED:
+                break
+            self._kept = count
+        return True
+
     def shutdown(self) -> None:
+        self.may_forget(can_cancel=False)
+        self._request = None
         self.ai.shutdown()
 
     # -- JSON ---------------------------------------------------------------

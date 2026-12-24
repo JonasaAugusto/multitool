@@ -257,6 +257,7 @@ def app(qtbot, monkeypatch, make_services, loop, log_file):
     monkeypatch.setattr(socket, "getaddrinfo", no_network)
     monkeypatch.setattr(runner.CommandRun, "start", never)
     monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: True)  # descartar o que se digitou
+    monkeypatch.setattr(dialogs, "offer_to_save", lambda *a, **k: dialogs.DROPPED)
     monkeypatch.setattr(ToolContext, "ai", property(lambda self: ai))
     services = make_services()
     setup_logging(services.paths.logs, console=False)
