@@ -1,5 +1,6 @@
 import os
 import sys
+import unicodedata
 from collections import Counter
 
 import pytest
@@ -197,3 +198,175 @@ def test_each_folder_is_listed_once(tmp_path, listed):
     items, _ = plan.collect(paths)
     assert len(items) == 50
     assert listed == {str(tmp_path): 1}
+
+
+def preview(folder, changes, **options):
+    """Prévia de todos os arquivos da pasta, com os nomes novos dados pelo nome atual."""
+    items, _ = plan.collect([folder])
+    return plan.build(items, {folder / old: new for old, new in changes.items()}, **options)
+
+
+def statuses(result):
+    return {row.item.path.name: row.status for row in result.rows}
+
+
+def reasons(result):
+    return {row.item.path.name: row.reason for row in result.rows if row.reason}
+
+
+def test_simple_change(tmp_path):
+    write(tmp_path, "a.txt", "b.txt")
+    result = preview(tmp_path, {"a.txt": "c.txt", "b.txt": "b.txt"})
+    assert statuses(result) == {"a.txt": "muda", "b.txt": "igual"}
+    assert (result.ready, result.changes) == (True, 1)
+    assert sorted(os.listdir(tmp_path)) == ["a.txt", "b.txt"]
+
+
+def test_nothing_to_change_is_not_ready(tmp_path):
+    write(tmp_path, "a.txt")
+    assert not preview(tmp_path, {}).ready
+    assert not plan.build([], {}).ready
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"a.txt": "b.txt", "b.txt": "a.txt"},
+        {"a.txt": "b.txt", "b.txt": "c.txt", "c.txt": "a.txt"},
+        {"a.txt": "b.txt", "b.txt": "c.txt", "c.txt": "d.txt"},
+        {"a.txt": "B.txt", "b.txt": "A.txt"},
+    ],
+)
+def test_swaps_and_chains_are_allowed(tmp_path, changes):
+    write(tmp_path, *changes)
+    result = preview(tmp_path, changes)
+    assert result.ready and result.changes == len(changes)
+
+
+def test_only_case_or_accent_form_changes(tmp_path):
+    decomposed = unicodedata.normalize("NFD", "cópia.txt")
+    write(tmp_path, "foto.txt", decomposed)
+    result = preview(tmp_path, {"foto.txt": "Foto.txt", decomposed: "cópia.txt"})
+    assert result.ready and result.changes == 2
+
+
+def test_new_names_are_always_composed(tmp_path):
+    write(tmp_path, "a.txt")
+    result = preview(tmp_path, {"a.txt": unicodedata.normalize("NFD", "ação.txt")})
+    assert result.rows[0].new_name == "ação.txt"
+
+
+@pytest.mark.parametrize("second", ["é.txt", "É.txt", "e\u0301.txt"])
+def test_two_files_to_the_same_name_block_each_other(tmp_path, second):
+    write(tmp_path, "a.txt", "b.txt")
+    result = preview(tmp_path, {"a.txt": "é.txt", "b.txt": second})
+    assert reasons(result) == {
+        "a.txt": '"b.txt" receberia o mesmo nome.',
+        "b.txt": '"a.txt" receberia o mesmo nome.',
+    }
+    assert not result.ready
+
+
+@pytest.mark.parametrize("wanted", ["fora.txt", "FORA.txt"])
+def test_name_of_a_file_outside_the_batch(tmp_path, wanted):
+    path, _ = write(tmp_path, "a.txt", "fora.txt")
+    items, _ = plan.collect([path])
+    result = plan.build(items, {path: wanted})
+    assert reasons(result) == {"a.txt": 'O nome já é de "fora.txt".'}
+
+
+def test_name_of_a_folder(tmp_path):
+    write(tmp_path, "a.txt")
+    (tmp_path / "b.txt").mkdir()
+    assert reasons(preview(tmp_path, {"a.txt": "b.txt"})) == {"a.txt": 'O nome já é de "b.txt".'}
+
+
+def test_same_looking_name_with_the_other_accent_form(tmp_path):
+    write(tmp_path, "a.txt", unicodedata.normalize("NFD", "é.txt"))
+    assert not preview(tmp_path, {"a.txt": "é.txt"}).ready
+
+
+def test_name_of_an_unselected_file_blocks_the_whole_chain(tmp_path):
+    write(tmp_path, "a.txt", "b.txt", "c.txt")
+    result = preview(tmp_path, {"a.txt": "b.txt", "b.txt": "c.txt"})
+    assert reasons(result) == {
+        "a.txt": 'O nome já é de "b.txt", que não vai mudar de nome.',
+        "b.txt": 'O nome já é de "c.txt", que não vai mudar de nome.',
+    }
+
+
+def test_file_with_a_refused_name_keeps_the_current_one(tmp_path):
+    write(tmp_path, "a.txt", "b.txt")
+    result = preview(tmp_path, {"a.txt": "b.txt", "b.txt": "CON.txt"})
+    assert statuses(result) == {"a.txt": "bloqueado", "b.txt": "bloqueado"}
+
+
+def test_the_same_name_in_different_folders_is_fine(tmp_path):
+    write(tmp_path / "x", "a.txt")
+    write(tmp_path / "y", "b.txt")
+    items, _ = plan.collect([tmp_path], recursive=True)
+    assert plan.build(items, {item.path: "novo.txt" for item in items}).ready
+
+
+@pytest.mark.parametrize(
+    "wanted",
+    [
+        "../b.txt",
+        "..\\b.txt",
+        "x/b.txt",
+        "C:\\b.txt",
+        "a.txt:b.txt",
+        "..",
+        "",
+        "nul.txt",
+        "b\u202e.txt",
+    ],
+)
+def test_refused_names_block_the_row(tmp_path, wanted):
+    write(tmp_path, "a.txt")
+    result = preview(tmp_path, {"a.txt": wanted})
+    assert statuses(result) == {"a.txt": "bloqueado"} and reasons(result)
+
+
+def test_deceptive_names_are_shown_in_the_open(tmp_path):
+    write(tmp_path, "a.txt", "b\u202e.txt")
+    result = preview(tmp_path, {"a.txt": "c.txt", "b\u202e.txt": "c.txt"})
+    assert reasons(result)["a.txt"] == '"b[U+202E].txt" receberia o mesmo nome.'
+
+
+def test_long_path_blocks_the_row(tmp_path):
+    write(tmp_path, "a.txt")
+    result = preview(tmp_path, {"a.txt": "n" * 250 + ".txt"})
+    assert "caminho completo" in reasons(result)["a.txt"]
+
+
+def test_folder_that_changed_after_reading(tmp_path):
+    paths = write(tmp_path / "x", "a.txt", "b.txt")
+    items, _ = plan.collect(paths)
+    paths[0].unlink()
+    changes = {paths[0]: "c.txt", paths[1]: "a.txt"}
+    result = plan.build(items, changes)
+    assert reasons(result) == {"a.txt": "O arquivo não está mais na pasta."}
+    paths[1].unlink()
+    paths[1].parent.rmdir()
+    assert set(reasons(plan.build(items, changes)).values()) == {"A pasta não pôde ser lida."}
+
+
+def test_short_name_of_another_file(tmp_path, monkeypatch):
+    write(tmp_path, "a.txt")
+    assert preview(tmp_path, {"a.txt": "ARQUIV~1.TXT"}).ready
+    monkeypatch.setattr(os.path, "lexists", lambda path: path.name == "ARQUIV~1.TXT")
+    assert "nome curto" in reasons(preview(tmp_path, {"a.txt": "ARQUIV~1.TXT"}))["a.txt"]
+
+
+def test_five_thousand_files_read_the_folder_once(tmp_path, listed):
+    items = [plan.Item(tmp_path / f"{n}.txt", 1, n + 1, 0, 0) for n in range(5000)]
+    for item in items:
+        item.path.touch()
+    result = plan.build(items, {item.path: f"{n + 1}.txt" for n, item in enumerate(items)})
+    assert result.ready and result.changes == 5000
+    assert listed == {str(tmp_path): 1}
+    (tmp_path / "5000.txt").touch()  # o último esbarra num arquivo que não sai: tudo para
+    result = plan.build(items, {item.path: f"{n + 1}.txt" for n, item in enumerate(items)})
+    assert result.changes == 0
+    assert listed == {str(tmp_path): 2}

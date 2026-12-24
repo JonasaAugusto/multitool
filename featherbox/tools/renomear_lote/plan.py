@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import names
 
 MAX_ITEMS = 5000
+CHANGES, SAME, BLOCKED = "muda", "igual", "bloqueado"
 _HIDDEN_OR_SYSTEM = 0x2 | 0x4
 _REPARSE_POINT = 0x400
 _NAME_SURROGATE = 0x20000000  # a entrada só aponta para outro lugar (junção, link)
@@ -51,6 +52,30 @@ class Item:
     modified: int
 
 
+@dataclass(frozen=True)
+class Row:
+    """Uma linha da prévia. ``reason`` explica o bloqueio ou avisa de algo que mudou no pedido."""
+
+    item: Item
+    new_name: str
+    status: str
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class Plan:
+    rows: tuple[Row, ...]
+
+    @property
+    def changes(self) -> int:
+        return sum(row.status == CHANGES for row in self.rows)
+
+    @property
+    def ready(self) -> bool:
+        """Se há o que renomear e nenhuma linha impede."""
+        return self.changes > 0 and all(row.status != BLOCKED for row in self.rows)
+
+
 def collect(paths: Sequence[Path], *, recursive: bool = False) -> tuple[list[Item], list[str]]:
     """Lê os arquivos escolhidos e os de dentro das pastas escolhidas, em ordem natural.
 
@@ -61,6 +86,76 @@ def collect(paths: Sequence[Path], *, recursive: bool = False) -> tuple[list[Ite
     for path in paths:
         reader.choose(Path(os.path.abspath(path)))
     return reader.items, reader.warnings()
+
+
+def build(items: Iterable[Item], new_names: Mapping[Path, str]) -> Plan:
+    """Monta a prévia de ``items``, lidos por ``collect``.
+
+    Arquivo sem nome em ``new_names`` fica como está e continua ocupando o nome dele. Trocas entre
+    arquivos do lote (A vira B e B vira A) são permitidas.
+    """
+    rows = [_row(item, new_names.get(item.path)) for item in items]
+    by_folder: dict[Path, list[int]] = {}
+    for index, row in enumerate(rows):
+        by_folder.setdefault(row.item.path.parent, []).append(index)
+    for folder, indexes in by_folder.items():
+        _check_folder(rows, indexes, _entries(folder))
+    return Plan(tuple(rows))
+
+
+def _row(item: Item, wanted: str | None) -> Row:
+    """A linha sem olhar os outros arquivos."""
+    current = item.path.name
+    if wanted is None or wanted == current:
+        return Row(item, current, SAME)
+    new = names.normal(wanted)
+    if new == current:
+        return Row(item, current, SAME)
+    reason = names.problem(new) or names.path_problem(item.path, new)
+    return Row(item, new, BLOCKED if reason else CHANGES, reason)
+
+
+def _check_folder(rows: list[Row], indexes: list[int], listing: Iterable[str] | None) -> None:
+    """Bloqueia, em ``rows``, os conflitos entre os arquivos ``indexes``, todos de uma pasta."""
+
+    def block(index: int, reason: str) -> None:
+        rows[index] = replace(rows[index], status=BLOCKED, reason=reason)
+
+    present = set(listing or ())
+    for index in indexes:
+        if listing is None:
+            block(index, "A pasta não pôde ser lida.")
+        elif rows[index].item.path.name not in present:
+            block(index, "O arquivo não está mais na pasta.")
+
+    wanted: dict[str, list[int]] = {}
+    for index in indexes:
+        if rows[index].status == CHANGES:
+            wanted.setdefault(names.key(rows[index].new_name), []).append(index)
+    for rivals in wanted.values():
+        for position, index in enumerate(rivals if len(rivals) > 1 else ()):
+            other = names.visible(rows[rivals[position == 0]].item.path.name)
+            block(index, f'"{other}" receberia o mesmo nome.')
+
+    leaving = {rows[index].item.path.name for index in indexes if rows[index].status == CHANGES}
+    staying = [name for name in present if name not in leaving]
+    in_batch = {rows[index].item.path.name for index in indexes}
+    # Cada linha bloqueada continua ocupando o nome atual, o que pode bloquear a seguinte.
+    while staying:
+        name = staying.pop()
+        for index in wanted.get(names.key(name), ()):
+            if rows[index].status == CHANGES:
+                why = ", que não vai mudar de nome" if name in in_batch else ""
+                block(index, f'O nome já é de "{names.visible(name)}"{why}.')
+                staying.append(rows[index].item.path.name)
+
+    keys = {names.key(name) for name in present}
+    for index in indexes:
+        row = rows[index]
+        # Um nome curto do Windows (ARQUIV~1.TXT) não aparece na listagem, mas está ocupado.
+        if row.status == CHANGES and "~" in row.new_name and names.key(row.new_name) not in keys:
+            if os.path.lexists(row.item.path.with_name(row.new_name)):
+                block(index, "O nome já é usado pelo Windows como nome curto de outro arquivo.")
 
 
 @dataclass
