@@ -6,6 +6,7 @@ import ctypes
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -186,3 +187,98 @@ def test_env_file_beside_the_program_is_refused(program, env, tmp_path):
         with executavel.opened(command, env, tmp_path):
             pass
     assert not (Path(command[1]).parent / "abriu").exists()
+
+
+# -- vigia ---------------------------------------------------------------------
+def watched(command, env, cwd, limit: float = 30.0, grace: float = 10.0):
+    with executavel.opened(command, env, cwd) as running:
+        watcher = executavel.Watcher(running)
+        watcher.follow(limit, grace)
+    return watcher
+
+
+def test_single_window_is_approved(program, env, tmp_path):
+    watcher = watched(program("window('Principal'); pump(0.5)"), env, tmp_path)
+    assert watcher.problems() == []
+    assert [window.title for window in watcher.windows.values()] == ["Principal"]
+    report = watcher.report()
+    assert report["processos"]["total"] == report["processos"]["maximo_ao_mesmo_tempo"] == 1
+    assert report["processos"]["restantes"] == []
+
+
+def test_child_that_opens_the_window_again_is_rejected(program, env, tmp_path):
+    # Como um executável sem freeze_support: o processo filho abre o programa inteiro de novo.
+    command = program(
+        "window('Principal')\n"
+        "again = None if sys.argv[1:] else subprocess.Popen([sys.executable, __file__, 'x'])\n"
+        "pump(0.4 if sys.argv[1:] else 0.2)\n"
+        "again and again.wait()\n"
+    )
+    watcher = watched(command, env, tmp_path)
+    (problem,) = watcher.problems()
+    assert "Janela 'Principal' aberta por outro processo: pythonw.exe" in problem
+    assert str(watcher.running.pid) not in problem
+    assert watcher.most == 2
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [("ConsoleWindowClass", "Janela de console"), ("#32770", "Caixa de aviso do Windows")],
+)
+def test_console_and_warning_boxes_are_rejected(program, env, tmp_path, kind, expected):
+    # Só a classe é imitada: um console de verdade poderia abrir o Terminal na tela do usuário.
+    body = (
+        "from ctypes import wintypes as w\n"
+        "class Class(ctypes.Structure):\n"
+        "    _fields_ = [('style', w.UINT), ('proc', ctypes.c_void_p), ('a', ctypes.c_int),\n"
+        "        ('b', ctypes.c_int), ('instance', w.HANDLE), ('icon', w.HANDLE),\n"
+        "        ('cursor', w.HANDLE), ('brush', w.HANDLE), ('menu', w.LPCWSTR),\n"
+        "        ('name', w.LPCWSTR)]\n"
+        f"kind = {kind!r}\n"
+        "proc = ctypes.cast(user.DefWindowProcW, ctypes.c_void_p).value\n"
+        "user.RegisterClassW(ctypes.byref(Class(proc=proc, name=kind)))\n"
+        "assert window('Falha', kind)\n"
+        "pump(0.4)\n"
+    )
+    watcher = watched(program(body), env, tmp_path)
+    assert [window.kind for window in watcher.windows.values()] == [kind]
+    (problem,) = watcher.problems()
+    assert problem.startswith(expected)
+
+
+def test_forgotten_child_is_rejected_and_ended(program, env, tmp_path):
+    command = program("child('import time; time.sleep(60)'); pump(0.3)")
+    watcher = watched(command, env, tmp_path, grace=0.5)
+    (problem,) = watcher.problems()
+    assert problem.startswith("Processo vivo depois do fim: pythonw.exe")
+    (left,) = watcher.leftovers
+    assert left["pid"] != watcher.running.pid
+    wait_for(lambda: not is_running(left["pid"]), 5)
+
+
+def test_child_that_leaves_in_time_is_not_a_leftover(program, env, tmp_path):
+    watcher = watched(program("child('import time; time.sleep(1)')"), env, tmp_path)
+    assert watcher.problems() == []
+    assert watcher.report()["processos"]["total"] == 2
+
+
+def test_stuck_program_is_ended_and_nothing_else(program, env, tmp_path):
+    outside = subprocess.Popen([PYTHON, "-c", "import time; time.sleep(60)"])
+    try:
+        watcher = watched(program("child('input()'); pump(60)"), env, tmp_path, limit=1.0)
+        assert watcher.problems() == ["O programa não terminou no prazo e foi encerrado."]
+        wait_for(lambda: not any(is_running(pid) for pid in watcher.names), 5)
+        assert outside.poll() is None
+    finally:
+        outside.kill()
+        outside.wait()
+
+
+def test_window_on_the_user_desktop_ends_the_program(program, env, tmp_path, monkeypatch):
+    # Nada abre na tela: a área separada é que se passa pela do usuário.
+    with executavel.opened(program("window('x'); pump(30)"), env, tmp_path) as running:
+        watcher = executavel.Watcher(running)
+        watcher._current = running.desktop
+        with pytest.raises(executavel.RunError, match="tela do usuário"):
+            watcher.follow(20)
+        assert not running.alive()

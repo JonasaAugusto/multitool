@@ -14,20 +14,23 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 INTERVAL = 0.02  # segundos entre as amostras do vigia
+GRACE = 10.0  # segundos para os processos filhos saírem depois do principal
 
 _REMOVED = re.compile(
     r"^(PYTHON.*|VIRTUAL_ENV.*|FEATHERBOX_.*|DEEPSEEK_.*|GOOGLE_.*|QT_.*|HF_.*"
     r"|.*(KEY|TOKEN|SECRET|PASSW|SENHA|CREDENTIAL).*)$"
 )
 _CONSOLES = {"ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS"}  # clássico e Terminal
+# Indicador de teclado que o Windows põe em quem tem janela numa área de trabalho sem barra.
+_INDICATORS = {"UAC_InputIndicatorOverlayWnd", "UAC Input Indicator"}
 _DIALOG = "#32770"  # caixa do próprio Windows: é como o executável mostra um erro fatal
 
 
@@ -345,3 +348,130 @@ def opened(command: Sequence[str], env: Mapping[str, str], cwd: Path) -> Iterato
             if handle:
                 _kernel.CloseHandle(handle)
         _user.CloseDesktop(desktop)
+
+
+# -- vigia ---------------------------------------------------------------------
+@dataclass(frozen=True)
+class Window:
+    pid: int
+    process: str
+    kind: str  # classe da janela no Windows
+    title: str
+    seconds: float  # desde a abertura do programa
+    on_user_desktop: bool = False
+
+
+class Watcher:
+    """Anota as janelas e os processos do programa enquanto ele roda."""
+
+    def __init__(self, running: Running) -> None:
+        self.running = running
+        self.windows: dict[tuple[int, int], Window] = {}
+        self.names: dict[int, str] = {}
+        self.most = self.total = 0
+        self.leftovers: list[dict[str, Any]] = []
+        self.timed_out = False
+        self._current = current_desktop()
+        self._seen = {window for window, _ in visible_windows(self._current)}
+
+    def sample(self) -> None:
+        pids = self.running.pids()
+        self.most = max(self.most, len(pids))
+        self.total = self.running.total()
+        for pid in pids:
+            if self.names.get(pid, "?") == "?":
+                self.names[pid] = _process_name(pid)
+        for window, pid in visible_windows(self.running.desktop):
+            self._note(window, pid, on_user_desktop=False)
+        for window, pid in visible_windows(self._current):
+            if pid in pids:
+                self._note(window, pid, on_user_desktop=True)
+                self.running.end()
+                raise RunError("O programa abriu uma janela na tela do usuário e foi encerrado.")
+            if window not in self._seen:
+                self._seen.add(window)
+                # Um console aberto por um filho pode ir parar no Terminal, que é outro processo e
+                # usa a tela do usuário. Das outras janelas dele, nada é lido.
+                if _window_text("GetClassNameW", window) in _CONSOLES:
+                    self._note(window, pid, on_user_desktop=True)
+
+    def _note(self, window: int, pid: int, *, on_user_desktop: bool) -> None:
+        if (window, pid) in self.windows:
+            return
+        kind = _window_text("GetClassNameW", window)
+        if kind in _INDICATORS:
+            return
+        self.windows[window, pid] = Window(
+            pid,
+            self.names.get(pid) or _process_name(pid),
+            kind,
+            "" if on_user_desktop else _window_text("InternalGetWindowText", window),
+            round(time.perf_counter() - self.running.started, 3),
+            on_user_desktop,
+        )
+
+    def watch(self, seconds: float, until: Callable[[], bool] = lambda: False) -> bool:
+        """Vigia até ``until``, o fim do programa ou o prazo. Devolve se ``until`` aconteceu."""
+        end = time.monotonic() + seconds
+        while True:
+            alive = self.running.alive()
+            self.sample()
+            if until():
+                return True
+            if not alive or time.monotonic() >= end:
+                return False
+            time.sleep(INTERVAL)
+
+    def follow(self, limit: float, grace: float = GRACE) -> None:
+        """Vigia até o programa terminar e mais ``grace`` segundos para os filhos dele saírem."""
+        self.watch(limit)
+        if self.running.alive():
+            self.timed_out = True
+            self.running.end()
+            return
+        end = time.monotonic() + grace
+        while self.running.pids() and time.monotonic() < end:
+            self.sample()
+            time.sleep(INTERVAL)
+        self.leftovers = [
+            {"pid": pid, "processo": self.names.get(pid) or _process_name(pid)}
+            for pid in self.running.pids()
+        ]
+
+    def problems(self) -> list[str]:
+        found = []
+        for window in self.windows.values():
+            who = f"{window.process} ({window.pid})"
+            if window.on_user_desktop:
+                found.append(f"Surgiu um terminal na tela do usuário durante a prova: {who}.")
+            elif window.kind in _CONSOLES:
+                found.append(f"Janela de console aberta por {who}.")
+            elif window.kind == _DIALOG:
+                found.append(f"Caixa de aviso do Windows aberta por {who}: {window.title!r}.")
+            elif window.pid != self.running.pid:
+                found.append(f"Janela {window.title!r} aberta por outro processo: {who}.")
+        found += [
+            f"Processo vivo depois do fim: {item['processo']} ({item['pid']})."
+            for item in self.leftovers
+        ]
+        if self.timed_out:
+            found.append("O programa não terminou no prazo e foi encerrado.")
+        return found
+
+    def report(self) -> dict[str, Any]:
+        names = {"pid": "pid", "process": "processo", "kind": "classe", "title": "titulo"}
+        names |= {"seconds": "segundos", "on_user_desktop": "na_tela_do_usuario"}
+        return {
+            "principal": self.running.pid,
+            "janelas": [
+                {names[key]: value for key, value in asdict(window).items()}
+                for window in self.windows.values()
+            ],
+            "processos": {
+                "maximo_ao_mesmo_tempo": self.most,
+                "total": self.total,
+                "vistos": [{"pid": pid, "processo": name} for pid, name in self.names.items()],
+                "restantes": self.leftovers,
+            },
+            "problemas": self.problems(),
+        }
