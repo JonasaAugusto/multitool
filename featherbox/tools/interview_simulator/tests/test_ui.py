@@ -2,10 +2,13 @@ import asyncio
 import json
 
 import pytest
+from PySide6.QtWidgets import QLabel
 
-from featherbox_kit.qt import dialogs
+from featherbox_kit.qt import dialogs, theme
 
+from .. import logic
 from .test_logic import FINAL, FIRST, NEXT
+from .test_scores import ANSWER, QUOTE, notes
 
 
 @pytest.fixture
@@ -222,3 +225,58 @@ def test_html_from_the_ai_is_shown_as_text(talk):
     html = '<b>Oi</b> <img src="http://exemplo.invalid/x.png">'
     talk.start(reply={**FIRST, "pergunta": html})
     assert html in talk.page.transcript.toPlainText()
+
+
+def cells(page):
+    table = page.scores.table
+    return [[table.item(r, c).text() for c in range(4)] for r in range(table.rowCount())]
+
+
+def test_scores_with_reason_quote_and_average(talk):
+    page = talk.page
+    talk.start()
+    assert page.scores.isHidden()
+    talk.answer(ANSWER, {**NEXT, "notas": notes(exemplos={"value": 12})})
+    assert not page.scores.isHidden() and "última resposta" in page.scores.title.text()
+    assert cells(page)[0] == ["Clareza", "7 de 10", "Vai direto.", f"“{QUOTE}”"]
+    assert cells(page)[2][:2] == ["Exemplos", "sem nota"]
+    assert page.scores.average.text() == "Média: 7,0 (3 de 4 critérios)"
+    assert "Exemplos: sem nota." in page.scores.warnings.text()
+    assert logic.OPINION in [label.text() for label in page.scores.findChildren(QLabel)]
+    assert "Clareza: 7 de 10" in page.transcript.toPlainText()
+
+    talk.finish({**FINAL, "notas": notes()})
+    assert "entrevista inteira" in page.scores.title.text()
+    assert page.scores.average.text() == "Média: 7,0 (4 de 4 critérios)"
+    assert page.scores.warnings.isHidden()
+    page.reset()
+    assert page.scores.isHidden()
+
+
+def test_unverified_score_stands_out_and_the_screen_says_it_was_left_out(talk):
+    page = talk.page
+    talk.start()
+    invented = {"value": 10, "quote": "<b>Ganhei um prêmio</b>"}
+    talk.answer(ANSWER, {**NEXT, "notas": notes(clareza=invented, conteudo={"quote": ""})})
+    rows = cells(page)
+    assert rows[0][1] == "10 de 10 (não conferida)"
+    assert rows[0][3] == "Não conferido: “<b>Ganhei um prêmio</b>”"
+    assert rows[1][3] == "Não conferido: a IA não citou nenhum"
+    table, color = page.scores.table, theme.current().warn
+    assert table.item(0, 1).foreground().color().name() == color and table.item(0, 1).font().bold()
+    assert not table.item(2, 1).font().bold()
+    expected = "Média: 7,0 (2 de 4 critérios). Fora da média: 2 notas não conferidas."
+    assert page.scores.average.text() == expected
+    assert page.scores.average.property("level") == "warn"
+
+
+def test_long_reason_is_shown_whole(talk):
+    page = talk.page
+    talk.start()
+    talk.answer(ANSWER, {**NEXT, "notas": notes(clareza={"reason": "motivo longo " * 60})})
+    page.resize(560, 900)
+    page.show()
+    table = page.scores.table
+    table.resizeRowsToContents()
+    assert table.rowHeight(0) > 4 * table.rowHeight(1)
+    assert table.viewport().height() >= table.verticalHeader().length()

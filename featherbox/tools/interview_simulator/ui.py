@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Sequence
 from typing import Any
 
-from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
+from PySide6.QtGui import QColor, QGuiApplication, QResizeEvent
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHeaderView,
+    QLineEdit,
+    QPlainTextEdit,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
 from featherbox_kit.outgoing import sending
-from featherbox_kit.qt import dialogs
+from featherbox_kit.qt import dialogs, theme
 from featherbox_kit.qt.ai_panel import AIPanel
-from featherbox_kit.qt.widgets import Card, ToolPage, button, row
+from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row, subtitle
 
 from . import logic
 
@@ -30,6 +39,81 @@ def _box(name: str, height: int, placeholder: str = "") -> QPlainTextEdit:
     box.setTabChangesFocus(True)
     box.setMinimumHeight(height)
     return box
+
+
+class _ScoresTable(QTableWidget):
+    """Uma linha por critério, com a altura do conteúdo: quem rola é a tela."""
+
+    def __init__(self) -> None:
+        super().__init__(len(logic.CRITERIA), 4)
+        self.setAccessibleName("Notas por critério")
+        self.setHorizontalHeaderLabels(["Critério", "Nota", "Motivo", "Trecho da sua resposta"])
+        self.verticalHeader().hide()
+        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.setTabKeyNavigation(False)
+        header = self.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        for column in (0, 1):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+
+    def show_scores(self, scores: Sequence[logic.Score]) -> None:
+        for index, score in enumerate(scores):
+            cells = (
+                logic.LABELS[score.criterion],
+                logic.render_value(score),
+                score.reason or ("A IA não explicou" if score.value is not None else "—"),
+                _quote(score),
+            )
+            for column, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                if score.unverified and column in (1, 3):
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                    item.setForeground(QColor(theme.current().warn))
+                self.setItem(index, column, item)
+        self._fit()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        self.resizeRowsToContents()
+        header = self.horizontalHeader().sizeHint().height()
+        self.setFixedHeight(header + self.verticalHeader().length() + 2 * self.frameWidth())
+
+
+def _quote(score: logic.Score) -> str:
+    if score.quote:
+        return f"“{score.quote}”" if score.quote_ok else f"Não conferido: “{score.quote}”"
+    return "—" if score.value is None else "Não conferido: a IA não citou nenhum"
+
+
+class ScoresView(QWidget):
+    """Notas da última avaliação, a média com o que ficou fora dela e os avisos."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.title = subtitle("")
+        self.table = _ScoresTable()
+        self.average = StatusLabel()
+        self.warnings = StatusLabel()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        for widget in (self.title, self.table, self.average, muted(logic.OPINION), self.warnings):
+            layout.addWidget(widget)
+        self.hide()
+
+    def show_result(self, title: str, result: logic.Turn | logic.Summary) -> None:
+        self.title.setText(title)
+        self.table.show_scores(result.scores)
+        left_out = any(score.unverified for score in result.scores)
+        self.average.show_message(logic.render_average(result.scores), "warn" if left_out else "")
+        self.warnings.show_message("\n".join(result.warnings), "warn")
+        self.show()
 
 
 class InterviewPage(ToolPage):
@@ -71,9 +155,11 @@ class InterviewPage(ToolPage):
         copy.clicked.connect(
             lambda: QGuiApplication.clipboard().setText(self.transcript.toPlainText())
         )
+        self.scores = ScoresView()
         self.answer = _box("Sua resposta", 110, "Sua resposta")
         self.chat_card.body.addWidget(self.transcript)
         self.chat_card.body.addLayout(row(copy))
+        self.chat_card.body.addWidget(self.scores)
         self.chat_card.body.addWidget(self.answer)
         return self.chat_card
 
@@ -143,7 +229,9 @@ class InterviewPage(ToolPage):
         def done(turn: logic.Turn) -> None:
             self._append("Você", answer)
             self._append("Feedback", turn.feedback)
+            self._append("Notas", logic.render_scores(turn.scores))
             self._append("Entrevistador", turn.question)
+            self.scores.show_result("Notas da sua última resposta", turn)
             self.answer.clear()
 
         self._propose(
@@ -169,6 +257,7 @@ class InterviewPage(ToolPage):
 
         def done(summary: logic.Summary) -> None:
             self._append("Avaliação final", logic.render_summary(summary))
+            self.scores.show_result("Notas da entrevista inteira", summary)
             self.ai.status.show_message("Entrevista encerrada.", "ok")
 
         self._propose(request, lambda: interview.finish(self.ctx.ai, self.ctx.ai_model), done)
@@ -187,6 +276,7 @@ class InterviewPage(ToolPage):
         self.ai.cancel()  # a resposta de uma conversa descartada é ignorada
         self.interview = None
         self.transcript.clear()
+        self.scores.hide()
         self.answer.clear()
         self.ai.status.clear()
         self.ai.show_usage(None)
