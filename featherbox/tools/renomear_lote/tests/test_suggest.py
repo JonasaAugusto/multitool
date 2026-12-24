@@ -42,6 +42,8 @@ def test_only_the_names_go():
         ("ata", ".tar.gz"),
     ]
     everything = "\n".join(message["content"] for message in batch.messages)
+    for code in (*batch.paths, batch.isolation.nonce):  # sorteados, podem conter qualquer número
+        everything = everything.replace(code, "")
     for private in ("Users", "fulano", "Documentos", "Clientes", "98765", str(10**18)):
         assert private not in everything
     assert {line["id"] for line in listed(batch)} == set(batch.paths)
@@ -81,8 +83,10 @@ def test_a_password_is_hidden_even_without_the_mask():
 
 @pytest.mark.parametrize("name", ["ana@exemplo.com", "52998224725", CPF, f"doc.{CPF}"])
 def test_data_that_looks_like_an_extension_is_also_hidden(name):
-    text = sending(suggest.prepare(items(name), "traduza").conversations).text
-    assert "ana" not in text and "529" not in text and "247" not in text
+    (batch,) = suggest.prepare(items(name), "traduza").batches
+    (line,) = listed(batch)  # só o nome e a extensão: os códigos sorteados podem ter "529"
+    text = re.sub(r"-[0-9a-f]{4,}-", "-", line["nome"]) + line["extensao"]
+    assert "[[" in text and "ana" not in text and "529" not in text and "247" not in text
 
 
 def test_deceiving_characters_are_spelled_out():

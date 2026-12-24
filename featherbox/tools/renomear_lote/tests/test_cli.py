@@ -321,7 +321,7 @@ def test_the_shown_text_is_what_would_go(folder, capsysbinary):
     assert ask(ai, folder, "--pedir", "traduza", "--ver-envio") == 0
     out, err = capsysbinary.readouterr()
     text = out.decode("utf-8")
-    assert ai.received == [] and "ata [[CPF-" in text and "529" not in text
+    assert ai.received == [] and "ata [[CPF-" in text and "529.982" not in text
     assert folder.name not in text and "Mascarados: CPF 1." in err.decode("utf-8")
     assert ask(ai, folder, "--pedir", "traduza", "--ver-envio", "--sem-mascara") == 0
     assert "529.982.247-25" in capsysbinary.readouterr().out.decode("utf-8")
