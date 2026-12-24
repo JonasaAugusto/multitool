@@ -51,7 +51,9 @@ def test_page_shows_editable_result(qtbot, make_services, fake_deepseek, wait, r
     fake_deepseek.reply = json.dumps(REPLY)
     page.apply_params({"texto": "Manda o relatório de novo.", "contexto": "colega"})
     assert not fake_deepseek.requests
-    wait(page.run(rewrite))
+    page.run(rewrite)
+    assert not fake_deepseek.requests
+    wait(page.ai.send_now())
     assert fake_deepseek.requests[0]["model"] == "deepseek-flash"
     assert "agressivo" in page.verdict.text()
     assert "soa como bronca" in page.analysis.text()
@@ -68,7 +70,8 @@ def test_page_errors(qtbot, make_services, fake_deepseek, wait, key, status, rep
     page = make_page(qtbot, fake_services(make_services, fake_deepseek, key))
     fake_deepseek.status, fake_deepseek.reply = status, reply
     page.message.setPlainText("oi")
-    wait(page.run(False))
+    page.run(False)
+    wait(page.ai.send_now())
     assert expected in page.status.text()
     assert page.check_button.isEnabled() and page.result_card.isHidden()
 
@@ -94,13 +97,15 @@ def test_saved_style_outside_the_app(qtbot, make_services, tmp_path, wait):
     page = open_page(data=JsonData(path), ai=client)
     assert page.style_box.toPlainText() == "Fala! Tudo certo?"
     page.message.setPlainText("Manda de novo.")
-    wait(page.run(False))
+    page.run(False)
+    wait(page.ai.send_now())
     assert "agressivo" in page.verdict.text() and "Tudo certo" not in str(client.calls)
 
     page = open_page()
     assert page.style_box.toPlainText() == "" and "até fechar" in _labels(page)
     page.message.setPlainText("oi")
-    wait(page.run(False))
+    page.run(False)
+    wait(page.ai.send_now())
     assert "Nenhuma IA" in page.status.text() and page.check_button.isEnabled()
     assert "guardadas (cifradas) se você clicar" in _labels(make_page(qtbot, make_services()))
 
@@ -117,3 +122,73 @@ def test_unreadable_data_file_is_reported_and_kept(qtbot, tmp_path):
         action()
         assert "ilegível" in page.style_status.text()
     assert page.style_box.toPlainText() == "Oi!" and path.read_text("utf-8") == "{quebrado"
+
+
+MAIL, KEY = "ana@exemplo.com", "sk-" + "a1B2c3D4" * 4
+
+
+@pytest.fixture
+def page(qtbot, make_services, fake_deepseek):
+    page = make_page(qtbot, fake_services(make_services, fake_deepseek))
+    page.apply_params({"texto": f"Fale com {MAIL}, chave {KEY}", "contexto": "colega"})
+    page.style_box.setPlainText("Fala! Tudo certo?")
+    return page
+
+
+@pytest.mark.parametrize("personal", [True, False])
+@pytest.mark.parametrize("rewrite", [True, False])
+def test_what_is_sent_equals_the_preview(page, fake_deepseek, wait, rewrite, personal):
+    page.ai.mask_box.setChecked(personal)
+    (page.ai.run_button if rewrite else page.check_button).click()
+    shown, instructions = page.ai.preview.toPlainText(), page.ai.instructions.toPlainText()
+    assert not fake_deepseek.requests and "colega" in shown and KEY not in shown
+    assert ("Tudo certo" in shown) is rewrite and (MAIL in shown) is not personal
+    assert not page.check_button.isEnabled() and not page.ai.run_button.isEnabled()
+    fake_deepseek.reply = json.dumps(REPLY)
+    wait(page.ai.send_now())
+    system, user = fake_deepseek.requests[0]["messages"]
+    assert (user["content"], system["content"]) == (shown, instructions)
+    assert page.check_button.isEnabled() and "Tokens" in page.ai.usage.text()
+
+
+@pytest.mark.parametrize("field", ["message", "context", "style_box", "mask"])
+def test_changing_the_input_closes_the_preview(page, fake_deepseek, field):
+    page.run(True)
+    assert not page.ai.preview_box.isHidden()
+    if field == "mask":
+        page.ai.mask_box.setChecked(False)
+    elif field == "context":
+        page.context.setText("cliente")
+    else:
+        getattr(page, field).setPlainText("outro")
+    assert page.ai.preview_box.isHidden() and page.ai.send_now() is None
+    assert page.check_button.isEnabled() and not fake_deepseek.requests
+
+
+@pytest.mark.parametrize("stop", ["cancel", "shutdown"])
+def test_request_can_be_cancelled(qtbot, wait, stop):
+    class Slow(ChatOnly):
+        async def chat(self, *args, **options):
+            await asyncio.sleep(60)
+
+    page = ToneCheckerPage(StandaloneContext("tone_checker", ai=Slow()))
+    qtbot.addWidget(page)
+    page.message.setPlainText("oi")
+    page.run(True)
+    task = page.ai.send_now()
+    assert not page.check_button.isEnabled()
+    page.run(False)  # com um pedido em andamento, não faz nada
+    assert page.ai.preview_box.isHidden()
+    page.ai.cancel() if stop == "cancel" else page.shutdown()
+    wait(task)
+    assert task.cancelled() and page.result_card.isHidden()
+    assert page.check_button.isEnabled() is (stop == "cancel")
+
+
+@pytest.mark.parametrize("value", [None, "Fala! Tudo certo?", ["lista"], 7, {"a": 1}])
+def test_opens_with_any_saved_style(qtbot, make_services, value):
+    services = make_services()
+    if value is not None:
+        services.tool_context("tone_checker").data.set("estilo", value)
+    shown = make_page(qtbot, services).style_box.toPlainText()
+    assert shown == (value if isinstance(value, str) else "")

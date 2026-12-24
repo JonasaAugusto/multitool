@@ -2,22 +2,23 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
+from PySide6.QtCore import QEvent, QObject
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
 
-from featherbox_kit.ai import AIError
 from featherbox_kit.data import JsonData, MemoryData
 from featherbox_kit.files import FileError
+from featherbox_kit.qt.ai_panel import AIPanel
 from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
 
 from . import logic
 
 PRIVACY = (
-    "Ao clicar em um dos botões abaixo, a mensagem e o contexto são enviados à API da DeepSeek e "
-    "saem deste computador. As amostras de estilo só vão junto em “Reescrever”."
+    "Os botões mostram antes o texto exato que vai sair deste computador. A mensagem e o contexto "
+    "só são enviados à API da DeepSeek depois do “Enviar agora”; as amostras de estilo, só ao "
+    "reescrever."
 )
 _STYLE_KEY = "estilo"
 _LEVELS = {"ok": "ok", "agressivo": "error", "confuso": "warn"}
@@ -74,14 +75,16 @@ class ToneCheckerPage(ToolPage):
         self.body.addWidget(style)
 
         actions = Card()
-        actions.body.addWidget(muted(PRIVACY))
         self.check_button = button("Verificar tom")
         self.check_button.clicked.connect(lambda: self.run(False))
-        self.rewrite_button = button("Reescrever no meu estilo", "primary", "sparkles")
-        self.rewrite_button.clicked.connect(lambda: self.run(True))
-        actions.body.addLayout(row(self.rewrite_button, self.check_button))
-        self.status = StatusLabel()
-        actions.body.addWidget(self.status)
+        self.ai = AIPanel(ctx, PRIVACY, "Reescrever no meu estilo", maskable=True)
+        self.status = self.ai.status
+        self.ai.run_button.clicked.connect(lambda: self.run(True))
+        self.ai.run_button.installEventFilter(self)
+        for field in (self.message, self.context, self.style_box):
+            field.textChanged.connect(self.ai.withdraw)
+        actions.body.addLayout(row(self.check_button))
+        actions.body.addWidget(self.ai)
         self.body.addWidget(actions)
 
         self.result_card = Card("Resultado")
@@ -134,32 +137,39 @@ class ToneCheckerPage(ToolPage):
             self.ctx.confirm_change()
         self.style_status.show_message("Estilo apagado.", "ok")
 
-    def run(self, rewrite: bool) -> asyncio.Task | None:
-        if not self.check_button.isEnabled():
-            return None
+    def run(self, rewrite: bool) -> None:
+        """Mostra o que sairia. Quem envia é o “Enviar agora” do painel."""
+        if not self.ai.run_button.isEnabled():
+            return
         try:
             request = logic.prepare(
                 self.message.toPlainText(),
                 context=self.context.text(),
                 style=self.style_box.toPlainText(),
                 rewrite=rewrite,
+                personal=self.ai.mask_personal,
             )
         except logic.InputError as error:
             self.status.show_message(str(error), "error")
-            return None
-        self._set_busy(True)
-        self.status.show_message("Enviando à DeepSeek…", "busy")
-        return self.ctx.run_async(self._request(request), self._show, self._failed)
+            return
+        self.ai.propose(
+            request.sending(),
+            lambda: logic.review(self.ctx.ai, self.ctx.ai_model, request),
+            self._show,
+            model=self.ctx.ai_model,
+        )
 
-    async def _request(self, request: logic.Request) -> logic.Review:
-        return await logic.review(self.ctx.ai, self.ctx.ai_model, request)
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        # O painel bloqueia só o botão dele, com a prévia aberta ou o pedido em andamento.
+        if watched is self.ai.run_button and event.type() == QEvent.Type.EnabledChange:
+            self.check_button.setEnabled(watched.isEnabled())
+        return super().eventFilter(watched, event)
 
-    def _set_busy(self, busy: bool) -> None:
-        self.check_button.setEnabled(not busy)
-        self.rewrite_button.setEnabled(not busy)
+    def shutdown(self) -> None:
+        self.ai.shutdown()
 
     def _show(self, result: logic.Review) -> None:
-        self._set_busy(False)
+        self.ai.show_usage(result.usage, result.model)
         self.verdict.show_message(logic.TONES[result.tone], _LEVELS[result.tone])
         self.analysis.setText(logic.render_analysis(result))
         self.editor_title.setText(
@@ -170,11 +180,6 @@ class ToneCheckerPage(ToolPage):
         self.editor.setPlainText(result.text)
         self.result_card.show()
         self.status.show_message("Concluído.", "ok")
-
-    def _failed(self, error: Exception) -> None:
-        self._set_busy(False)
-        message = str(error) if isinstance(error, AIError) else "Não foi possível concluir."
-        self.status.show_message(message, "error")
 
 
 if __name__ == "__main__":
