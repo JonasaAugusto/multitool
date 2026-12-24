@@ -1,0 +1,69 @@
+"""Limites, erros, modelo em processo separado e mistura, sem ffmpeg."""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from featherbox_kit import media
+
+from .. import logic
+
+TOOLS = media.Tools("ffmpeg", "ffprobe")
+
+
+def track(kind: str = "audio", **changes) -> media.Stream:
+    values = {
+        **{"index": 0, "kind": kind, "codec": "aac", "start": 0.0, "width": 0, "height": 0},
+        **{"rotation": 0, "pix_fmt": "", "hdr": False, "attached_pic": False},
+        **{"channels": 2, "sample_rate": 48_000, "language": ""},
+    }
+    return media.Stream(**(values | changes))
+
+
+def info(name: str = "a.mp4", container: str = "mov,mp4,m4a", *streams, duration: float = 60.0):
+    return media.Info(Path(name), container, 0.0, duration, 1000, streams or (track(),))
+
+
+@pytest.fixture
+def no_ffmpeg(monkeypatch):
+    monkeypatch.setattr(media, "run", lambda *_args, **_options: pytest.fail("chamou o ffmpeg"))
+    return monkeypatch
+
+
+# -- limites da extração --
+@pytest.mark.parametrize(
+    "found, reason",
+    [
+        (info(duration=3 * 3600 + 1), "3 horas"),
+        (info("a.mp4", "mp4", track(channels=9)), "9 canais"),
+        (info("a.mp4", "mp4", track(channels=0)), "corrompida"),
+        (info("a.mp4", "mp4", track("video")), "não tem som"),
+    ],
+)
+def test_limits_come_before_the_work(no_ffmpeg, tmp_path, found, reason):
+    no_ffmpeg.setattr(media, "probe", lambda *_args: found)
+    with pytest.raises(logic.NoiseError, match=reason):
+        logic.extract(Path("a.mp4"), tmp_path, tools=TOOLS)
+
+
+def test_space_for_three_files(no_ffmpeg, tmp_path):
+    no_ffmpeg.setattr(media, "probe", lambda *_args: info(duration=3600))
+    needed = 3 * 3600 * 48_000 * 2 * 4 + media.SPARE_BYTES
+    no_ffmpeg.setattr(media.shutil, "disk_usage", lambda _path: SimpleNamespace(free=needed - 1))
+    with pytest.raises(logic.NoiseError, match="espaço em disco"):
+        logic.extract(Path("a.mp4"), tmp_path, tools=TOOLS)
+
+
+def test_a_false_duration_does_not_pass_the_limit(monkeypatch, tmp_path):
+    def run(_tools, arguments, **_options):
+        assert arguments[arguments.index("-t") + 1] == "3"
+        with open(arguments[-1], "wb") as file:
+            file.truncate(3 * 48_000 * 2 * 4)
+
+    monkeypatch.setattr(logic, "MAX_SECONDS", 2)
+    monkeypatch.setattr(media, "probe", lambda *_args: info(duration=1))
+    monkeypatch.setattr(media, "run", run)
+    with pytest.raises(logic.NoiseError, match="limite"):
+        logic.extract(Path("a.mp4"), tmp_path, tools=TOOLS)
+    assert not list(tmp_path.iterdir())
