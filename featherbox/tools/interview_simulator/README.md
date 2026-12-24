@@ -174,6 +174,11 @@ python -m interview_simulator.cli --apagar-historico --dados entrevistas.json
 - Com `--saida`, a conversa aparece no stderr e o arquivo é gravado no fim, mesmo se a avaliação
   falhar. Um arquivo existente só é trocado com `--substituir`.
 - `--ver-envio` mostra o primeiro pedido, já mascarado, e sai sem enviar nem exigir chave.
+- Antes de cada envio (o começo, cada resposta e a avaliação), o comando mostra no terminal o texto exato,
+  já mascarado, e só envia se você responder `s`. Do segundo em diante, mostra só o que é novo: vão junto
+  as instruções, o tema, o contexto e a conversa até ali. Com `n`, a resposta não sai e pode ser trocada.
+- Sem ninguém no terminal, como num script ou com a entrada redirecionada, nada sai sem `--sim`, que
+  dispensa a prévia e a pergunta.
 - Só `--guardar` guarda a entrevista, também se ela parar no meio (fica como incompleta). O arquivo
   de `--dados` não é cifrado. `--apagar-historico` apaga todas sem perguntar.
 - Sem `--modelo`, vale o padrão do cliente (Flash); o app usa o Pro. A tela avulsa também usa o

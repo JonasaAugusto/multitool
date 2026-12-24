@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import sys
 from collections.abc import Coroutine
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -13,8 +14,10 @@ from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError, AIResponseError, Usage
 from featherbox_kit.cli_ai import (
     add_ai,
+    add_confirmation,
     add_preview,
     client_or_env,
+    confirm_sending,
     deepseek_client,
     show_sending,
     show_usage,
@@ -33,7 +36,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Simula uma entrevista: uma pergunta por vez, feedback e avaliação final.",
         epilog=f"As respostas são lidas da entrada padrão, uma por linha. {END} ou o fim da "
-        "entrada encerra e pede a avaliação.",
+        "entrada encerra e pede a avaliação. Antes de cada envio, o texto exato aparece, e o "
+        "comando pergunta se pode enviar.",
     )
     parser.add_argument("tema", nargs="?", help="tema da entrevista: vaga, banca, assunto")
     parser.add_argument(
@@ -43,6 +47,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     add_ai(parser, "o tema, o contexto e as respostas")
     add_preview(parser)
+    add_confirmation(parser)
     group = parser.add_argument_group("entrevistas guardadas", "Sem --guardar, nada é guardado.")
     group.add_argument(
         "--dados",
@@ -72,7 +77,7 @@ def _check_usage(parser: argparse.ArgumentParser, args: argparse.Namespace) -> N
     stored = args.historico or args.apagar_historico
     if args.contexto == "-":
         parser.error("--contexto precisa ser um arquivo: a entrada padrão é das respostas")
-    if stored and (args.tema is not None or args.guardar or args.ver_envio):
+    if stored and (args.tema is not None or args.guardar or args.ver_envio or args.sim):
         parser.error("--historico e --apagar-historico não fazem entrevista: use só com --dados")
     if not stored and args.tema is None:
         parser.error("diga o tema da entrevista")
@@ -111,6 +116,7 @@ def _read_line() -> str | None:
 class _Session:
     def __init__(self, interview: logic.Interview, client: AIClient, args) -> None:
         self.interview, self.client, self.model = interview, client, args.modelo
+        self.yes = args.sim
         self.pending = ""  # resposta que a IA ainda não recebeu
         self.blocks: list[str] = []
         self.usage = Usage()
@@ -121,6 +127,17 @@ class _Session:
     def say(self, who: str, text: str) -> None:
         self.blocks.append(f"{who}:\n{text}\n")
         print(self.blocks[-1], file=self.stream, flush=True)
+
+    def _confirm(self, request: logic.Request) -> None:
+        """Mostra o que vai sair. Depois do começo, só o que ainda não apareceu no terminal."""
+        shown = sending([request.messages], request.protected)
+        if self.interview.started:
+            shown = replace(
+                shown,
+                text=request.messages[-1]["content"],
+                instructions="As mesmas do começo, com o tema, o contexto e a conversa até aqui.",
+            )
+        confirm_sending(shown, yes=self.yes)
 
     def _ask(self, runner: asyncio.Runner, call: Coroutine[Any, Any, Any]) -> Any:
         try:
@@ -134,6 +151,7 @@ class _Session:
         return result
 
     def run(self) -> None:
+        self._confirm(self.interview.start_request())
         with asyncio.Runner() as runner:  # um laço só: o cliente pode manter conexões abertas
             first = self._ask(runner, self.interview.start(self.client, self.model))
             _note(f"Responda em uma linha e tecle Enter. {END} encerra e avalia.\n")
@@ -161,6 +179,7 @@ class _Session:
             return
         self.pending = text
         try:
+            self._confirm(self.interview.answer_request(text))
             turn = self._ask(runner, self.interview.answer(self.client, self.model, text))
         except AIError as error:
             _note(
@@ -179,6 +198,7 @@ class _Session:
             raise logic.InputError("nenhuma resposta chegou à IA; não há o que avaliar.")
         if self.pending:
             _note("Aviso: a última resposta não chegou à IA e fica fora da avaliação.")
+        self._confirm(self.interview.finish_request())
         self.summary = self._ask(runner, self.interview.finish(self.client, self.model))
         self.say("Avaliação final", logic.render_summary(self.summary))
 
