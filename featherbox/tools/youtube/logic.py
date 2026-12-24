@@ -20,6 +20,7 @@ INSTALL_FFMPEG = "winget install --id Gyan.FFmpeg -e"
 INSTALL_DENO = "winget install --id DenoLand.Deno -e"
 VIDEO, AUDIO = "video", "audio"
 SOUND = "som"  # só o som, no formato em que o YouTube o guarda
+MAX_SOUND_SECONDS = 5 * 3600  # quem transcreve lê o som inteiro na memória
 SOUND_EXTENSIONS = ("m4a", "mp4", "webm", "opus", "ogg", "mp3", "aac", "ts", "mkv")
 QUALITIES = ("melhor", "1080", "720", "480")
 
@@ -46,7 +47,8 @@ _FFMPEG_STEPS = (
     "fixuptimestamp",
     "fixupduration",
 )
-_SOUND_FORMAT = "ba[ext~='^(m4a|webm)$']/ba/b"
+# O último termo só existe para avisar, antes de baixar, que o vídeo não tem som.
+_SOUND_FORMAT = "ba[ext~='^(m4a|webm)$']/ba/b/b*"
 _CANCELLED = "Download cancelado."
 _NO_FILE = "O download terminou sem gerar o arquivo. Tente de novo."
 _WRONG_TYPE = "O YouTube entregou um tipo de arquivo que não serve como som."
@@ -145,6 +147,10 @@ def options(job: Job, folder: Path, ffmpeg: str, runtimes: dict[str, Any]) -> di
         return {
             **result,
             "format": _SOUND_FORMAT,
+            # Listas (m3u8) são baixadas pelo próprio yt-dlp. Se ele ainda recorrer ao ffmpeg,
+            # os limites impedem o ffmpeg de abrir a rede.
+            "external_downloader": "native",
+            "external_downloader_args": {"ffmpeg_i": list(INPUT_LIMITS)},
         }
     if job.mode == AUDIO:
         extract = {
@@ -259,6 +265,19 @@ def _sound_file(info: dict[str, Any], work: Path) -> Path:
     return path
 
 
+def _check_sound(info: dict[str, Any]) -> None:
+    """Recusa, antes de baixar, o que a consulta já mostra que não serve."""
+    if "entries" in info:
+        raise DownloadError("Este link leva a uma lista, e não a um vídeo.")
+    if info.get("acodec") == "none":
+        raise DownloadError(_NO_SOUND)
+    if (info.get("duration") or 0) > MAX_SOUND_SECONDS:
+        hours = MAX_SOUND_SECONDS // 3600
+        raise DownloadError(f"O vídeo tem mais de {hours} horas, o limite para baixar só o som.")
+    if info.get("ext") and info["ext"] not in SOUND_EXTENSIONS:
+        raise DownloadError(_WRONG_TYPE)
+
+
 def _fetch(
     job: Job, url: str, folder: Path, ffmpeg: str, cancel: threading.Event, status: Status
 ) -> dict[str, Any]:
@@ -293,6 +312,8 @@ def _fetch(
             info = client.extract_info(url, download=False)
             if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
                 raise DownloadError("Transmissão ao vivo: espere terminar para baixar.")
+            if job.mode == SOUND:
+                _check_sound(info)
             if cancel.is_set():
                 raise Cancelled(_CANCELLED)
             return client.process_ie_result(info, download=True)

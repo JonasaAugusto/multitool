@@ -178,6 +178,29 @@ def test_sound(tmp_path, fake_client):
     assert logic.run(logic.Job(URL, logic.SOUND), tmp_path).seconds == 42
 
 
+@pytest.mark.parametrize(
+    "info,message",
+    [
+        ({"duration": logic.MAX_SOUND_SECONDS + 1}, "mais de 5 horas"),
+        ({"acodec": "none"}, "não tem som"),
+        ({"entries": []}, "uma lista"),
+        ({"ext": "mhtml"}, "não serve como som"),
+    ],
+)
+def test_sound_refused_before_the_download(tmp_path, fake_client, info, message):
+    fake_client.info = info
+    with pytest.raises(logic.DownloadError, match=message):
+        logic.run(logic.Job(URL, logic.SOUND), tmp_path)
+    assert fake_client.downloads == 0 and not list(tmp_path.iterdir())
+
+
+def test_sound_limit_is_only_for_this_mode(tmp_path, fake_client):
+    fake_client.info = {"duration": logic.MAX_SOUND_SECONDS}
+    assert logic.run(logic.Job(URL, logic.SOUND), tmp_path).path.is_file()
+    fake_client.info = {"duration": logic.MAX_SOUND_SECONDS + 1}
+    assert logic.run(logic.Job(URL, logic.AUDIO), tmp_path).path.is_file()
+
+
 def test_sound_only_accepts_a_known_file_inside_the_folder(tmp_path, fake_client):
     folder = tmp_path / "saida"
     folder.mkdir()
@@ -294,6 +317,24 @@ def test_real_video_without_sound(output, local_video):
     with pytest.raises(logic.DownloadError, match="não tem som"):
         logic.run(logic.Job(URL, logic.SOUND), output)
     assert not list(output.iterdir())
+
+
+def test_real_sound_from_a_list(output, local_video):
+    """O som que só existe em lista (m3u8) é baixado pelo yt-dlp, e não pelo ffmpeg."""
+    local_video.name = "lista.m3u8"
+    playlist = local_video.folder / local_video.name
+    tone = ["-f", "lavfi", "-i", "sine=duration=2", "-c:a", "aac", "-hls_time", "1"]
+    make(playlist, *tone, "-hls_playlist_type", "vod")
+    outcome = logic.run(logic.Job(URL, logic.SOUND), output)
+    assert outcome.path.suffix == ".mp4" and codecs_of(outcome.path) == {"aac"}
+    # Trechos que o yt-dlp não decifra: ele passaria a lista ao ffmpeg, que não pode abrir a rede.
+    protected = '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="chave.bin"\n#EXTINF:'
+    playlist.write_text(playlist.read_text("utf-8").replace("#EXTINF:", protected, 1), "utf-8")
+    outcome.path.unlink()
+    local_video.requests.clear()
+    with pytest.raises(logic.DownloadError):
+        logic.run(logic.Job(URL, logic.SOUND), output)
+    assert set(local_video.requests) == {"/lista.m3u8"} and not list(output.iterdir())
 
 
 @pytest.mark.parametrize("content", ["<!doctype html><p>Entre na sua conta</p>", "#EXTM3U\n"])
