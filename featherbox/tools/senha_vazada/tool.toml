@@ -5,5 +5,5 @@ category = "Segurança"
 icon = "shield"
 entry = "ui:LeakedPasswordPage"
 order = 20
-keywords = ["senha", "vazamento", "vazada", "hash", "pwned", "hibp", "segurança"]
+keywords = ["senha", "vazamento", "vazada", "hash", "pwned", "hibp", "segurança", "vazou", "hackeada", "descoberta"]
 output_types = ["texto"]
