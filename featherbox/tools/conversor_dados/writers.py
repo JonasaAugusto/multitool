@@ -322,12 +322,119 @@ def _yaml_float(text: str) -> str:
     return f"{mantissa}e{exponent if exponent[0] in '+-' else '+' + exponent}"
 
 
+# TOML
+
+
+class _TomlAdapter(_Adapter):
+    def root(self, value: Value) -> Value:
+        if not isinstance(value, dict):
+            self.note(
+                "raiz-itens", 'O TOML precisa de um objeto: o conteúdo foi para a chave "itens"'
+            )
+            value = {"itens": value}
+        return self.adapt(value)
+
+    def mapping(self, value: dict[str, Value]) -> Value:
+        self._check_order(value)
+        if self._options.nulls == "omitir":
+            for key, item in value.items():
+                if item is None:
+                    self._path.append(key)
+                    self.text(key)
+                    self.note(
+                        "nulo-omitido", "Chave com valor nulo omitida: o TOML não tem nulo", True
+                    )
+                    self._path.pop()
+            value = {key: item for key, item in value.items() if item is not None}
+        return super().mapping(value)
+
+    def sequence(self, value: list[Value]) -> Value:
+        if len({_toml_type(item) for item in value}) > 1:
+            message = "Lista com tipos misturados: programas com TOML anterior ao 1.0 a recusam"
+            self.note("lista-mista", message)
+        return super().sequence(value)
+
+    def null(self) -> Value:
+        if self._options.nulls == "omitir":
+            raise self.refuse(
+                "O TOML não tem nulo, e tirá-lo da lista mudaria a posição dos outros valores"
+            )
+        self.note("nulo-vazio", "Nulo virou texto vazio", loss=True)
+        return ""
+
+    def number(self, number: Number) -> Value:
+        if number.integer:
+            if not -(2**63) <= int(number.text) < 2**63:
+                raise self.refuse("Inteiro fora dos 64 bits que o TOML aceita")
+            return number
+        try:
+            _toml_value(number)
+        except ArithmeticError:
+            raise self.refuse("Expoente grande demais para o TOML") from None
+        return super().number(number)
+
+    def moment(self, moment: Moment) -> Value:
+        fraction = _LONG_FRACTION.search(moment.text)
+        if fraction is None:
+            return moment
+        if fraction[2].strip("0"):
+            message = "Casas dos segundos depois da sexta foram cortadas"
+            self.note("fracao-cortada", message, loss=True)
+        return Moment(moment.kind, _LONG_FRACTION.sub(r"\1", moment.text))
+
+    def _check_order(self, value: dict[str, Value]) -> None:
+        """O ``tomli_w`` põe os valores simples antes das tabelas; lista curta é valor simples."""
+        seen_table = False
+        for item in value.values():
+            is_tables = isinstance(item, list) and item and all(isinstance(x, dict) for x in item)
+            if seen_table and item is not None and not isinstance(item, dict):
+                message = (
+                    "Chaves podem mudar de ordem: no TOML, valores simples vêm antes das tabelas"
+                )
+                self.note("ordem-chaves", message)
+                return
+            seen_table = seen_table or isinstance(item, dict) or bool(is_tables)
+
+
+_LONG_FRACTION = re.compile(r"(\.[0-9]{6})([0-9]+)")
+
+
+def _toml_type(value: Value) -> str:
+    if isinstance(value, Number):
+        return "inteiro" if value.integer else "decimal"
+    return value.kind if isinstance(value, Moment) else type(value).__name__
+
+
+def _toml_value(value: Value) -> Any:
+    from datetime import date, datetime, time
+    from decimal import Decimal
+
+    if isinstance(value, dict):
+        return {key: _toml_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_toml_value(item) for item in value]
+    if isinstance(value, Number):
+        return int(value.text) if value.integer else Decimal(value.text)
+    if isinstance(value, Moment):
+        kinds = {"data": date, "hora": time, "data-hora": datetime}
+        return kinds[value.kind].fromisoformat(value.text)
+    return value
+
+
+def _render_toml(value: Value, options: WriteOptions, out: _Output) -> None:
+    import tomli_w
+
+    tomli_w.dump(_toml_value(value), out, indent=options.indent)
+
+
 _ADAPTERS: dict[str, Callable[[WriteOptions], Any]] = {
     "json": _JsonAdapter,
     "yaml": _YamlAdapter,
+    "toml": _TomlAdapter,
 }
 
 _RENDERERS: dict[str, Callable[[Value, WriteOptions, _Output], None]] = {
     "json": _render_json,
     "yaml": _render_yaml,
+    "toml": _render_toml,
 }

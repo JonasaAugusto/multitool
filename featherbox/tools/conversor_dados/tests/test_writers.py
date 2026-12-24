@@ -1,4 +1,5 @@
 import json
+import tomllib
 
 import pytest
 import yaml
@@ -176,3 +177,85 @@ def test_yaml_time_of_day_becomes_text_with_a_notice():
 def test_yaml_never_uses_aliases():
     shared = {"a": ["x"]}
     assert text([shared, shared], "yaml") == "- a:\n  - x\n- a:\n  - x\n"
+
+
+# TOML
+
+
+def test_toml_values_are_read_by_another_parser():
+    value = {
+        "texto": 'á "😀" \\ \x00\x7f\r\n\u2028',
+        "": {"a.b": [True, False], "ção": {}},
+        "n": {"i": Number("-9223372036854775808", True), "d": PRICE, "inf": Number("-inf", False)},
+        "listas": [[[]], [{"a": "b"}]],
+        "tabelas": [{"nome": "x" * 100, "sub": {"a": "1"}}, {}],
+    }
+    result = text(value, "toml")
+    assert "d = 1.10\n" in result
+    assert read(result, "toml").value == {
+        key: value[key] for key in ("texto", "listas", "", "n", "tabelas")
+    }
+    parsed = tomllib.loads(result)
+    assert parsed["texto"] == value["texto"]
+    assert parsed["tabelas"] == value["tabelas"]
+    assert notices(value, "toml") == {"ordem-chaves": (False, 1, "")}
+
+
+def test_toml_order_notice_only_when_it_can_change():
+    kept = {"a": "1", "lista": [{"x": "1"}], "t": {"b": "1"}, "u": {}}
+    assert list(read(text(kept, "toml"), "toml").value) == list(kept)
+    assert notices(kept, "toml") == {}
+    moved = {"s": {"t": {}, "a": "1"}}
+    assert list(read(text(moved, "toml"), "toml").value["s"]) == ["a", "t"]
+    assert notices(moved, "toml") == {"ordem-chaves": (False, 1, "s")}
+
+
+def test_toml_null_key_is_omitted_with_loss():
+    value = {"a": None, "b": {"c d": None, "e": "1"}}
+    assert text(value, "toml") == '[b]\ne = "1"\n'
+    assert notices(value, "toml") == {"nulo-omitido": (True, 2, 'a, b."c d"')}
+
+
+def test_toml_null_in_list_is_refused_with_the_path():
+    assert "a[1]" in fails({"a": ["x", None]}, "toml")
+
+
+def test_toml_null_as_empty_text_when_asked():
+    value = {"a": None, "b": [None]}
+    assert read(text(value, "toml", nulls="vazio"), "toml").value == {"a": "", "b": [""]}
+    assert notices(value, "toml", nulls="vazio") == {"nulo-vazio": (True, 2, "a, b[0]")}
+
+
+def test_toml_integer_out_of_64_bits_is_refused():
+    assert text({"a": Number(str(2**63 - 1), True)}, "toml")
+    assert "a.b" in fails({"a": {"b": Number(str(2**63), True)}}, "toml")
+    assert "64 bits" in fails({"a": Number(str(-(2**63) - 1), True)}, "toml")
+
+
+def test_toml_huge_exponent_is_refused():
+    assert "Expoente" in fails({"a": Number("1e" + "9" * 30, False)}, "toml")
+
+
+@pytest.mark.parametrize("value", [["x"], "x", Number("5", True)])
+def test_toml_root_that_is_not_an_object_goes_to_itens(value):
+    assert read(text(value, "toml"), "toml").value == {"itens": value}
+    assert notices(value, "toml") == {"raiz-itens": (False, 1, "")}
+
+
+def test_toml_dates_and_long_fractions():
+    value = {
+        "a": DAY,
+        "b": Moment("hora", "07:32:00.5"),
+        "c": Moment("data-hora", "2026-12-23T10:00:00.1234560-03:00"),
+        "d": Moment("data-hora", "2026-12-23T10:00:00.1234567Z"),
+    }
+    parsed = tomllib.loads(text(value, "toml"))
+    assert parsed["b"].microsecond == 500_000
+    assert parsed["c"].isoformat() == "2026-12-23T10:00:00.123456-03:00"
+    assert notices(value, "toml") == {"fracao-cortada": (True, 1, "d")}
+
+
+def test_toml_mixed_list_has_a_notice():
+    value = {"a": ["x", True], "b": [Number("1", True), PRICE], "c": [PRICE, PRICE]}
+    assert read(text(value, "toml"), "toml").value == value
+    assert notices(value, "toml") == {"lista-mista": (False, 2, "a, b")}
