@@ -508,6 +508,49 @@ def test_decode(tmp_path):
         audio.decode(FFMPEG, tmp_path / "nao-existe.wav")
 
 
+def test_long_audio_is_never_held_twice_in_memory(tmp_path, monkeypatch):
+    """Duas horas de áudio são 460 MB; guardadas em três cópias, passavam de 1,4 GB."""
+    np = pytest.importorskip("numpy")
+    import sys
+    import tracemalloc
+
+    count = 6_000_000  # 24 MB
+    monkeypatch.setattr(audio, "_PART", 1024 * 1024)
+    edge = audio._PART // 4  # a primeira amostra da segunda parte
+    code = (
+        "import array, sys\n"
+        f"data = array.array('f', [0.25]) * {count}\n"
+        f"data[0], data[{edge - 1}], data[{edge}], data[-1] = "
+        "float('nan'), float('inf'), float('nan'), 0.5\n"
+        "sys.stdout.buffer.write(data.tobytes() + b'xyz')\n"  # sobra de uma amostra incompleta
+    )
+    monkeypatch.setattr(audio, "command", lambda ffmpeg, source: [sys.executable, "-c", code])
+    source = tmp_path / "a.wav"
+    source.write_bytes(b"x")
+    tracemalloc.start()
+    try:
+        samples = audio.decode("ffmpeg", source)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert samples.dtype == np.float32 and len(samples) == count
+    assert samples[0] == 0 and samples[edge] == 0 and np.isfinite(samples[edge - 1])
+    assert samples[1] == 0.25 and samples[-1] == 0.5 and np.isfinite(samples).all()
+    # O vetor final e a saída ainda não copiada: duas vezes o tamanho, no máximo. Eram três.
+    assert peak < 2.5 * samples.nbytes
+
+
+def test_empty_output_is_not_audio(tmp_path, monkeypatch):
+    pytest.importorskip("numpy")
+    import sys
+
+    monkeypatch.setattr(audio, "command", lambda ffmpeg, source: [sys.executable, "-c", "pass"])
+    source = tmp_path / "a.wav"
+    source.write_bytes(b"x")
+    with pytest.raises(audio.AudioError, match="não tem áudio"):
+        audio.decode("ffmpeg", source)
+
+
 # O que se grava de costume em cada extensão; as que faltam usam o padrão do ffmpeg.
 RECORDED = {
     "amr": "-c:a libopencore_amrnb -ar 8000 -b:a 12.2k",

@@ -75,6 +75,7 @@ def run_program(
     args: Sequence[str],
     *,
     on_line: Callable[[str], None] | None = None,
+    on_output: Callable[[bytes], None] | None = None,
     cancel: threading.Event | None = None,
     timeout: float | None = None,
     cwd: Path | None = None,
@@ -83,6 +84,8 @@ def run_program(
 
     ``on_line`` recebe cada linha não vazia do stderr durante a execução, na thread de quem
     chamou. Código de saída diferente de zero não é erro aqui: confira ``returncode``.
+    ``on_output`` recebe cada bloco do stdout, na thread de leitura, e o ``stdout`` do resultado
+    fica vazio: serve à saída grande, que guardada aqui ocuparia a memória duas vezes.
     Nomes de arquivo vindos do usuário devem ser caminhos absolutos, para que um nome iniciado
     por "-" não seja lido como opção.
 
@@ -121,7 +124,9 @@ def run_program(
     stderr: list[bytes] = []
     lines: queue.SimpleQueue[str] = queue.SimpleQueue()
     readers = [
-        threading.Thread(target=_read, args=(process.stdout, stdout.append), daemon=True),
+        threading.Thread(
+            target=_read, args=(process.stdout, on_output or stdout.append), daemon=True
+        ),
         threading.Thread(target=_read_lines, args=(process.stderr, stderr, lines), daemon=True),
     ]
     for reader in readers:

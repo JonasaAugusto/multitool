@@ -85,6 +85,14 @@ def test_large_outputs_do_not_block():
     assert result.stderr.count("\n") == 640 * 64
 
 
+def test_large_output_can_be_handed_over_instead_of_kept():
+    code = "import sys; sys.stdout.buffer.write(b'x' * 3_000_000); sys.exit(4)"
+    blocks: list[bytes] = []
+    result = run_program(python(code), on_output=blocks.append)
+    assert (result.returncode, result.stdout) == (4, b"")
+    assert b"".join(blocks) == b"x" * 3_000_000
+
+
 def test_lines_arrive_during_execution():
     code = (
         "import sys, time\n"

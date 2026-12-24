@@ -8,6 +8,7 @@ from featherbox_kit.media import input_arguments
 from featherbox_kit.programs import run_program
 
 SAMPLE_RATE = 16000
+_PART = 32 * 1024 * 1024  # blocos deste tamanho voltam ao sistema assim que são soltos
 EXTENSIONS = (
     "mp3",
     "wav",
@@ -64,12 +65,37 @@ def decode(ffmpeg: str, source: Path):
 
     if not source.is_file():
         raise AudioError("O arquivo não existe mais.")
-    result = run_program(command(ffmpeg, source))
+    # Duas horas de áudio são 460 MB: a saída é guardada em partes grandes, soltas uma a uma
+    # enquanto são copiadas, para que nunca existam duas cópias inteiras na memória.
+    parts: list[bytearray | None] = []
+    used = _PART
+
+    def keep(block: bytes) -> None:
+        nonlocal used
+        while block:
+            if used == _PART:
+                parts.append(bytearray(_PART))
+                used = 0
+            piece = block[: _PART - used]
+            parts[-1][used : used + len(piece)] = piece
+            used += len(piece)
+            block = block[len(piece) :]
+
+    result = run_program(command(ffmpeg, source), on_output=keep)
     if result.returncode != 0:
         if "matches no streams" in result.stderr:
             raise AudioError("O arquivo não tem faixa de áudio.")
         raise AudioError("O ffmpeg não conseguiu ler o arquivo. Ele pode estar corrompido.")
-    samples = np.frombuffer(result.stdout, dtype=np.float32)
+    size = (len(parts) - 1) * _PART + used if parts else 0
+    samples = np.empty(size // 4, dtype=np.float32)
     if samples.size == 0:
         raise AudioError("O arquivo não tem áudio.")
-    return np.nan_to_num(samples)
+    target = memoryview(samples).cast("B")
+    for index, part in enumerate(parts):
+        parts[index] = None
+        start = index * _PART
+        count = min(_PART, len(target) - start)
+        target[start : start + count] = memoryview(part)[:count]
+        # Por trecho: no vetor inteiro, a limpeza criaria temporários do tamanho dele.
+        np.nan_to_num(samples[start // 4 : (start + count) // 4], copy=False)
+    return samples
