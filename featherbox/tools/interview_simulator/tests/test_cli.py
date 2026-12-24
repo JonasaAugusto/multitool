@@ -181,3 +181,23 @@ def test_refused_reply_counts_in_the_usage(typed, capsys):
     typed("resposta\n\n/fim\n")
     assert cli.main(["Vaga", "--uso"], Script(FIRST, {"pergunta": ""}, NEXT, FINAL)) == 0
     assert "total 60" in capsys.readouterr().err
+
+
+def test_preview_sends_nothing_and_needs_no_key(tmp_path, capsys):
+    context = tmp_path / "vaga.txt"
+    context.write_text("falar com ana@exemplo.com.br", "utf-8")
+    args = ["Vaga", "--contexto", str(context), "--ver-envio"]
+    assert cli.main(args) == 0
+    out, err = capsys.readouterr()
+    assert "falar com [[EMAIL-" in out and "ana@" not in out + err
+    assert "nada foi enviado" in err and "EMAIL 1" in err and "simulação de entrevista" in err
+    client = Script()
+    assert cli.main([*args, "--sem-mascara"], client) == 0
+    assert "ana@exemplo.com.br" in capsys.readouterr().out and not client.calls
+
+
+def test_personal_data_is_masked_when_sent(typed, capsys):
+    typed("meu e-mail é ana@exemplo.com.br\n/fim\n")
+    client = Script(FIRST, NEXT, FINAL)
+    assert cli.main(["Vaga"], client) == 0
+    assert "ana@" not in str(client.calls)

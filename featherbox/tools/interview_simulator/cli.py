@@ -10,7 +10,15 @@ from typing import Any
 
 from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError, AIResponseError, Usage
-from featherbox_kit.cli_ai import add_ai, client_or_env, deepseek_client, show_usage
+from featherbox_kit.cli_ai import (
+    add_ai,
+    add_preview,
+    client_or_env,
+    deepseek_client,
+    show_sending,
+    show_usage,
+)
+from featherbox_kit.outgoing import sending
 
 from . import logic
 
@@ -32,6 +40,7 @@ def _parser() -> argparse.ArgumentParser:
         help="texto em UTF-8 com detalhes: nível, descrição da vaga, resumo do projeto",
     )
     add_ai(parser, "o tema, o contexto e as respostas")
+    add_preview(parser)
     cli.add_output(parser)
     return parser
 
@@ -136,7 +145,13 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
         # Antes do envio, para não gastar tokens com um resultado que não poderia ser gravado.
         cli.check_output(args)
         context = cli.read_text(args.contexto) if args.contexto else ""
-        session = _Session(logic.Interview(args.tema, context), client_or_env(client), args)
+        interview = logic.Interview(args.tema, context, personal=not args.sem_mascara)
+        if args.ver_envio:
+            request = interview.start_request()
+            show_sending(sending([request.messages], request.protected))
+            _note("\nCada resposta gera outro pedido, com a conversa até ali.")
+            return
+        session = _Session(interview, client_or_env(client), args)
         try:
             session.run()
         finally:
