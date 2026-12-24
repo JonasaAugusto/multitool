@@ -4,23 +4,26 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import threading
 from collections.abc import Callable, Iterable
 from concurrent import futures
 from functools import partial
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFormLayout,
     QLineEdit,
+    QPlainTextEdit,
     QSpinBox,
     QWidget,
 )
 
-from featherbox_kit.files import FileError
+from featherbox_kit.data import JsonData, MemoryData
+from featherbox_kit.files import FileError, same_file
 from featherbox_kit.qt import dialogs
 from featherbox_kit.qt.widgets import (
     Card,
@@ -32,14 +35,22 @@ from featherbox_kit.qt.widgets import (
     row,
 )
 
-from . import cloud, names, plan, rules, suggest
-from .journal import RenameError
+from . import apply, cloud, names, plan, rules, suggest
+from .journal import Batch, Journal, RenameError
 from .table import Line, NamesTable
 
 SYNCED = (
     "Esta pasta parece sincronizada com a nuvem: os nomes novos chegam também aos outros "
     "aparelhos. Não renomeie a mesma pasta em dois computadores ao mesmo tempo."
 )
+IN_USE = (
+    "Durante a renomeação, os outros programas não conseguem abrir estes arquivos. Um lote grande "
+    "pode levar alguns segundos."
+)
+VOLATILE = "O histórico fica só na memória: ao fechar esta janela, não dá mais para desfazer."
+_POLL_MS = 200
+_CLOSING = 60  # segundos de espera, ao fechar, até os nomes voltarem
+_LISTED = 5  # quantos arquivos citar numa mensagem
 _CASES = (("Manter", ""), ("minúsculas", "lower"), ("Título em Português", "title"))
 _SIDES = (("Não", ""), ("Antes do nome", "before"), ("Depois do nome", "after"))
 _SPACES = (("Manter", ""), ("Trocar por -", "-"), ("Trocar por _", "_"))
@@ -52,6 +63,17 @@ def _number(value: int) -> str:
 
 def _files(count: int) -> str:
     return f"{_number(count)} {'arquivo' if count == 1 else 'arquivos'}"
+
+
+def _told(outcome: apply.Outcome) -> str:
+    lines = [f"{names.visible(name)}: {reason}" for name, reason in outcome.failed[:_LISTED]]
+    if len(outcome.failed) > _LISTED:
+        lines.append(f"E mais {_number(len(outcome.failed) - _LISTED)}.")
+    return "\n".join((outcome.message, *lines))
+
+
+def _when(batch: Batch) -> str:
+    return f"{batch.created.astimezone():%d/%m/%Y %H:%M}"
 
 
 def _explain(error: Exception) -> str:
@@ -71,6 +93,7 @@ class _Worker(QObject):
         super().__init__(parent)
         self._pool = futures.ThreadPoolExecutor(1, thread_name_prefix="renomear")
         self._closed = False
+        self.waiting = 0  # trabalhos cujo resultado ainda não chegou à tela
         self._arrived.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
 
     def submit(
@@ -87,11 +110,13 @@ class _Worker(QObject):
             with contextlib.suppress(RuntimeError):  # a tela já pode ter sido destruída
                 self._arrived.emit(call)
 
+        self.waiting += 1
         return self._pool.submit(run)
 
     def _deliver(self, call: Callable[[], None]) -> None:
         if not self._closed:
             call()
+            self.waiting -= 1  # depois: o retorno pode ter pedido outro trabalho
 
     def close(self) -> None:
         """Descarta a fila. O que já começou vai até o fim, mas não chama mais a tela."""
@@ -114,6 +139,16 @@ def _choices(name: str, options: Iterable[tuple[str, str]]) -> QComboBox:
     return box
 
 
+def _list(name: str) -> QPlainTextEdit:
+    box = QPlainTextEdit()
+    box.setReadOnly(True)
+    box.setTabChangesFocus(True)
+    box.setAccessibleName(name)
+    box.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+    box.setFixedHeight(120)
+    return box
+
+
 class RenamePage(ToolPage):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(ctx, parent)
@@ -123,10 +158,23 @@ class RenamePage(ToolPage):
         self._version = 0  # muda a cada edição; a conferência de outra versão não vale
         self._checking = False
         self._worker = _Worker(self)
-        for card in (self._build_files(), self._build_rules(), self._build_preview()):
+        self._journal = Journal(ctx.data)
+        self.last: Batch | None = None  # o que "Desfazer esta renomeação" desfaz
+        self._fraction = 0.0
+        self._cancel: threading.Event | None = None  # o da renomeação em curso
+        self._moving: futures.Future | None = None
+        self._timer = QTimer(self, interval=_POLL_MS)
+        self._timer.timeout.connect(self._show_progress)
+        for card in (
+            self._build_files(),
+            self._build_rules(),
+            self._build_preview(),
+            self._build_history(),
+        ):
             self.body.addWidget(card)
         self.body.addStretch(1)
-        self._refresh()
+        self._unsubscribe = ctx.data_restored.subscribe(self._load_history)
+        self._load_history()
 
     # --- Montagem ---
 
@@ -230,6 +278,37 @@ class RenamePage(ToolPage):
                 "está desmarcado fica com o nome atual."
             )
         )
+        self.rename_button = button("Renomear", "primary")
+        self.rename_button.clicked.connect(self.rename)
+        self.cancel_button = button("Cancelar e voltar os nomes")
+        self.cancel_button.clicked.connect(self.cancel)
+        self.cancel_button.hide()
+        self.why = muted("")
+        self.status = StatusLabel()
+        card.body.addWidget(muted(IN_USE))
+        card.body.addLayout(row(self.rename_button, self.cancel_button))
+        card.body.addWidget(self.why)
+        card.body.addWidget(self.status)
+        return card
+
+    def _build_history(self) -> Card:
+        card = Card("Desfazer")
+        self.history_text = StatusLabel()
+        self.history_list = _list("Arquivos da última renomeação")
+        self.undo_button = button("Desfazer esta renomeação")
+        self.undo_button.clicked.connect(lambda: self.undo(self.last))
+        self.possible_button = button("Desfazer só os que podem voltar")
+        self.possible_button.clicked.connect(lambda: self.undo(self.last, only_possible=True))
+        self.possible_button.hide()
+        self.forget_button = button("Apagar histórico…", "danger")
+        self.forget_button.clicked.connect(self.forget)
+        self.history_status = StatusLabel()
+        card.body.addWidget(self.history_text)
+        card.body.addWidget(self.history_list)
+        card.body.addLayout(row(self.undo_button, self.possible_button, self.forget_button))
+        card.body.addWidget(self.history_status)
+        if type(self.ctx.data) is MemoryData:
+            card.body.addWidget(muted(VOLATILE))
         return card
 
     # --- Arquivos ---
@@ -356,6 +435,174 @@ class RenamePage(ToolPage):
             lambda error: finish(None, _explain(error)),
         )
 
+    # --- Renomear e desfazer ---
+
+    def rename(self) -> None:
+        """Aplica a prévia que está na tela. Se a pasta mudou, nada muda e a prévia é refeita."""
+        preview, data = self.plan, self.ctx.data
+        if preview is None or not preview.ready or self._locked():
+            return
+
+        def work(cancel: threading.Event) -> apply.Outcome:
+            for found in preview.rows:
+                changes = found.status == plan.CHANGES
+                if changes and isinstance(data, JsonData) and same_file(found.item.path, data.path):
+                    raise RenameError("O histórico está entre os arquivos. Nada foi renomeado.")
+            return apply.rename(preview, self._journal, cancel=cancel, on_progress=self._advance)
+
+        moved = {
+            found.item.path: found.item.path.with_name(found.new_name)
+            for found in preview.rows
+            if found.status == plan.CHANGES
+        }
+        self._move("Renomeando…", work, self.status, moved)
+
+    def undo(self, batch: Batch | None, *, only_possible: bool = False) -> None:
+        if batch is None or self._locked():
+            return
+
+        def work(cancel: threading.Event) -> apply.Outcome:
+            return apply.undo(
+                batch,
+                self._journal,
+                only_possible=only_possible,
+                cancel=cancel,
+                on_progress=self._advance,
+            )
+
+        moved = {entry.folder / entry.new: entry.folder / entry.old for entry in batch.entries}
+        self._move("Desfazendo…", work, self.history_status, moved, self.possible_button)
+
+    def _move(
+        self,
+        what: str,
+        work: Callable[[threading.Event], apply.Outcome],
+        label: StatusLabel,
+        moved: dict[Path, Path],
+        possible: QWidget | None = None,
+    ) -> None:
+        """Faz ``work`` fora da tela e, no fim, lê de novo a pasta e o histórico.
+
+        ``moved`` diz onde foi parar cada arquivo; ``possible`` é o botão que aparece se alguns não
+        puderem voltar.
+        """
+        cancel = threading.Event()
+
+        def ended(text: str, level: str) -> None:
+            self._timer.stop()
+            self._cancel = self._moving = None
+            self.cancel_button.hide()
+            self._set_busy("")
+            label.show_message(text, level)
+            self._load_history()
+            if self.sources:
+                self._read()
+
+        def done(outcome: apply.Outcome) -> None:
+            if outcome.complete:
+                self.sources = [moved.get(path, path) for path in self.sources]
+            if possible is not None:
+                possible.setVisible(not outcome.complete and bool(outcome.failed))
+            ended(_told(outcome), "ok" if outcome.complete else "warn")
+
+        def failed(error: Exception) -> None:
+            text = _explain(error)
+            if not isinstance(error, RenameError | FileError):
+                text += " Confira abaixo como ficaram os arquivos."
+            ended(text, "error")
+
+        for old in (self.status, self.history_status):
+            old.clear()
+        self.possible_button.hide()
+        self._fraction, self._cancel = 0.0, cancel
+        self.cancel_button.setEnabled(True)
+        self.cancel_button.show()
+        self._set_busy(what)
+        self._timer.start()
+        self._moving = self._worker.submit(lambda: work(cancel), done, failed)
+
+    def _advance(self, fraction: float) -> None:
+        self._fraction = fraction  # vem da outra thread: a tela lê no próprio ritmo
+
+    def _show_progress(self) -> None:
+        if self._cancel is None:
+            return
+        text = f"{self.busy} {self._fraction:.0%}"
+        if self._cancel.is_set():
+            text = "Cancelando: os nomes estão voltando…"
+        self.summary.show_message(text, "busy")
+
+    def cancel(self) -> None:
+        if self._cancel is not None:
+            self._cancel.set()
+            self.cancel_button.setEnabled(False)
+            self._show_progress()
+
+    # --- Histórico ---
+
+    def _load_history(self) -> None:
+        def work() -> tuple[Batch | None, str]:
+            return self._journal.last(), self._journal.warning()
+
+        def done(found: tuple[Batch | None, str]) -> None:
+            self.last, warning = found
+            self._show_history()
+            if warning:
+                self.history_status.show_message(warning, "warn")
+            self._refresh()
+
+        def failed(error: Exception) -> None:
+            self.last = None
+            self._show_history()
+            self.history_status.show_message(_explain(error), "error")
+            self._refresh()
+
+        self._worker.submit(work, done, failed)
+
+    def _show_history(self) -> None:
+        batch = self.last
+        self.history_list.setVisible(batch is not None)
+        if batch is None:
+            self.history_text.show_message("Nenhuma renomeação para desfazer.")
+            self.history_list.clear()
+            return
+        folders = sorted({str(entry.folder) for entry in batch.entries})
+        where = names.visible(folders[0])
+        if len(folders) > 1:
+            where += f" e mais {_number(len(folders) - 1)}"
+        self.history_text.show_message(
+            f"Última renomeação: {_when(batch)}, {_files(len(batch.entries))} em {where}."
+        )
+        self.history_list.setPlainText(
+            "\n".join(
+                f"{names.visible(entry.old)}  →  {names.visible(entry.new)}"
+                for entry in batch.entries
+            )
+        )
+
+    def forget(self) -> None:
+        if self._locked() or not dialogs.confirm(
+            self,
+            "Apagar histórico",
+            "Os nomes antigos guardados serão apagados, e as renomeações já feitas não poderão "
+            "mais ser desfeitas. Nenhum arquivo é alterado.",
+            "Apagar",
+        ):
+            return
+
+        def done(_: None) -> None:
+            self._set_busy("")
+            self.possible_button.hide()
+            self.history_status.show_message("Histórico apagado.", "ok")
+            self._load_history()
+
+        def failed(error: Exception) -> None:
+            self._set_busy("")
+            self.history_status.show_message(_explain(error), "error")
+
+        self._set_busy("Apagando o histórico…")
+        self._worker.submit(self._journal.clear, done, failed)
+
     # --- Estado da tela ---
 
     def _locked(self) -> bool:
@@ -381,8 +628,27 @@ class RenamePage(ToolPage):
         ):
             widget.setEnabled(free and bool(lines))
         self.leave_button.setEnabled(free and any(line.blocked for line in lines))
+        reason = self._why_not()
+        self.rename_button.setEnabled(free and not reason)
+        changes = self.plan.changes if self.plan else 0
+        self.rename_button.setText(f"Renomear {_files(changes)}" if changes else "Renomear")
+        self.why.setText(reason)
+        self.why.setVisible(free and bool(reason) and bool(lines))
+        self.undo_button.setEnabled(free and self.last is not None)
+        self.possible_button.setEnabled(free and self.last is not None)
+        self.forget_button.setEnabled(free and self.last is not None)
         self.summary.show_message(*self._summary())
         self._show_detail()
+
+    def _why_not(self) -> str:
+        """Por que ainda não dá para renomear, ou ``""``."""
+        if self.plan is None:
+            return "Espere a conferência dos nomes."
+        blocked = sum(found.status == plan.BLOCKED for found in self.plan.rows)
+        if blocked:
+            what = "Um arquivo tem" if blocked == 1 else f"{_number(blocked)} arquivos têm"
+            return f"{what} problema. Corrija o nome ou desmarque a linha para renomear os outros."
+        return "" if self.plan.changes else "Nenhum nome vai mudar."
 
     def _summary(self) -> tuple[str, str]:
         lines = self.names.lines
@@ -414,4 +680,12 @@ class RenamePage(ToolPage):
         self.detail.show_message(text)
 
     def shutdown(self) -> None:
+        """Se estiver renomeando, espera os nomes voltarem ou o lote terminar."""
+        self._unsubscribe()
+        self._timer.stop()
+        if self._cancel is not None:
+            self._cancel.set()
         self._worker.close()
+        if self._moving is not None and not self._moving.cancelled():
+            # Passado o prazo, a thread segue, e o lote já anotado aparece como interrompido.
+            futures.wait([self._moving], _CLOSING)

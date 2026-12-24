@@ -1,13 +1,17 @@
+import threading
+
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QAbstractItemModelTester
 
+from featherbox_kit.data import JsonData
+from featherbox_kit.qt import dialogs
 from featherbox_kit.qt.host import StandaloneContext
 
-from .. import cloud
+from .. import apply, cloud, journal
 from ..table import CURRENT, EXTENSION, FOLDER, NEW, STATE, USE
 from ..ui import RenamePage
-from .test_apply import born, write
+from .test_apply import before_step, born, write
 
 
 @pytest.fixture(autouse=True)
@@ -36,10 +40,8 @@ def open_page(qtbot):
 
 
 def settle(qtbot, page):
-    """Espera a leitura e a conferência."""
-    qtbot.waitUntil(
-        lambda: not page.busy and page.plan is not None or not page.sources, timeout=9000
-    )
+    """Espera o que roda fora da tela, inclusive o que um resultado pediu em seguida."""
+    qtbot.waitUntil(lambda: page._worker.waiting == 0, timeout=20_000)
 
 
 def add(qtbot, page, *paths):
@@ -184,3 +186,259 @@ def test_changes_during_the_check_are_checked_again(qtbot, open_page, folder):
     assert page.plan is None
     settle(qtbot, page)
     assert page.plan.changes == 30
+
+
+# -- renomear e desfazer ----------------------------------------------------
+
+
+@pytest.fixture
+def book(tmp_path):
+    return JsonData(tmp_path / "historico.json")
+
+
+def ready(qtbot, page, folder, prefix="n "):
+    """Uma prévia pronta, com o prefixo em todos os arquivos."""
+    add(qtbot, page, folder)
+    page.prefix.setText(prefix)
+    page.rules_button.click()
+    settle(qtbot, page)
+    assert page.plan.ready
+
+
+def test_rename_and_undo(qtbot, open_page, folder, book):
+    write(folder, "a.txt", "b.txt")
+    page = open_page(book)
+    assert not page.rename_button.isEnabled() and not page.undo_button.isEnabled()
+    ready(qtbot, page, folder)
+    assert born(folder) == {"a.txt": "a.txt", "b.txt": "b.txt"}
+    assert page.rename_button.text() == "Renomear 2 arquivos"
+    page.rename_button.click()
+    assert not page.rename_button.isEnabled() and not page.cancel_button.isHidden()
+    assert page.names.locked
+    settle(qtbot, page)
+    assert born(folder) == {"n a.txt": "a.txt", "n b.txt": "b.txt"}
+    assert page.status.text() == "2 arquivos renomeados." and page.cancel_button.isHidden()
+    assert set(shown(page, CURRENT)) == {"n a.txt", "n b.txt"} and page.plan.changes == 0
+    assert "2 arquivos em" in page.history_text.text()
+    assert "a.txt  →  n a.txt" in page.history_list.toPlainText()
+    page.undo_button.click()
+    settle(qtbot, page)
+    assert born(folder) == {"a.txt": "a.txt", "b.txt": "b.txt"}
+    assert "voltaram ao nome original" in page.history_status.text()
+    assert not page.undo_button.isEnabled()
+
+
+def test_undo_after_closing_and_opening_again(qtbot, open_page, folder, book):
+    write(folder, "a.txt")
+    page = open_page(book)
+    ready(qtbot, page, folder)
+    page.rename_button.click()
+    settle(qtbot, page)
+    page.shutdown()
+    again = open_page(book)
+    assert born(folder) == {"n a.txt": "a.txt"}  # abrir não desfaz nada
+    again.undo_button.click()
+    settle(qtbot, again)
+    assert born(folder) == {"a.txt": "a.txt"}
+
+
+def test_files_chosen_one_by_one_stay_in_the_list(qtbot, open_page, folder):
+    write(folder, "a.txt", "b.txt", "c.txt")
+    page = open_page()
+    add(qtbot, page, folder / "a.txt", folder / "b.txt")
+    type_name(qtbot, page, "a.txt", "b")  # troca de nomes entre os dois
+    type_name(qtbot, page, "b.txt", "a")
+    page.rename_button.click()
+    settle(qtbot, page)
+    assert born(folder) == {"a.txt": "b.txt", "b.txt": "a.txt", "c.txt": "c.txt"}
+    assert set(shown(page, CURRENT)) == {"a.txt", "b.txt"} and page.plan.changes == 0
+    page.undo_button.click()
+    settle(qtbot, page)
+    assert born(folder) == {name: name for name in ("a.txt", "b.txt", "c.txt")}
+
+
+def test_a_blocked_line_says_why_and_blocks_the_button(qtbot, open_page, folder):
+    write(folder, "a.txt", "b.txt")
+    page = open_page()
+    add(qtbot, page, folder)
+    assert page.why.text() == "Nenhum nome vai mudar."
+    type_name(qtbot, page, "a.txt", "NUL")
+    type_name(qtbot, page, "b.txt", "novo")
+    assert not page.rename_button.isEnabled() and "Um arquivo tem problema" in page.why.text()
+    page.rename()  # nem por fora do botão
+    assert not page.busy
+    tick(qtbot, page, "a.txt", False)
+    assert page.rename_button.isEnabled() and page.why.isHidden()
+    page.rename_button.click()
+    settle(qtbot, page)
+    assert born(folder) == {"a.txt": "a.txt", "novo.txt": "b.txt"}
+
+
+@pytest.mark.parametrize("what", ["editado", "ocupado", "sumiu"])
+def test_a_folder_that_changed_gets_a_new_preview(qtbot, open_page, folder, what):
+    write(folder, "a.txt", "b.txt")
+    page = open_page()
+    ready(qtbot, page, folder)
+    if what == "editado":
+        (folder / "a.txt").write_text("nasci a.txt e cresci", encoding="utf-8")
+    elif what == "ocupado":
+        write(folder, "n a.txt")
+    else:
+        (folder / "a.txt").unlink()
+    before = born(folder)
+    page.rename_button.click()
+    settle(qtbot, page)
+    assert born(folder) == before and "Nada foi renomeado" in page.status.text()
+    assert set(shown(page, CURRENT)) == set(before)
+    if what == "ocupado":
+        assert not page.rename_button.isEnabled()
+        return
+    page.rename_button.click()  # o segundo clique vale para a prévia nova
+    settle(qtbot, page)
+    assert set(born(folder)) == {f"n {name}" for name in before}
+
+
+def test_an_occupied_original_name_offers_the_others(qtbot, open_page, folder):
+    write(folder, "a.txt", "b.txt")
+    page = open_page()
+    ready(qtbot, page, folder)
+    page.rename_button.click()
+    settle(qtbot, page)
+    write(folder, "a.txt")
+    page.undo_button.click()
+    settle(qtbot, page)
+    assert "Nada foi desfeito" in page.history_status.text()
+    assert "a.txt: o nome original agora é de" in page.history_status.text()
+    assert not page.possible_button.isHidden()
+    page.possible_button.click()
+    settle(qtbot, page)
+    assert set(born(folder)) == {"a.txt", "n a.txt", "b.txt"}
+
+
+def held_move(monkeypatch):
+    """Segura a segunda troca de nome até ``release``; ``reached`` avisa que ela começou."""
+    reached, release = threading.Event(), threading.Event()
+
+    def wait(source, destination):
+        reached.set()
+        release.wait(20)
+
+    before_step(monkeypatch, 2, wait)
+    return reached, release
+
+
+def test_cancelling_gives_the_names_back(qtbot, open_page, folder, monkeypatch):
+    write(folder, "a.txt", "b.txt")
+    page = open_page()
+    ready(qtbot, page, folder)
+    reached, release = held_move(monkeypatch)
+    page.rename_button.click()
+    qtbot.waitUntil(reached.is_set)
+    page.cancel_button.click()
+    assert "voltando" in page.summary.text() and not page.cancel_button.isEnabled()
+    release.set()
+    settle(qtbot, page)
+    assert born(folder) == {"a.txt": "a.txt", "b.txt": "b.txt"}
+    assert "Cancelado. Nenhum nome mudou." in page.status.text()
+    assert page.plan.ready and not page.undo_button.isEnabled()
+
+
+def test_closing_in_the_middle_waits_for_the_names(qtbot, open_page, folder, book, monkeypatch):
+    write(folder, "a.txt", "b.txt")
+    page = open_page(book)
+    ready(qtbot, page, folder)
+    reached, release = held_move(monkeypatch)
+    page.rename_button.click()
+    qtbot.waitUntil(reached.is_set)
+    threading.Timer(0.3, release.set).start()
+    page.shutdown()
+    assert born(folder) == {"a.txt": "a.txt", "b.txt": "b.txt"}
+    assert journal.Journal(book).batches() == []
+
+
+def test_the_screen_answers_while_renaming(qtbot, open_page, folder, monkeypatch):
+    write(folder, "a.txt", "b.txt")
+    page = open_page()
+    ready(qtbot, page, folder)
+    reached, release = held_move(monkeypatch)
+    page.rename_button.click()
+    qtbot.waitUntil(lambda: reached.is_set() and "25%" in page.summary.text())
+    page.add_paths([folder])
+    page.undo(page.last)
+    assert page.busy == "Renomeando…"
+    release.set()
+    settle(qtbot, page)
+    assert set(born(folder)) == {"n a.txt", "n b.txt"}
+
+
+def test_an_unexpected_failure_shows_only_its_type(qtbot, open_page, folder, monkeypatch, caplog):
+    write(folder, "a.txt")
+    page = open_page()
+    ready(qtbot, page, folder)
+
+    def broken(*args, **options):
+        raise ValueError("a.txt é segredo")
+
+    monkeypatch.setattr(apply, "rename", broken)
+    page.rename_button.click()
+    settle(qtbot, page)
+    assert "ValueError" in page.status.text() and "segredo" not in page.status.text()
+    assert "segredo" not in caplog.text and "a.txt" not in caplog.text
+
+
+def test_forgetting_asks_first(qtbot, open_page, folder, monkeypatch):
+    write(folder, "a.txt")
+    page = open_page()
+    ready(qtbot, page, folder)
+    page.rename_button.click()
+    settle(qtbot, page)
+    answers = [False, True]
+    monkeypatch.setattr(dialogs, "confirm", lambda *_: answers.pop(0))
+    page.forget_button.click()
+    settle(qtbot, page)
+    assert page.last is not None
+    page.forget_button.click()
+    settle(qtbot, page)
+    assert page.last is None and page.history_list.isHidden()
+    assert born(folder) == {"n a.txt": "a.txt"}
+
+
+def test_a_restored_backup_reloads_the_history(qtbot, open_page, folder, book, tmp_path):
+    write(folder, "a.txt")
+    page = open_page(book)
+    ready(qtbot, page, folder)
+    page.rename_button.click()
+    settle(qtbot, page)
+    book.path.unlink()
+    page.ctx.data_restored.emit()
+    settle(qtbot, page)
+    assert page.last is None and born(folder) == {"n a.txt": "a.txt"}
+
+
+def test_an_unreadable_history_is_said_and_nothing_is_renamed(qtbot, open_page, folder, book):
+    write(folder, "a.txt")
+    book.path.write_text("{", encoding="utf-8")
+    page = open_page(book)
+    assert "ilegível" in page.history_status.text()
+    ready(qtbot, page, folder)
+    page.rename_button.click()
+    settle(qtbot, page)
+    assert born(folder) == {"a.txt": "a.txt"} and "ilegível" in page.status.text()
+
+
+def test_the_history_file_is_not_renamed(qtbot, open_page, folder):
+    data = JsonData(folder / "historico.json")
+    data.set("x", 1)
+    page = open_page(data)
+    ready(qtbot, page, folder)
+    page.rename_button.click()
+    settle(qtbot, page)
+    assert "histórico está entre os arquivos" in page.status.text() and data.path.exists()
+
+
+def test_the_screen_says_what_happens_to_the_files(open_page):
+    from PySide6.QtWidgets import QLabel
+
+    texts = " ".join(label.text() for label in open_page().findChildren(QLabel))
+    assert "os outros programas não conseguem abrir estes arquivos" in texts
+    assert "ao fechar esta janela, não dá mais para desfazer" in texts
