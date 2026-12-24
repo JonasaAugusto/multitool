@@ -50,8 +50,8 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
         # Antes do envio, para não gastar tokens com um resultado que não poderia ser gravado.
         cli.check_output(args)
         text = cli.read_text(args.arquivo)
-        messages = logic.build_messages(text, args.destino, args.idioma)
-        result = asyncio.run(logic.improve(client_or_env(client), args.modelo, messages))
+        request = logic.build_request(text, args.destino, args.idioma)
+        result = asyncio.run(logic.improve(client_or_env(client), args.modelo, request))
         cli.write_output(args, f"{result.prompt}\n")
         if args.notas and (notes := logic.render_notes(result)):
             print(notes, file=sys.stderr)

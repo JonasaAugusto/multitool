@@ -76,7 +76,7 @@ class PromptAssistantPage(ToolPage):
         if self.task is not None and not self.task.done():
             return
         try:
-            messages = logic.build_messages(
+            request = logic.build_request(
                 self.request.toPlainText(),
                 self.target.currentData(),
                 self.language.currentData(),
@@ -89,7 +89,7 @@ class PromptAssistantPage(ToolPage):
         self._set_busy(True)
         self.status.show_message("Escrevendo o prompt com a DeepSeek…", "busy")
         self.task = self.ctx.run_async(
-            logic.improve(client, self.ctx.ai_model, messages), self._done, self._failed
+            logic.improve(client, self.ctx.ai_model, request), self._done, self._failed
         )
 
     def _done(self, result: logic.Improved) -> None:

@@ -44,9 +44,9 @@ class MinhaIA:
 
 
 async def main():
-    messages = logic.build_messages("quero testes para um formulário", "codigo", "pt")
+    request = logic.build_request("quero testes para um formulário", "codigo", "pt")
     try:
-        result = await logic.improve(MinhaIA(), None, messages)
+        result = await logic.improve(MinhaIA(), None, request)
     except (logic.PromptError, AIError) as error:
         print("A criação do prompt falhou:", error)
         return
@@ -64,7 +64,7 @@ asyncio.run(main())
 Os destinos estão em `logic.TARGETS` e os idiomas, em `logic.LANGUAGES`.
 
 O segundo argumento de `improve` é o nome do modelo; `None` usa o padrão do cliente. Entrada vazia
-ou grande demais levanta `PromptError` já em `build_messages`, antes de qualquer envio. Uma resposta
+ou grande demais levanta `PromptError` já em `build_request`, antes de qualquer envio. Uma resposta
 fora do formato também levanta `PromptError`; falha de conexão, de chave ou do serviço levanta
 `AIError`.
 
@@ -76,7 +76,7 @@ import os
 from featherbox_kit.deepseek import DeepSeekClient
 
 client = DeepSeekClient(lambda: os.environ.get("DEEPSEEK_API_KEY", ""))
-result = await logic.improve(client, None, messages)
+result = await logic.improve(client, None, request)
 ```
 
 Pela linha de comando, com a DeepSeek e a chave na variável de ambiente `DEEPSEEK_API_KEY`:
