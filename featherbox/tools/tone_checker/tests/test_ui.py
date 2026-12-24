@@ -230,3 +230,33 @@ def test_cut_reply_does_not_become_a_result(qtbot, wait):
     page.run(True)
     wait(page.ai.send_now())
     assert page.result_card.isHidden() and page.status.text() and "15" in page.ai.usage.text()
+
+
+def test_new_reply_keeps_what_was_edited_by_hand(page, fake_deepseek, wait):
+    def ask(message, rewrite):
+        page.message.setPlainText(message)
+        fake_deepseek.reply = json.dumps({"tom": "ok", "reescrita": rewrite})
+        page.run(True)
+        task = page.ai.send_now()
+        page.editor.insertPlainText("[durante] ")  # edição com o pedido em andamento
+        wait(task)
+
+    ask("Entrego às 15h.", "Entrego às 16h.")
+    assert page.back_button.isHidden() and page.editor.toPlainText() == "Entrego às 16h."
+    page.editor.setPlainText("minha edição")
+    ask("Outra", "Outra versão")
+    assert page.editor.toPlainText() == "Outra versão" and page.alerts.isHidden()
+    page.editor.setPlainText("segunda edição")
+    page.back_button.click()
+    assert page.editor.toPlainText() == "[durante] minha edição"
+    assert page.original.toPlainText() == "Entrego às 15h." and "saiu 15h" in page.alerts.text()
+    assert not page.back_button.isEnabled() and "Versão 1 de 2" in page.version_label.text()
+    ask("Terceira", "Terceira versão")  # chega com a primeira aberta
+    page.back_button.click()
+    assert page.editor.toPlainText() == "segunda edição"
+    page.back_button.click()
+    assert page.editor.toPlainText() == "[durante] [durante] minha edição"
+    page.next_button.click()
+    page.next_button.click()
+    assert page.editor.toPlainText() == "Terceira versão" and not page.next_button.isEnabled()
+    assert len(fake_deepseek.requests) == 3

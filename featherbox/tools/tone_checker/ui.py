@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from PySide6.QtCore import QEvent, QObject
@@ -43,6 +44,13 @@ def _box(placeholder: str, height: int) -> QPlainTextEdit:
     box.setTabChangesFocus(True)
     box.setMinimumHeight(height)
     return box
+
+
+@dataclass
+class _Version:
+    request: logic.Request
+    result: logic.Review
+    text: str  # como a pessoa deixou na caixa
 
 
 class ToneCheckerPage(ToolPage):
@@ -93,7 +101,14 @@ class ToneCheckerPage(ToolPage):
         actions.body.addWidget(self.ai)
         self.body.addWidget(actions)
 
+        self.versions: list[_Version] = []  # só enquanto a tela está aberta
+        self.current = 0
         self.result_card = Card("Resultado")
+        self.back_button = button("Voltar à versão anterior")
+        self.back_button.clicked.connect(lambda: self.open_version(self.current - 1))
+        self.next_button = button("Ir para a versão seguinte")
+        self.next_button.clicked.connect(lambda: self.open_version(self.current + 1))
+        self.version_label = muted("")
         self.verdict = StatusLabel()
         self.analysis = muted("")
         self.original_title = muted("Sua mensagem original, para comparar:")
@@ -118,6 +133,8 @@ class ToneCheckerPage(ToolPage):
         ):
             self.result_card.body.addWidget(widget)
         self.result_card.body.addLayout(row(copy))
+        self.result_card.body.addWidget(self.version_label)
+        self.result_card.body.addLayout(row(self.back_button, self.next_button))
         self.result_card.hide()
         self.body.addWidget(self.result_card)
         self.body.addStretch(1)
@@ -191,6 +208,28 @@ class ToneCheckerPage(ToolPage):
 
     def _show(self, request: logic.Request, result: logic.Review) -> None:
         self.ai.show_usage(result.usage, result.model)
+        self._keep_edits()
+        self.versions.append(_Version(request, result, result.text))
+        self._display(len(self.versions) - 1)
+        if result.alerts:
+            self.status.show_message("Concluído, com avisos para conferir no resultado.", "warn")
+        else:
+            self.status.show_message("Concluído.", "ok")
+
+    def _keep_edits(self) -> None:
+        if self.versions:
+            self.versions[self.current].text = self.editor.toPlainText()
+
+    def open_version(self, index: int) -> None:
+        """Mostra outra resposta já recebida, com o texto como a pessoa o deixou."""
+        if 0 <= index < len(self.versions):
+            self._keep_edits()
+            self._display(index)
+
+    def _display(self, index: int) -> None:
+        self.current = index
+        version = self.versions[index]
+        request, result = version.request, version.result
         self.verdict.show_message(logic.TONES[result.tone], _LEVELS[result.tone])
         self.analysis.setText(logic.render_analysis(result))
         self.editor_title.setText(
@@ -198,7 +237,7 @@ class ToneCheckerPage(ToolPage):
             if result.rewritten
             else "Sua mensagem original (ajuste à vontade antes de usar):"
         )
-        self.editor.setPlainText(result.text)
+        self.editor.setPlainText(version.text)
         self.original.setPlainText(request.original)
         self.original_title.setVisible(result.rewritten)
         self.original.setVisible(result.rewritten)
@@ -206,11 +245,16 @@ class ToneCheckerPage(ToolPage):
             f"Confira antes de usar:\n{logic.render_alerts(result)}" if result.alerts else "",
             "warn",
         )
+        count = len(self.versions)
+        self.version_label.setText(
+            f"Versão {index + 1} de {count}. Todas, com as suas edições, somem ao fechar a tela."
+        )
+        self.version_label.setVisible(count > 1)
+        self.back_button.setVisible(count > 1)
+        self.next_button.setVisible(count > 1)
+        self.back_button.setEnabled(index > 0)
+        self.next_button.setEnabled(index < count - 1)
         self.result_card.show()
-        if result.alerts:
-            self.status.show_message("Concluído, com avisos para conferir no resultado.", "warn")
-        else:
-            self.status.show_message("Concluído.", "ok")
 
 
 if __name__ == "__main__":
