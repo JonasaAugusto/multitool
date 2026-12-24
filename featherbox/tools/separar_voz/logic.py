@@ -9,6 +9,7 @@ As funções bloqueiam: chame fora da thread da interface.
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 import re
 import secrets
@@ -17,8 +18,9 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from featherbox_kit.download import DownloadCancelled, ModelError
 from featherbox_kit.files import (
@@ -32,7 +34,8 @@ from featherbox_kit.files import (
 from featherbox_kit.inference import default_threads
 from featherbox_kit.processes import ProcessCancelled, ProcessError, run_process
 
-from . import audio, catalog, worker
+from . import audio, blocks, catalog, worker
+from .engine import RATE, Layout
 
 QUALITY_NOTE = (
     "Pode sobrar um pouco de voz no instrumental, ou de instrumento na voz. Coros, eco e vozes com "
@@ -80,6 +83,8 @@ class Separated:
     song: audio.Song
     vocals: Path  # voz crua, do tamanho da música
     seconds: float  # quanto demorou, da leitura ao fim
+    block_seconds: float  # tempo médio de cada bloco, com o modelo já aberto
+    layout: Layout
 
 
 @contextlib.contextmanager
@@ -192,11 +197,13 @@ def separate(
                 "destination": vocals,
                 "samples": song.samples,
                 "threads": threads or default_threads(),
+                "target": target,
             }
+            follower = _Follower(status)
             run_process(
-                target,
+                _run,
                 task,
-                on_message=lambda _kind, value: _follow(status, *value),
+                on_message=follower,
                 cancel=cancel,
                 name="separação de voz",
             )
@@ -206,13 +213,57 @@ def separate(
                 with contextlib.suppress(OSError):  # o erro original vale mais que este
                     file.unlink(missing_ok=True)
         raise
-    return Separated(song, vocals, time.monotonic() - began)
+    seconds = time.monotonic() - began
+    return Separated(song, vocals, seconds, follower.block_seconds, follower.layout)
 
 
-def _follow(status: Status, ready: int, total: int) -> None:
-    if ready == 0:  # o modelo já está aberto
-        status.start("Separando a voz")
-    status.block, status.blocks, status.fraction = ready, total, ready / total
+def _run(messages: Any, task: dict[str, Any]) -> None:
+    """No outro processo: executa ``target`` e conta também o tamanho dos blocos do motor.
+
+    Só o motor aberto sabe esse tamanho, e ``estimate`` precisa dele.
+    """
+    model = task["model"]
+
+    def load(path: Path) -> Any:
+        engine = model.load(path)
+        messages.put(("layout", engine.layout))
+        return engine
+
+    task["target"](messages, task | {"model": replace(model, load=load)})
+
+
+class _Follower:
+    """Recebe as mensagens do outro processo e mede o tempo dos blocos."""
+
+    layout: Layout
+
+    def __init__(self, status: Status) -> None:
+        self.block_seconds = 0.0
+        self._status, self._opened = status, 0.0
+
+    def __call__(self, kind: str, value: Any) -> None:
+        if kind == "layout":
+            self.layout = value
+            return
+        status, (ready, total) = self._status, value
+        now = time.monotonic()
+        if ready == 0:  # o modelo já está aberto
+            status.start("Separando a voz")
+            self._opened = now
+        else:
+            self.block_seconds = (now - self._opened) / ready
+        status.block, status.blocks, status.fraction = ready, total, ready / total
+        if ready >= 2:  # um bloco só ainda diz pouco
+            status.remaining = self.block_seconds * (total - ready)
+
+
+def estimate(result: Separated, total_seconds: float) -> float:
+    """Quantos segundos levaria separar ``total_seconds`` de música, a partir de um trecho.
+
+    Conta os blocos: num trecho curto, a sobreposição das pontas pesa mais que na música inteira. A
+    leitura, a abertura do modelo e a gravação ficam de fora.
+    """
+    return result.block_seconds * blocks.count(math.ceil(total_seconds * RATE), result.layout)
 
 
 def default_models_dir(env: Mapping[str, str] | None = None) -> Path:

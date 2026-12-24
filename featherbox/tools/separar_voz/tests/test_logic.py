@@ -156,6 +156,31 @@ def test_half_of_the_volume_is_the_voice(no_ffmpeg, source, work, models):
     assert status.seen[-1] == ("Separando a voz", 1.0)
 
 
+def test_estimates_count_blocks(monkeypatch, no_ffmpeg, source, work, models):
+    """Com um relógio que anda 3 s por bloco, o tempo restante aparece no segundo e zera no fim."""
+    clock, remaining = [0.0], []
+    monkeypatch.setattr(logic.time, "monotonic", lambda: clock[0])
+
+    class Timed(logic.Status):
+        def __setattr__(self, name, value):
+            super().__setattr__(name, value)
+            if name == "fraction" and self.stage == "Separando a voz":
+                clock[0] += 3
+            if name == "remaining" and value is not None:
+                remaining.append((self.block, value))
+
+    result = logic.separate(source, work, models_dir=models, status=Timed())
+    total = count(RATE, fake_engine.LAYOUT)
+    # O relógio anda também no aviso de zero blocos: por isso a média não é 3 exatos.
+    per_block = result.block_seconds
+    assert [block for block, _ in remaining] == list(range(2, total + 1))
+    assert all(value >= 0 for _, value in remaining) and remaining[-1][1] == 0
+    assert logic.estimate(result, 1) == pytest.approx(per_block * total)
+    minute = logic.estimate(result, 60)
+    assert minute == pytest.approx(per_block * count(60 * RATE, fake_engine.LAYOUT))
+    assert minute < 60 * logic.estimate(result, 1)  # as pontas só contam uma vez
+
+
 @needs_ffmpeg
 def test_real_reading_and_real_process(source, work, models):
     before = source.read_bytes()
@@ -163,6 +188,7 @@ def test_real_reading_and_real_process(source, work, models):
     assert result.song.excerpt and result.song.samples == RATE // 2
     np.testing.assert_allclose(raw(result.vocals), raw(result.song.path) / 2, rtol=0, atol=1e-6)
     assert source.read_bytes() == before
+    assert result.layout == fake_engine.LAYOUT and 0 < result.block_seconds < result.seconds
 
 
 def test_three_things_that_may_be_missing(monkeypatch, source, work, models, tmp_path):
