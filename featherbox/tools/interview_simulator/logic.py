@@ -5,6 +5,7 @@ from __future__ import annotations
 import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -19,6 +20,7 @@ MAX_ANSWER_CHARS = 4_000
 MAX_ANSWERS = 30
 EFFORT = "high"  # só nas avaliações; a primeira pergunta não avalia nada
 MAX_SCORE = 10
+RECORD_VERSION = 1
 
 CRITERIA = (
     ("clareza", "Clareza"),
@@ -106,6 +108,25 @@ class Summary:
     usage: Usage = Usage()
     scores: tuple[Score, ...] = ()
     warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Exchange:
+    """Uma pergunta respondida e o que a IA achou da resposta."""
+
+    question: str
+    answer: str
+    feedback: str
+    scores: tuple[Score, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SavedInterview:
+    theme: str
+    when: datetime  # início, com fuso
+    exchanges: tuple[Exchange, ...]
+    summary: Summary | None  # None: parou antes da avaliação final
 
 
 def parse_scores(data: Any, answers: Sequence[str]) -> tuple[tuple[Score, ...], tuple[str, ...]]:
@@ -234,13 +255,16 @@ class Interview:
             {"role": "system", "content": _SYSTEM.format(nonce=self.isolation.nonce)},
             {"role": "user", "content": opening},
         ]
-        self.replies: list[str] = []  # respostas do candidato que a IA avaliou
+        self.theme = theme
+        self.question = ""  # a que espera resposta
+        self.exchanges: list[Exchange] = []
+        self.started_at: datetime | None = None
         self.started = False
         self.finished = False
 
     @property
     def answers(self) -> int:
-        return len(self.replies)
+        return len(self.exchanges)
 
     # -- o que será enviado -------------------------------------------------
     def start_request(self) -> Request:
@@ -292,6 +316,8 @@ class Interview:
         reply = await client.chat(self.start_request().messages, model=model, json_mode=True)
         turn = self._read(reply, lambda data: parse_turn(data, first=True))
         self._remember(reply, "pergunta")
+        self.question = turn.question
+        self.started_at = datetime.now().astimezone()
         self.started = True
         return turn
 
@@ -305,12 +331,16 @@ class Interview:
         self._add("resposta", protected.text)
         self.protected.append(protected)
         self._remember(reply, "feedback", "pergunta")
-        self.replies.append(answer)
+        self.exchanges.append(
+            Exchange(self.question, answer, turn.feedback, turn.scores, turn.warnings)
+        )
+        self.question = turn.question
         return turn
 
     async def finish(self, client: AIClient, model: str | None) -> Summary:
         reply = await self._evaluate(client, model, self.finish_request())
-        summary = self._read(reply, lambda data: parse_summary(data, self.replies))
+        answers = [exchange.answer for exchange in self.exchanges]
+        summary = self._read(reply, lambda data: parse_summary(data, answers))
         self.finished = True
         return summary
 
@@ -342,6 +372,119 @@ class Interview:
         self.history = [*self.history, {"role": "user", "content": block}]
 
 
+# -- registro para guardar ------------------------------------------------------
+def to_record(interview: Interview, summary: Summary | None) -> dict[str, Any]:
+    """O que o histórico guarda, em JSON. O contexto fica de fora; ``summary`` None é incompleta."""
+    if not interview.exchanges:
+        raise InputError("Responda ao menos uma pergunta antes de guardar.")
+    return {
+        "versao": RECORD_VERSION,
+        "tema": interview.theme,
+        "data": interview.started_at.isoformat(timespec="seconds"),
+        "perguntas": [
+            {
+                "pergunta": item.question,
+                "resposta": item.answer,
+                "comentario": item.feedback,
+                **_opinion_record(item),
+            }
+            for item in interview.exchanges
+        ],
+        "avaliacao": summary
+        and {
+            "resumo": summary.overview,
+            "pontos_fortes": list(summary.strengths),
+            "melhorias": list(summary.improvements),
+            **_opinion_record(summary),
+        },
+    }
+
+
+def _opinion_record(source: Exchange | Summary) -> dict[str, Any]:
+    notes = [
+        {
+            "criterio": score.criterion,
+            "nota": score.value,
+            "motivo": score.reason,
+            "trecho": score.quote,
+            "conferido": score.quote_ok,
+        }
+        for score in source.scores
+    ]
+    return {"notas": notes, "avisos": list(source.warnings)}
+
+
+def from_record(value: Any) -> SavedInterview | None:
+    """Lê um registro guardado; None se for de outra versão ou estiver incompleto ou alterado."""
+    try:
+        return _read_record(value)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _read_record(value: Any) -> SavedInterview:
+    version = value["versao"]
+    when = datetime.fromisoformat(value["data"])
+    if type(version) is not int or version != RECORD_VERSION or when.tzinfo is None:
+        raise ValueError("registro de outra versão ou sem fuso")
+    exchanges = tuple(
+        Exchange(
+            _expect(item["pergunta"], str),
+            _expect(item["resposta"], str),
+            _expect(item["comentario"], str),
+            *_read_opinion(item),
+        )
+        for item in _expect(value["perguntas"], list)
+    )
+    if not exchanges:
+        raise ValueError("registro sem perguntas")
+    final = value["avaliacao"]
+    summary = None
+    if final is not None:
+        scores, warnings = _read_opinion(final)
+        summary = Summary(
+            _expect(final["resumo"], str),
+            _expect_texts(final["pontos_fortes"]),
+            _expect_texts(final["melhorias"]),
+            scores=scores,
+            warnings=warnings,
+        )
+    return SavedInterview(_expect(value["tema"], str), when, exchanges, summary)
+
+
+def _read_opinion(value: Any) -> tuple[tuple[Score, ...], tuple[str, ...]]:
+    scores = tuple(
+        Score(
+            _expect(item["criterio"], str),
+            item["nota"],
+            _expect(item["motivo"], str),
+            _expect(item["trecho"], str),
+            _expect(item["conferido"], bool),
+        )
+        for item in _expect(value["notas"], list)
+    )
+    if [score.criterion for score in scores] != list(LABELS):
+        raise ValueError("critérios diferentes dos atuais")
+    if any(score.value is not None and not _is_saved_value(score.value) for score in scores):
+        raise ValueError("nota fora da escala")
+    return scores, _expect_texts(value["avisos"])
+
+
+def _is_saved_value(value: Any) -> bool:
+    return type(value) is int and 0 <= value <= MAX_SCORE
+
+
+def _expect[T](value: Any, kind: type[T]) -> T:
+    if not isinstance(value, kind):
+        raise TypeError("campo de outro tipo")
+    return value
+
+
+def _expect_texts(value: Any) -> tuple[str, ...]:
+    return tuple(_expect(item, str) for item in _expect(value, list))
+
+
+# -- texto ----------------------------------------------------------------------
 def render_scores(scores: Sequence[Score]) -> str:
     """Notas com motivo e trecho; a média vem sempre junto do aviso de que é opinião."""
     if not scores:
@@ -379,4 +522,17 @@ def render_summary(summary: Summary) -> str:
             out += ["", f"{title}:", *(f"• {item}" for item in items)]
     if summary.scores:
         out += ["", "Notas:", render_scores(summary.scores)]
+    return "\n".join(out)
+
+
+def render_saved(saved: SavedInterview) -> str:
+    """A entrevista guardada, como texto puro."""
+    state = "" if saved.summary else " (incompleta: parou antes da avaliação final)"
+    out = [f"{saved.theme}{state}", f"{saved.when:%d/%m/%Y %H:%M}"]
+    for item in saved.exchanges:
+        out += ["", f"Entrevistador:\n{item.question}", "", f"Você:\n{item.answer}"]
+        out += ["", f"Feedback:\n{item.feedback}"]
+        out += ["", f"Notas:\n{render_scores(item.scores)}"]
+    if saved.summary:
+        out += ["", f"Avaliação final:\n{render_summary(saved.summary)}"]
     return "\n".join(out)
