@@ -9,6 +9,7 @@ import pytest
 
 from featherbox.core.context import create_services
 from featherbox.core.crypto import Cipher, DpapiProtector, derive_key
+from featherbox.core.tooldata import ToolData
 from featherbox.services import gdrive
 from featherbox.services.backup import AutoBackup, BackupError, BackupManager, WrongPasswordError
 
@@ -246,13 +247,24 @@ def test_restore_rejects_hostile_zip(services, data):
             b'{"settings": {}, "tool_data": [["t", "c", "i", 1, 1' + b"0" * 400 + b", 1]]}",
             id="data-enorme",
         ),
+        pytest.param(
+            b'{"settings": {}, "tool_data": [["t", "c", "i", {"a": "\\ud800"}, 1, 1]]}',
+            id="texto-impossivel-de-gravar",
+        ),
+        pytest.param(
+            b'{"settings": {}, "tool_data": [["t", "c", "\\udfff", 1, 1, 1]]}',
+            id="identificador-impossivel-de-gravar",
+        ),
     ],
 )
 def test_restore_rejects_hostile_content(services, plain):
+    kept = ToolData(services.db, services.cipher, "minha")
+    kept.set("nota", "fica")
     key = derive_key(PASSWORD, b"\x00\x00\x00", n=N)
     data = _zip(_kdf_manifest(str(N)), Cipher(key).encrypt_bytes(plain))
     with pytest.raises(BackupError, match="inválido"):
         BackupManager(services).restore(data, PASSWORD)
+    assert kept.get("nota") == "fica"
 
 
 def test_automatic_backup_keeps_remote_file_from_another_computer(make_services):
