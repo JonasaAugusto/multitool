@@ -1,5 +1,7 @@
 """Abre o executável longe da tela do usuário e vigia o que ele faz. Só Windows, sem dependências.
 
+    python scripts/executavel.py provar Featherbox.exe --saida PASTA [--modelos PASTA]
+
 O programa roda em outra área de trabalho do Windows, criada aqui e nunca mostrada, com pastas de
 dados novas e sem as chaves do ambiente. Ele e tudo o que abrir ficam presos a um grupo de
 processos que termina junto com este script: nenhum outro processo do computador é encerrado.
@@ -7,11 +9,14 @@ processos que termina junto com este script: nenhum outro processo do computador
 
 from __future__ import annotations
 
+import argparse
 import ctypes
+import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -381,19 +386,19 @@ class Watcher:
         for pid in pids:
             if self.names.get(pid, "?") == "?":
                 self.names[pid] = _process_name(pid)
-        for window, pid in visible_windows(self.running.desktop):
-            self._note(window, pid, on_user_desktop=False)
         for window, pid in visible_windows(self._current):
             if pid in pids:
                 self._note(window, pid, on_user_desktop=True)
                 self.running.end()
-                raise RunError("O programa abriu uma janela na tela do usuário e foi encerrado.")
+                return
             if window not in self._seen:
                 self._seen.add(window)
                 # Um console aberto por um filho pode ir parar no Terminal, que é outro processo e
                 # usa a tela do usuário. Das outras janelas dele, nada é lido.
                 if _window_text("GetClassNameW", window) in _CONSOLES:
                     self._note(window, pid, on_user_desktop=True)
+        for window, pid in visible_windows(self.running.desktop):
+            self._note(window, pid, on_user_desktop=False)
 
     def _note(self, window: int, pid: int, *, on_user_desktop: bool) -> None:
         if (window, pid) in self.windows:
@@ -442,7 +447,9 @@ class Watcher:
         found = []
         for window in self.windows.values():
             who = f"{window.process} ({window.pid})"
-            if window.on_user_desktop:
+            if window.on_user_desktop and window.pid in self.names:
+                found.append(f"{who} abriu uma janela na tela do usuário e foi encerrado.")
+            elif window.on_user_desktop:
                 found.append(f"Surgiu um terminal na tela do usuário durante a prova: {who}.")
             elif window.kind in _CONSOLES:
                 found.append(f"Janela de console aberta por {who}.")
@@ -475,3 +482,141 @@ class Watcher:
             },
             "problemas": self.problems(),
         }
+
+
+# -- provar --------------------------------------------------------------------
+_MODELS = "FEATHERBOX_TESTE_MODELOS"
+_WHISPER = "FEATHERBOX_TEST_WHISPER_MODEL"
+_AUDIO = "FEATHERBOX_TEST_WHISPER_AUDIO"
+
+
+def _command(program: Path) -> list[str]:
+    if not program.is_file():
+        raise RunError(f"{program} não existe.")
+    return [str(program.resolve())]
+
+
+def _model_variables(models: Path | None, audio: Path | None) -> dict[str, str]:
+    """As opções valem mais que o ambiente. Só caminhos: nada é baixado."""
+    found = {name: os.environ[name] for name in (_MODELS, _WHISPER, _AUDIO) if os.environ.get(name)}
+    if models:
+        if not models.is_dir():
+            raise RunError(f"A pasta de modelos {models} não existe.")
+        found[_MODELS] = str(models.resolve())
+        whisper = models.resolve() / "transcricao" / "large-v3"
+        if (whisper / "model.bin").is_file():
+            found[_WHISPER] = str(whisper)
+    if audio:
+        if not audio.is_file():
+            raise RunError(f"O áudio {audio} não existe.")
+        found[_AUDIO] = str(audio.resolve())
+    for path in found.values():
+        refuse_real_data(Path(path))
+    return found
+
+
+def _read_report(file: Path) -> tuple[dict[str, Any] | None, list[str]]:
+    try:
+        report = json.loads(file.read_text("utf-8"))
+    except FileNotFoundError:
+        return None, ["O autoteste não gravou o relatorio.json."]
+    except (OSError, ValueError):
+        return None, ["O relatorio.json do autoteste está ilegível."]
+    if not isinstance(report, dict):
+        return None, ["O relatorio.json do autoteste está ilegível."]
+    if report.get("ok") is True:
+        return report, []
+    steps = report.get("etapas") or {}
+    failed = [name for name, step in steps.items() if not step.get("ok")]
+    return report, [f"O autoteste reprovou: {', '.join(failed) or report.get('erro', '?')}."]
+
+
+def prove(
+    program: Path,
+    output: Path,
+    models: Path | None = None,
+    audio: Path | None = None,
+    limit: float = 900,
+    grace: float = GRACE,
+) -> dict[str, Any]:
+    """Roda o autoteste do executável sob vigia e grava prova.json em ``output``."""
+    command = _command(program)
+    variables = _model_variables(models, audio)
+    refuse_real_data(output)
+    results = output.resolve() / "autoteste"
+    results.mkdir(parents=True, exist_ok=True)
+    (results / "relatorio.json").unlink(missing_ok=True)  # o de uma prova anterior não vale
+    with tempfile.TemporaryDirectory(prefix="fb-exe-", ignore_cleanup_errors=True) as folder:
+        env = isolated_environment(Path(folder), variables)
+        with opened([*command, "--autoteste", str(results)], env, Path(folder)) as running:
+            watcher = Watcher(running)
+            watcher.follow(limit, grace)
+            seconds = time.perf_counter() - running.started
+            code = running.exit_code()
+    seen = watcher.report()
+    report, problems = _read_report(results / "relatorio.json")
+    problems += seen.pop("problemas")
+    if code != 0 and not problems:
+        problems.append(f"O autoteste saiu com o código {code}.")
+    proof = {
+        "aprovado": not problems,
+        "problemas": problems,
+        "executavel": str(program.resolve()),
+        "segundos": round(seconds, 1),
+        "codigo_de_saida": code,
+        **seen,
+        "autoteste": report,
+    }
+    _write_json(output / "prova.json", proof)
+    return proof
+
+
+def _write_json(file: Path, data: dict[str, Any]) -> None:
+    file.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", "utf-8")
+
+
+# -- linha de comando ----------------------------------------------------------
+def _positive(text: str) -> float:
+    value = float(text)
+    if not 0 < value < float("inf"):
+        raise argparse.ArgumentTypeError("use um número maior que zero")
+    return value
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Prova o executável fora da tela do usuário, com dados novos.",
+        epilog="Sai com 0 se tudo passou, 1 se algo reprovou e 2 se nada pôde ser aberto.",
+    )
+    commands = parser.add_subparsers(dest="action", required=True)
+    proving = commands.add_parser("provar", help="roda o autoteste e vigia janelas e processos")
+    proving.add_argument("programa", type=Path, help="o Featherbox.exe a provar")
+    proving.add_argument("--saida", type=Path, required=True, help="pasta do prova.json")
+    proving.add_argument("--modelos", type=Path, help="uma pasta por ferramenta; nada é baixado")
+    proving.add_argument("--audio", type=Path, help="fala em WAV, para as provas de transcrição")
+    proving.add_argument("--limite", type=_positive, default=900, help="segundos (padrão: 900)")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+    options = _parser().parse_args(argv)
+    try:
+        result = prove(
+            options.programa, options.saida, options.modelos, options.audio, options.limite
+        )
+        print(f"{'Aprovado' if result['aprovado'] else 'Reprovado'} em {result['segundos']} s.")
+        file = options.saida / "prova.json"
+    except (RunError, OSError) as error:
+        print(error, file=sys.stderr)
+        return 2
+    for problem in result["problemas"]:
+        print(f"- {problem}")
+    print(f"Detalhes: {file.resolve()}")
+    return 1 if result["problemas"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

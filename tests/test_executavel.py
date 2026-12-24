@@ -274,11 +274,97 @@ def test_stuck_program_is_ended_and_nothing_else(program, env, tmp_path):
         outside.wait()
 
 
-def test_window_on_the_user_desktop_ends_the_program(program, env, tmp_path, monkeypatch):
+def test_window_on_the_user_desktop_ends_the_program(program, env, tmp_path):
     # Nada abre na tela: a área separada é que se passa pela do usuário.
     with executavel.opened(program("window('x'); pump(30)"), env, tmp_path) as running:
         watcher = executavel.Watcher(running)
         watcher._current = running.desktop
-        with pytest.raises(executavel.RunError, match="tela do usuário"):
-            watcher.follow(20)
+        watcher.follow(20)
         assert not running.alive()
+    (problem,) = watcher.problems()
+    assert problem.endswith("abriu uma janela na tela do usuário e foi encerrado.")
+
+
+# -- provar --------------------------------------------------------------------
+@pytest.fixture
+def as_program(monkeypatch):
+    """O "executável" dos testes é um arquivo .py, aberto pelo Python sem console."""
+    original = executavel._command
+    monkeypatch.setattr(executavel, "_command", lambda exe: [PYTHON, *original(exe)])
+
+
+REPORT = """\
+assert sys.argv[1] == "--autoteste"
+out = Path(sys.argv[2])
+seen = {name: value for name, value in os.environ.items() if name.startswith("FEATHERBOX_TEST")}
+def report(ok, **more):
+    data = {"ok": ok, "variaveis": seen, "etapas": {"midia": {"ok": ok}}, **more}
+    (out / "relatorio.json").write_text(json.dumps(data), "utf-8")
+"""
+
+
+def prove(command, tmp_path, *options):
+    code = executavel.main(["provar", command[-1], "--saida", str(tmp_path / "prova"), *options])
+    return code, json.loads((tmp_path / "prova" / "prova.json").read_text("utf-8"))
+
+
+def test_prove_approves_and_passes_the_models(program, tmp_path, as_program, capsys):
+    whisper = tmp_path / "modelos" / "transcricao" / "large-v3"
+    whisper.mkdir(parents=True)
+    (whisper / "model.bin").touch()
+    audio = tmp_path / "fala.wav"
+    audio.touch()
+    command = program(REPORT + "report(True); window('Principal'); pump(0.2)")
+    code, proof = prove(
+        command, tmp_path, "--modelos", str(whisper.parents[1]), "--audio", str(audio)
+    )
+    assert code == 0 and proof["aprovado"] and proof["problemas"] == []
+    assert proof["codigo_de_saida"] == 0 and proof["autoteste"]["ok"]
+    assert [window["titulo"] for window in proof["janelas"]] == ["Principal"]
+    assert proof["autoteste"]["variaveis"] == {
+        "FEATHERBOX_TESTE_MODELOS": str(whisper.parents[1]),
+        "FEATHERBOX_TEST_WHISPER_MODEL": str(whisper),
+        "FEATHERBOX_TEST_WHISPER_AUDIO": str(audio),
+    }
+    assert capsys.readouterr().out.startswith("Aprovado")
+
+
+@pytest.mark.parametrize(
+    ("body", "problem"),
+    [
+        ("report(False); sys.exit(1)", "O autoteste reprovou: midia."),
+        ("report(True); sys.exit(3)", "O autoteste saiu com o código 3."),
+        ("sys.exit(0)", "O autoteste não gravou o relatorio.json."),
+        ("(out / 'relatorio.json').write_text('{')", "O relatorio.json do autoteste está ilegível"),
+        ("report(True); child(REPEATED).wait()", "aberta por outro processo"),
+        ("report(True); pump(60)", "não terminou no prazo"),
+    ],
+)
+def test_prove_rejects(program, tmp_path, as_program, capsys, body, problem):
+    repeated = WINDOW.replace("HERE = Path(__file__).parent\n", "") + "window('De novo'); pump(0.4)"
+    old = tmp_path / "prova" / "autoteste" / "relatorio.json"
+    old.parent.mkdir(parents=True)
+    old.write_text('{"ok": true}', "utf-8")  # sobra de uma prova anterior: não pode valer
+    command = program(f"REPEATED = {repeated!r}\n{REPORT}{body}\n")
+    code, proof = prove(command, tmp_path, "--limite", "2")
+    assert code == 1 and not proof["aprovado"]
+    assert len(proof["problemas"]) == 1 and problem in proof["problemas"][0]
+    assert problem in capsys.readouterr().out
+
+
+def test_prove_refuses_real_folders_and_missing_files(program, tmp_path, as_program, monkeypatch):
+    local = tmp_path / "local-inventado"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    command = program("(HERE / 'abriu').touch()")
+    real, safe = str(local / "Featherbox"), str(tmp_path / "prova")
+    (local / "Featherbox" / "models").mkdir(parents=True)
+    for options in (
+        [command[-1], "--saida", real],
+        [command[-1], "--saida", safe, "--modelos", str(local / "Featherbox" / "models")],
+        [command[-1], "--saida", safe, "--modelos", str(tmp_path / "nenhuma")],
+        [command[-1], "--saida", safe, "--audio", str(tmp_path / "nenhum.wav")],
+        [str(tmp_path / "nenhum.exe"), "--saida", safe],
+    ):
+        assert executavel.main(["provar", *options]) == 2, options
+    assert not (Path(command[-1]).parent / "abriu").exists()
+    assert not (local / "Featherbox" / "autoteste").exists()
