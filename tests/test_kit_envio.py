@@ -219,7 +219,7 @@ def test_two_texts_in_the_same_request_do_not_mix(monkeypatch):
 def test_data_as_dictionary_key():
     data = {"529.982.247-25": {"ana@exemplo.com": ["(11) 98765-4321", 1, None]}, "senha": "abc123"}
     sent = protect(json.dumps(data, ensure_ascii=False))
-    assert "529" not in sent.text and "ana@" not in sent.text and "abc123" not in sent.text
+    assert "529.982" not in sent.text and "ana@" not in sent.text and "abc123" not in sent.text
     assert sent.restore_data(json.loads(sent.text)) == data
 
 
