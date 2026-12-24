@@ -216,14 +216,14 @@ class DiagramPage(ToolPage):
 
     def generate_from_text(self) -> None:
         try:
-            messages = logic.build_messages(self.description.toPlainText())
+            request = logic.prepare(self.description.toPlainText())
         except logic.DiagramError as error:
             self.status.show_message(str(error), "error")
             return
         direction = self.text_direction.currentData()
 
         async def call() -> logic.Answer:  # sem IA configurada, o erro chega a _failed
-            return await logic.describe(self.ctx.ai, self.ctx.ai_model, messages, direction)
+            return await logic.describe(self.ctx.ai, self.ctx.ai_model, request, direction)
 
         self._busy("Aguardando a DeepSeek…")
         self.task = self.ctx.run_async(call(), self._answered, self._failed)

@@ -69,9 +69,9 @@ assert "main.py" in text and ".env" not in text
 
 # De uma descrição: o texto vai para a IA.
 async def main():
-    messages = logic.build_messages("Uma API que grava num banco.")
+    request = logic.prepare("Uma API que grava num banco.")
     try:
-        answer = await logic.describe(MinhaIA(), None, messages)
+        answer = await logic.describe(MinhaIA(), None, request)
     except (logic.DiagramError, AIError) as error:
         print("O diagrama falhou:", error)
         return
@@ -98,7 +98,7 @@ import os
 from featherbox_kit.deepseek import DeepSeekClient
 
 client = DeepSeekClient(lambda: os.environ.get("DEEPSEEK_API_KEY", ""))
-answer = await logic.describe(client, None, messages)
+answer = await logic.describe(client, None, request)
 ```
 
 Pela linha de comando:

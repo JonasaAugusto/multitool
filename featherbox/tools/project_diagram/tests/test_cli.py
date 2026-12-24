@@ -114,7 +114,7 @@ def test_description(source, client, capsysbinary, args, direction):
     assert "entrada 10, saída 5, total 15" in err.decode("utf-8")
     messages, model, json_mode, _ = client.calls[0]
     assert model == "outro" and json_mode
-    assert messages == logic.build_messages(TEXT) and "sigiloso" not in str(messages)
+    assert f"\n{TEXT}\n" in messages[1]["content"] and "sigiloso" not in str(messages)
 
 
 def test_description_from_standard_input_to_file(monkeypatch, tmp_path, client, capsys):

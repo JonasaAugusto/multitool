@@ -106,8 +106,8 @@ def _from_folder(args: argparse.Namespace) -> logic.Graph:
 
 
 def _from_text(args: argparse.Namespace, client: AIClient | None) -> logic.Graph:
-    messages = logic.build_messages(cli.read_text(args.arquivo))
-    answer = asyncio.run(logic.describe(client_or_env(client), args.modelo, messages, args.direcao))
+    request = logic.prepare(cli.read_text(args.arquivo))
+    answer = asyncio.run(logic.describe(client_or_env(client), args.modelo, request, args.direcao))
     if args.uso:
         show_usage(answer.usage)
     return answer.graph
