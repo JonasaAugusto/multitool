@@ -427,3 +427,12 @@ def test_redone_block_is_replaced_only_when_the_new_one_arrives_whole():
 def test_glossary_and_order_do_not_offer_a_new_paid_request(source, reply, terms):
     result = once(source, reply, terms=terms)
     assert result.warnings and not result.blocks[0].doubtful
+
+
+def test_loose_code_is_pointed_out_and_can_be_protected():
+    text = "Rode isto no servidor:\n\ntotal = somar(1)\n\nDepois confira o resultado."
+    job = logic.prepare(text, "pt-en")
+    assert job.loose == ("total = somar(1)",) and "somar" in logic.preview(job).text
+    kept = logic.prepare(text, "pt-en", protect_lines=True)
+    assert kept.loose == job.loose and "somar" not in logic.preview(kept).text
+    assert "total = somar(1)" in go(Translator(swap), kept).text

@@ -117,6 +117,7 @@ class Job:
     direction: str  # "auto" só quando o idioma de um texto curto não foi reconhecido
     terms: tuple[tuple[glossary.Term, ...], ...]  # os do glossário que estão em cada parte
     personal: bool
+    loose: tuple[str, ...]  # linhas que parecem código, fora de cercas e crases
     _isolation: Isolation
     _context: Outgoing
     _glossaries: tuple[Outgoing, ...]
@@ -152,12 +153,14 @@ def prepare(
     terms: Sequence[glossary.Term] = (),
     comments: bool = False,
     personal: bool = True,
+    protect_lines: bool = False,
 ) -> Job:
     """Protege, divide e monta todas as mensagens, sem enviar nada.
 
     ``terms`` é o glossário; só os termos de cada parte vão no pedido dela. ``comments`` traduz os
     comentários dos blocos de código. ``personal=False`` libera os dados pessoais, menos o e-mail,
-    que é protegido como um link.
+    que é protegido como um link. ``Job.loose`` traz as linhas que parecem código sem cercas nem
+    crases: elas são enviadas e traduzidas, a não ser com ``protect_lines=True``.
     """
     if not text.strip():
         raise TranslationError("Cole o texto que você quer traduzir.")
@@ -167,7 +170,14 @@ def prepare(
         raise TranslationError(f"Contexto longo demais (máximo de {MAX_CONTEXT_CHARS} caracteres).")
     if direction not in DIRECTIONS:
         raise TranslationError("Sentido de tradução inválido.")
-    parts = protect.split(text, BLOCK_CHARS, comments=comments, personal=personal)
+    loose = protect.loose_code(text, protect.technical_spans(text, comments=comments))
+    parts = protect.split(
+        text,
+        BLOCK_CHARS,
+        comments=comments,
+        personal=personal,
+        lines=loose if protect_lines else (),
+    )
     if not any(part.translatable for part in parts):
         raise TranslationError("Não há o que traduzir: o texto só tem código, links ou números.")
     if direction == "auto":
@@ -195,10 +205,18 @@ def prepare(
         direction,
         tuple(used),
         personal,
+        tuple(text[span.start : span.end] for span in loose),
         isolation,
         context_out,
         tuple(glossaries),
     )
+
+
+def quote_lines(lines: Sequence[str], limit: int = 3) -> str:
+    """As primeiras linhas, encurtadas, para citar num aviso."""
+    shown = [f"“{line if len(line) <= 60 else line[:60] + '…'}”" for line in lines[:limit]]
+    more = f" e mais {len(lines) - limit}" if len(lines) > limit else ""
+    return ", ".join(shown) + more
 
 
 def _direction(parts: Sequence[protect.Part]) -> str:

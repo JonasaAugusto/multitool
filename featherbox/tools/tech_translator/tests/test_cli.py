@@ -171,3 +171,15 @@ def test_help_warns_about_sending(capsys):
     assert stop.value.code == 0
     text = " ".join(capsys.readouterr().out.split())
     assert "enviados à DeepSeek" in text and "DEEPSEEK_API_KEY" in text
+
+
+def test_loose_code_warns_before_sending(tmp_path, capsys):
+    source = tmp_path / "a.txt"
+    source.write_text("Rode isto no servidor:\n\ntotal = somar(1)\n", encoding="utf-8")
+    client = Translator(swap)
+    assert cli.main([str(source), "--ver-envio"]) == 0
+    assert "“total = somar(1)”" in capsys.readouterr().err
+    assert cli.main([str(source), "--proteger-linhas"], client) == 0
+    out, err = capsys.readouterr()
+    assert "total = somar(1)" in out and err == ""
+    assert "somar" not in client.sent[0][1]["content"]

@@ -45,6 +45,11 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="traduz os comentários dos blocos de código, que então são enviados",
     )
+    parser.add_argument(
+        "--proteger-linhas",
+        action="store_true",
+        help="não envia nem traduz as linhas que parecem código fora de cercas e crases",
+    )
     add_ai(parser, "o texto, o contexto e os termos do glossário que aparecem nele")
     add_preview(parser)
     cli.add_output(parser)
@@ -70,7 +75,16 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
             terms=terms,
             comments=args.traduzir_comentarios,
             personal=not args.sem_mascara,
+            protect_lines=args.proteger_linhas,
         )
+        if job.loose and not args.proteger_linhas:
+            print(
+                "Aviso: parece código fora de cercas e será traduzido: "
+                f"{logic.quote_lines(job.loose)}. "
+                "Para manter como está, use --proteger-linhas.",
+                file=sys.stderr,
+                flush=True,
+            )
         if args.ver_envio:
             show_sending(logic.preview(job))
             return 0
