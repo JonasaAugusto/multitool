@@ -172,3 +172,55 @@ def test_missing_libass_is_explained(page, monkeypatch):
         assert page.support.isHidden() and page.retry.isHidden()
 
     asyncio.run(scenario())
+
+
+# -- estilo --
+def test_ass_keeps_its_own_style_unless_asked(page, tmp_path):
+    fields = (page.font_box, page.size_box, page.position_box)
+
+    async def scenario():
+        page.open_files([write(tmp_path / "a.ass", ASS)])
+        await until(lambda: page.subtitle)
+        assert not page.keep.isHidden() and page.keep.isChecked()
+        assert not any(field.isEnabled() for field in fields)
+        page.keep.click()
+        assert all(field.isEnabled() for field in fields) and not page.style_chosen().keep_original
+        page.open_files([write(tmp_path / "a.srt", SRT)])
+        await until(lambda: page.subtitle)
+        assert page.keep.isHidden() and all(field.isEnabled() for field in fields)
+
+    asyncio.run(scenario())
+
+
+def test_style_choices(page):
+    assert page.style_chosen() == logic.Style()
+    page.size_box.setValue(8)
+    page.apply_params({"posicao": "topo", "outro": 1})
+    page.apply_params({"posicao": "meio"})
+    assert page.style_chosen() == logic.Style(size=8, position="topo")
+    assert "8,0% dá letras de 86 pixels" in page.example.text()
+
+
+def test_font_list_leaves_out_what_does_not_serve(page, monkeypatch):
+    symbol, latin = ui.QFontDatabase.WritingSystem.Symbol, ui.QFontDatabase.WritingSystem.Latin
+
+    class Fonts:
+        WritingSystem = ui.QFontDatabase.WritingSystem
+        families = staticmethod(
+            lambda: ["Arial", "Noto Sans", "@Vertical", "Wingdings", "Do sistema", "a{b}", "Zeta"]
+        )
+        isPrivateFamily = staticmethod(lambda name: name == "Do sistema")  # noqa: N815
+        writingSystems = staticmethod(  # noqa: N815
+            lambda name: [symbol] if name == "Wingdings" else [latin, symbol]
+        )
+
+    monkeypatch.setattr(ui, "QFontDatabase", Fonts)
+
+    async def scenario():
+        page.show()
+        await until(lambda: page.font_box.count() == 3 and not page._font_timer.isActive())
+
+    asyncio.run(scenario())
+    names = [page.font_box.itemData(n) for n in range(3)]
+    assert names == ["Noto Sans", "Arial", "Zeta"]
+    assert page.font_box.itemText(0) == "Noto Sans (acompanha a ferramenta)"
