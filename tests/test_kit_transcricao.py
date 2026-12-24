@@ -208,6 +208,74 @@ def test_existing_model_is_found_without_any_request(tmp_path, monkeypatch):
     assert model.locate(models, env) is None
 
 
+@pytest.fixture
+def whisper(monkeypatch):
+    """whisper(pasta) cria ali o modelo completo, de mentira."""
+    monkeypatch.setattr(model, "FILES", FILES)
+
+    def create(models_dir: Path) -> Path:
+        folder = models_dir / "large-v3"
+        folder.mkdir(parents=True)
+        for file in FILES:
+            (folder / file.name).write_bytes(CONTENT[file.name])
+        return models_dir
+
+    return create
+
+
+def _tree(root: Path) -> list[tuple[str, int]]:
+    return sorted((str(p.relative_to(root)), p.stat().st_mtime_ns) for p in root.rglob("*"))
+
+
+def test_shared_model_in_app(tmp_path, whisper, monkeypatch):
+    """O que a transcrição já baixou serve à ata, sem rede e sem mover arquivo."""
+    import httpx
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("tentou acessar a rede")
+
+    monkeypatch.setattr(httpx.Client, "send", forbidden)
+    models = tmp_path / "Featherbox" / "models"
+    owner = whisper(models / "transcricao")
+    (models / "ata_reuniao").mkdir()
+    env = {"LOCALAPPDATA": str(tmp_path), "HF_HUB_CACHE": str(tmp_path / "vazio")}
+    before = _tree(tmp_path)
+    shared = model.shared_dir(models / "ata_reuniao", env)
+    assert shared == owner
+    assert model.shared_dir(owner, env) == owner
+    assert model.locate(shared, env) == (owner / "large-v3", "app")
+    folder = shared / model.FOLDER
+    model.download(folder, Progress(), threading.Event(), files=FILES)
+    assert _tree(tmp_path) == before
+
+
+def test_shared_download_destination_in_app(tmp_path, whisper):
+    models = tmp_path / "models"
+    assert model.shared_dir(models / "ata_reuniao", {}) == models / "transcricao"
+    assert not models.exists()  # só escolhe, não cria
+    other = tmp_path / "outra"
+    (other / "transcricao" / "large-v3").mkdir(parents=True)
+    (other / "transcricao" / "large-v3" / "model.bin.part").write_bytes(b"x")
+    assert model.shared_dir(other / "ata_reuniao", {}) == other / "transcricao"
+
+
+@pytest.mark.parametrize("place", ["Featherbox/models/transcricao", "transcricao/modelos"])
+def test_shared_model_outside_app(tmp_path, whisper, place):
+    own = tmp_path / "ata_reuniao" / "modelos"
+    env = {"LOCALAPPDATA": str(tmp_path)}
+    assert model.shared_dir(own, env) == own
+    assert model.shared_dir(own, {}) == own
+    downloaded = whisper(tmp_path / place)
+    assert model.shared_dir(own, env) == downloaded
+    assert model.shared_dir(own, {"LOCALAPPDATA": ""}) == own
+
+
+@pytest.mark.parametrize("own", ["models/ata_reuniao", "ata_reuniao/modelos"])
+def test_model_only_in_own_folder_is_used(tmp_path, whisper, own):
+    folder = whisper(tmp_path / own)
+    assert model.shared_dir(folder, {"LOCALAPPDATA": str(tmp_path / "vazio")}) == folder
+
+
 # -- bibliotecas NVIDIA opcionais ----------------------------------------------
 def _fake_wheel(names) -> bytes:
     buffer = io.BytesIO()

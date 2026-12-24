@@ -14,6 +14,7 @@ REPOSITORY = "Systran/faster-whisper-large-v3"  # conversão CTranslate2, licen�
 # Revisão e hashes fixos: o que é baixado é exatamente o que foi testado.
 REVISION = "edaa852ec7e145841d8ffdb056a99866b5f0a478"
 FOLDER = "large-v3"
+OWNER = "transcricao"  # a ferramenta que baixou o modelo primeiro dá nome à pasta comum
 
 FILES = (
     ModelFile(
@@ -63,6 +64,27 @@ def locate(models_dir: Path, env: Mapping[str, str] | None = None) -> tuple[Path
     if is_complete(cached, FILES):
         return cached, "cache"
     return None
+
+
+def shared_dir(models_dir: Path, env: Mapping[str, str] | None = None) -> Path:
+    """Pasta do Whisper comum às ferramentas, para usar no lugar de ``models_dir``.
+
+    Serve a ``locate``, ``download`` (com ``/ FOLDER``) e ``remove``, que apaga o modelo para
+    todas. Só escolhe a pasta: não cria, não move e não baixa nada.
+    """
+    app = models_dir.parent / OWNER
+    inside_app = app.is_dir() or models_dir.parent.name.casefold() == "models"
+    candidates = [app, models_dir]
+    if not inside_app:
+        env = os.environ if env is None else env
+        local = Path(env.get("LOCALAPPDATA") or "")
+        if local.is_absolute():
+            # A segunda é a da transcrição usada fora do app.
+            candidates += [local / "Featherbox" / "models" / OWNER, local / OWNER / "modelos"]
+    for folder in candidates:
+        if is_complete(folder / FOLDER, FILES):
+            return folder
+    return app if inside_app else models_dir
 
 
 def remove(models_dir: Path) -> None:
