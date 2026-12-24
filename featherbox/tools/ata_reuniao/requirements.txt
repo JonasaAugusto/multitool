@@ -1,1 +1,6 @@
-# Só a biblioteca padrão e o kit: não há dependências próprias a instalar.
+# Só para transcrever gravações; ler e editar uma transcrição pronta usa a biblioteca padrão.
+ctranslate2==4.9.0
+tokenizers==0.23.3
+numpy==2.5.4
+# Só para baixar o modelo.
+httpx==0.28.1

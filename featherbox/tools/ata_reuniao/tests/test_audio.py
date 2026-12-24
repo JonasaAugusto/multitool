@@ -1,0 +1,246 @@
+"""Transcrição da gravação com modelo de mentira: sem rede, sem GPU e sem as pastas do usuário."""
+
+import json
+import multiprocessing
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from featherbox_kit import media
+from featherbox_kit.download import ModelFile
+from featherbox_kit.programs import find_program
+from featherbox_kit.transcription import audio as decoder
+
+from .. import audio
+
+FFMPEG = find_program("ffmpeg")
+FIND_TOOLS = media.find_tools
+needs_ffmpeg = pytest.mark.skipif(
+    not (FFMPEG and find_program("ffprobe")), reason="ffmpeg não instalado"
+)
+FILES = (ModelFile("config.json", 2, "0" * 64), ModelFile("model.bin", 3, "0" * 64))
+SEGMENTS = [(0.0, 4.5, "Bom dia."), (4.5, 9.25, "Vamos começar."), (12.0, 20.0, "Primeiro item.")]
+
+
+def answer(queue, options, segments, duration=60.0):
+    for segment in segments:
+        queue.put(("segment", segment))
+    language = options["language"]
+    value = {"segments": segments, "language": language, "duration": duration, "device": "cpu"}
+    queue.put(("done", value))
+
+
+def talking(queue, options):
+    assert options["language"] == "pt"
+    answer(queue, options, SEGMENTS)
+
+
+def silent(queue, options):
+    answer(queue, options, [])
+
+
+def explains(queue, options):
+    queue.put(("error", json.dumps(options)))
+
+
+def reads_file(queue, options):
+    """Lê a gravação como o processo de verdade; só o modelo é de mentira."""
+    try:
+        samples = decoder.decode(options["ffmpeg"], Path(options["source"]))
+    except decoder.AudioError as error:
+        queue.put(("error", str(error)))
+        return
+    seconds = len(samples) / decoder.SAMPLE_RATE
+    answer(queue, options, [(0.0, seconds, "Som lido.")], seconds)
+
+
+def sleeps(queue, options):
+    queue.put(("stage", "Transcrevendo…"))
+    time.sleep(60)
+
+
+def put_model(models: Path) -> Path:
+    folder = models / audio.model.FOLDER
+    folder.mkdir(parents=True)
+    for file in FILES:
+        (folder / file.name).write_bytes(b"x" * file.size)
+    return folder
+
+
+@pytest.fixture
+def models(tmp_path, monkeypatch):
+    """Pasta da ferramenta no app; o modelo está na pasta comum, a da transcrição."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "dados"))
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setattr(audio.model, "FILES", FILES)
+    monkeypatch.setattr(audio.system, "detect_gpu", lambda: None)
+    base = tmp_path / "dados" / "Featherbox" / "models"
+    put_model(base / "transcricao")
+    return base / "ata_reuniao"
+
+
+@pytest.fixture
+def source(tmp_path):
+    file = tmp_path / "reunião de teste.m4a"
+    file.write_bytes(b"x")
+    return file
+
+
+def info(path, duration=60.0, kinds=("audio",)):
+    streams = tuple(
+        media.Stream(i, kind, "aac", 0.0, 0, 0, 0, "", False, False, 1, 16000, "")
+        for i, kind in enumerate(kinds)
+    )
+    return media.Info(path, "mp4", 0.0, duration, 1, streams)
+
+
+@pytest.fixture
+def recording(monkeypatch, source):
+    """Gravação que o ffprobe entenderia; ``recording(...)`` muda duração e faixas."""
+
+    def describe(**changes):
+        monkeypatch.setattr(media, "probe", lambda tools, path, cancel=None: info(path, **changes))
+        return source
+
+    monkeypatch.setattr(media, "find_tools", lambda: media.Tools("ffmpeg", "ffprobe"))
+    describe()
+    return describe
+
+
+def make(path, *arguments):
+    subprocess.run([FFMPEG, "-v", "error", "-y", *arguments, str(path)], check=True, timeout=60)
+    return path
+
+
+def tone(seconds):
+    return ["-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=16000:duration={seconds}"]
+
+
+def test_segments_become_timed_lines(models, recording, source):
+    status = audio.Status()
+    result = audio.transcribe(source, models, status=status, target=talking)
+    lines = result.transcript.lines
+    assert [(line.start, line.end, line.text) for line in lines] == SEGMENTS
+    assert not any(line.speaker for line in lines)
+    assert result.transcript.source == source.name and result.transcript.kind == "audio"
+    assert result.complete and result.duration == result.covered == 60.0
+    assert not result.transcript.warnings and status.segments == SEGMENTS
+    assert source.read_bytes() == b"x"
+
+
+def test_engine_gets_the_shared_model_and_the_options(models, recording, source):
+    with pytest.raises(audio.AudioError) as error:
+        audio.transcribe(source, models, language="en", target=explains)
+    options = json.loads(str(error.value))
+    shared = models.parent / "transcricao"
+    assert options["model"] == str(shared / "large-v3")
+    assert options["cuda_dirs"] == [str(shared / "cuda")]
+    assert options["source"] == str(source) and options["language"] == "en"
+    assert options["device"] == "cpu" and options["task"] == "transcribe"
+
+
+def test_each_missing_piece_says_what_to_do(models, recording, source, tmp_path, monkeypatch):
+    def message():
+        with pytest.raises(audio.AudioError) as error:
+            audio.transcribe(source, models, target=talking)
+        return str(error.value)
+
+    recording(kinds=("video",))
+    no_sound = message()
+    recording()
+    monkeypatch.setattr(audio.model, "FILES", (ModelFile("outro.bin", 3, "0" * 64),))
+    no_model = message()
+    with pytest.raises(audio.ModelMissing):
+        audio.transcribe(source, models, target=talking)
+    monkeypatch.setattr(media, "find_tools", FIND_TOOLS)
+    monkeypatch.setattr(media, "find_program", lambda name: None)
+    no_ffmpeg = message()
+    assert "faixa de áudio" in no_sound and "Escolha" in no_sound
+    assert "baixar" in no_model and "MIT" in no_model and "3 B" in no_model
+    assert media.INSTALL_FFMPEG in no_ffmpeg
+
+
+def test_long_recording_is_refused_before_the_model(models, recording, monkeypatch):
+    monkeypatch.setattr(audio, "_engine", lambda _: pytest.fail("não deveria chegar ao modelo"))
+    with pytest.raises(audio.AudioError, match="limite de 4 horas. Divida"):
+        audio.transcribe(recording(duration=5 * 3600), models, target=talking)
+
+
+def test_three_hours_are_accepted(models, recording):
+    assert audio.transcribe(recording(duration=3 * 3600), models, target=talking).complete
+
+
+def test_recording_without_speech(models, recording, source):
+    with pytest.raises(audio.AudioError, match="Nenhuma fala"):
+        audio.transcribe(source, models, target=silent)
+
+
+def test_cancel_before_the_first_line_ends_the_process(models, recording, source):
+    cancel, status = threading.Event(), audio.Status()
+
+    def stop():
+        while status.stage != "Transcrevendo…":
+            time.sleep(0.05)
+        assert multiprocessing.active_children()
+        cancel.set()
+
+    waiter = threading.Thread(target=stop, daemon=True)
+    waiter.start()
+    started = time.monotonic()
+    with pytest.raises(audio.AudioCancelled):
+        audio.transcribe(source, models, status=status, cancel=cancel, target=sleeps)
+    waiter.join(5)
+    assert not multiprocessing.active_children() and time.monotonic() - started < 40
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("name", ["voz.wav", "voz.mp3", "vídeo.mkv"])
+def test_reads_real_audio_and_video_without_touching_it(models, tmp_path, name):
+    picture = ["-f", "lavfi", "-i", "color=size=64x64:rate=5:duration=2"]
+    file = make(tmp_path / name, *(picture if name.endswith("mkv") else []), *tone(2))
+    before = file.read_bytes()
+    result = audio.transcribe(file, models, target=reads_file)
+    assert result.complete and result.duration == pytest.approx(2, abs=0.2)
+    assert file.read_bytes() == before
+    assert not [p for p in tmp_path.iterdir() if p.is_file() and p != file]
+
+
+@needs_ffmpeg
+def test_unknown_duration_goes_on_with_a_warning(models, tmp_path):
+    """Como a gravação feita no navegador: sem duração no cabeçalho."""
+    file = make(tmp_path / "navegador.webm", *tone(3), "-c:a", "libopus", "-live", "1")
+    with pytest.raises(media.MediaError, match="duração"):
+        media.probe(media.find_tools(), file)
+    result = audio.transcribe(file, models, target=reads_file)
+    assert result.complete and result.duration == pytest.approx(3, abs=0.2)
+    assert "não informa a duração" in result.transcript.warnings[0]
+
+
+@needs_ffmpeg
+def test_unknown_duration_still_has_the_limit(models, tmp_path, monkeypatch):
+    file = make(tmp_path / "navegador.webm", *tone(30), "-c:a", "libopus", "-live", "1")
+    monkeypatch.setattr(audio, "MAX_SECONDS", 10)
+    with pytest.raises(audio.AudioError, match="limite"):
+        audio.transcribe(file, models, target=reads_file)
+
+
+@needs_ffmpeg
+def test_hostile_or_broken_files_are_refused(models, tmp_path):
+    secret = make(tmp_path / "outro.wav", *tone(1))
+    playlist = tmp_path / "lista.mp3"
+    playlist.write_text(f"ffconcat version 1.0\nfile '{secret.name}'\n", "utf-8")
+    broken = tmp_path / "quebrado.mp3"
+    broken.write_bytes("isto não é áudio".encode())
+    empty = tmp_path / "vazio.mp3"
+    empty.touch()
+    for file, reason in (
+        (playlist, "corrompido"),
+        (broken, "corrompido"),
+        (empty, "vazio"),
+        (tmp_path / "sumiu.mp3", "não foi encontrado"),
+    ):
+        with pytest.raises(audio.AudioError, match=reason):
+            audio.transcribe(file, models, target=reads_file)
