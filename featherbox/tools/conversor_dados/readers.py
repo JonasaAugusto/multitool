@@ -7,9 +7,11 @@ de montar o resultado, e nada do que está escrito nele é executado, aberto ou 
 from __future__ import annotations
 
 import codecs
+import io
 import json
 import re
-from collections.abc import Callable, Iterable
+import threading
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import islice
@@ -874,8 +876,181 @@ def _looks_typed(text: str) -> bool:
     return any(tag in _YAML_11_TAGS and pattern.match(text) for tag, pattern in resolvers)
 
 
+# CSV
+
+_DELIMITERS = {",": ",", ";": ";", "tab": "\t", "|": "|"}
+_CSV_QUOTED = re.compile(r'"(?:[^"]++|"")*+')
+_CSV_LOCK = threading.Lock()  # csv.field_size_limit vale para o processo todo
+_TYPED_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*+)(?:\.[0-9]++)?")
+_TYPES_NOTICE = (
+    "Texto lido como número, a pedido, com o ponto como separador decimal; "
+    "códigos longos e com zero à esquerda continuam texto"
+)
+
+
+def _read_csv(text: str, options: ReadOptions, notes: _Notes) -> Value:
+    import csv
+
+    if not text.strip():
+        raise DataError("O arquivo está vazio; a primeira linha precisa ter os nomes das colunas")
+    with _CSV_LOCK:
+        previous = csv.field_size_limit(MAX_BYTES)
+        try:
+            delimiter = _DELIMITERS.get(options.delimiter) or _guess_delimiter(text)
+            rows = _csv_records(text, delimiter, notes)
+        finally:
+            csv.field_size_limit(previous)
+    if options.detect_types:
+        _detect_columns(rows, notes)
+    return rows
+
+
+def _csv_rows(text: str, delimiter: str) -> Iterator[tuple[int, list[str]]]:
+    """Cada registro com a linha em que começa. ``newline=""`` mantém as quebras como estão."""
+    import csv
+
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
+    line = 1
+    try:
+        for row in reader:
+            yield line, row
+            line = reader.line_num + 1
+    except csv.Error:
+        raise _csv_error(text, delimiter, line) from None
+
+
+def _csv_records(text: str, delimiter: str, notes: _Notes) -> list[Value]:
+    header: list[str] = []
+    records: list[Value] = []
+    nodes = 1
+    for line, row in _csv_rows(text, delimiter):
+        if not row:
+            notes.add("linha-em-branco", "Linha em branco ignorada", loss=True)
+            continue
+        if not header:
+            _check_header(text, delimiter, line, row)
+            header = row
+            continue
+        if len(row) != len(header):
+            starts, _ = _csv_fields(text, _line_start(text, line), delimiter)
+            offset = starts[min(len(row), len(header) + 1) - 1]
+            raise DataError(
+                f"O cabeçalho tem {len(header)} colunas, mas esta linha tem {len(row)}",
+                *_position(text, offset),
+            )
+        nodes += 1 + len(row)
+        if nodes > MAX_NODES:
+            raise _too_many(line, 1)
+        records.append(dict(zip(header, row, strict=True)))
+    if not records:
+        message = "O arquivo só tem o cabeçalho: os nomes das colunas não aparecem no resultado"
+        notes.add("so-cabecalho", message, loss=True)
+    return records
+
+
+def _check_header(text: str, delimiter: str, line: int, header: list[str]) -> None:
+    seen: set[str] = set()
+    for index, name in enumerate(header):
+        if name.strip() and name not in seen:
+            seen.add(name)
+            continue
+        starts, _ = _csv_fields(text, _line_start(text, line), delimiter)
+        problem = f"Coluna repetida: {_path([name])}" if name.strip() else "Coluna sem nome"
+        raise DataError(problem, *_position(text, starts[index]))
+
+
+def _guess_delimiter(text: str) -> str:
+    """O separador que dá o mesmo número de colunas em todas as linhas; na dúvida, pergunta."""
+    several: list[tuple[str, bool]] = []
+    single: list[bool] = []
+    for delimiter in _DELIMITERS.values():
+        width = 0
+        regular = True
+        try:
+            for _, row in _csv_rows(text, delimiter):
+                width = width or len(row)
+                if row and len(row) != width:
+                    regular = False
+                    break
+        except DataError:
+            regular = False
+        if width > 1:
+            several.append((delimiter, regular))
+        elif width == 1:
+            single.append(regular)
+    chosen = [delimiter for delimiter, regular in several if regular]
+    chosen = chosen or [delimiter for delimiter, _ in several]
+    if len(chosen) == 1:
+        return chosen[0]
+    if not chosen and (all(single) or not any(single)):
+        return ","  # uma coluna só, ou erro que a leitura vai apontar
+    raise DataError("Não deu para ter certeza do separador das colunas. Escolha-o e tente de novo.")
+
+
+def _csv_fields(text: str, position: int, delimiter: str) -> tuple[list[int], int | None]:
+    """Onde começa cada campo do registro e, se houver, onde as aspas estão erradas."""
+    starts = []
+    separator = re.compile(rf"[{re.escape(delimiter)}\r\n]")
+    while True:
+        starts.append(position)
+        quoted = _CSV_QUOTED.match(text, position)
+        if quoted:
+            if quoted.end() == len(text):
+                return starts, position
+            position = quoted.end() + 1
+            if position < len(text) and not separator.match(text, position):
+                return starts, position
+        else:
+            found = separator.search(text, position)
+            position = found.start() if found else len(text)
+        if text[position : position + 1] != delimiter:
+            return starts, None
+        position += 1
+
+
+def _csv_error(text: str, delimiter: str, line: int) -> DataError:
+    start = _line_start(text, line)
+    _, fault = _csv_fields(text, start, delimiter)
+    if fault is None:
+        return DataError("CSV inválido", line, 1)
+    message = "Aspas abertas e não fechadas"
+    if text[fault - 1 : fault] == '"' and fault > start:
+        message = "Texto depois das aspas de fechamento; aspas dentro do valor vão em dobro"
+    return DataError(message, *_position(text, fault))
+
+
+def _line_start(text: str, line: int) -> int:
+    lines = io.StringIO(text, newline="")
+    return sum(len(next(lines)) for _ in range(line - 1))
+
+
+def _typed_number(text: str) -> Number | None:
+    """Só o que é número sem dúvida. De 11 dígitos em diante pode ser CPF, telefone ou cartão."""
+    match = _TYPED_NUMBER.fullmatch(text)
+    if match is None or text.startswith("-") and not text.strip("-0."):
+        return None
+    integer = "." not in text
+    if sum(map(str.isdigit, text)) > (10 if integer else 15):
+        return None
+    return Number(text, integer)
+
+
+def _detect_columns(rows: list[Value], notes: _Notes) -> None:
+    """Decide pela coluna inteira: um CEP não vira número só na linha em que não começa com zero."""
+    for name in list(rows[0]) if rows else []:
+        numbers = [_typed_number(row[name]) for row in rows]
+        filled = [number for number, row in zip(numbers, rows, strict=True) if row[name]]
+        if not filled or None in filled:
+            continue
+        for index, number in enumerate(numbers):
+            if number is not None:
+                rows[index][name] = number
+                notes.add("tipo-detectado", _TYPES_NOTICE, [index, name])
+
+
 _READERS: dict[str, Callable[..., Value]] = {
     "json": _read_json,
     "yaml": _read_yaml,
     "toml": _read_toml,
+    "csv": _read_csv,
 }
