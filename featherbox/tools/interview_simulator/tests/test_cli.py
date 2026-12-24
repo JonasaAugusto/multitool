@@ -36,13 +36,14 @@ def test_conversation_in_the_terminal(typed, capsys, ending):
     client = Script(FIRST, NEXT, FINAL)
     assert cli.main(["Vaga de suporte", "--uso"], client) == 0
     out, err = capsys.readouterr()
-    assert out == (
+    assert out.startswith(
         "Entrevistador:\nFale sobre você.\n\n"
         "Feedback:\nSeja mais concreto.\n\n"
         "Entrevistador:\nCite um projeto.\n\n"
         "Avaliação final:\nBom começo.\n\nPontos fortes:\n• clareza\n\n"
-        "O que melhorar:\n• exemplos\n\n"
+        "O que melhorar:\n• exemplos\n\nNotas:\n"
     )
+    assert out.endswith(f"Média: sem nota (0 de 4 critérios)\n{logic.OPINION}\n\n")
     assert "entrada 30, saída 15, total 45" in err
     assert ">\nSou analista há três anos.\n</resposta" in client.calls[1][0][-1]["content"]
     assert len(client.calls) == 3
