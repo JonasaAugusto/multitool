@@ -8,12 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, Signal
+from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView
 
 from . import names, plan
 
 USE, CURRENT, NEW, EXTENSION, STATE, FOLDER = range(6)
 HEADERS = ("Usar", "Nome atual", "Nome novo", "Extensão", "Situação", "Pasta")
+_STATE_WIDTH = 220
 _Role = Qt.ItemDataRole
 _ROOT = QModelIndex()
 
@@ -215,13 +217,22 @@ class NamesTable(QTableView):
         for column, width in {USE: 72, CURRENT: 210, NEW: 210, EXTENSION: 84, FOLDER: 220}.items():
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
             self.setColumnWidth(column, width)
-        header.setSectionResizeMode(STATE, QHeaderView.ResizeMode.Stretch)
         self.names.modelReset.connect(self._show_folders)
         self._show_folders()
 
     def _show_folders(self) -> None:
         folders = {line.item.path.parent for line in self.names.lines}
         self.setColumnHidden(FOLDER, len(folders) < 2)
+        self._fit_state()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._fit_state()
+
+    def _fit_state(self) -> None:
+        """A situação ocupa a sobra; se faltar espaço, a tabela rola em vez de espremê-la."""
+        others = sum(self.columnWidth(column) for column in range(len(HEADERS)) if column != STATE)
+        self.setColumnWidth(STATE, max(_STATE_WIDTH, self.viewport().width() - others))
 
     def show_only_problems(self, only: bool) -> None:
         self.filter.only_problems = only

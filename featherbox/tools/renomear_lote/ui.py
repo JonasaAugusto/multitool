@@ -44,8 +44,8 @@ from .table import Line, NamesTable
 
 PRIVACY = (
     "“Revisar pedido” mostra o texto exato, e só “Enviar agora” o manda para a DeepSeek, fora "
-    "deste computador. Só vão o pedido e os nomes dos arquivos marcados: nunca o conteúdo, a pasta, "
-    "o tamanho nem a data."
+    "deste computador. Só vão o pedido e os nomes dos arquivos marcados: nunca o conteúdo, a "
+    "pasta, o tamanho nem a data."
 )
 BLIND = (
     "A IA só vê os nomes: não sabe o que há dentro de IMG_0001.jpg. Ela só sugere: os nomes "
