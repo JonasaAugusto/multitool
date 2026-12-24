@@ -260,6 +260,61 @@ def _security(work: Path) -> str:
     return "Argon2id, cofre, arquivo age, foto sem metadados e análise de link"
 
 
+def _dev_and_utilities(work: Path) -> str:
+    import base64
+    import io
+
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    from PIL import Image
+
+    from featherbox.tools.captura_tela import logic as capture
+    from featherbox.tools.captura_tela import render
+    from featherbox.tools.conversor_dados import logic as data
+    from featherbox.tools.conversor_dados import worker
+    from featherbox.tools.espaco_disco import logic as disk
+    from featherbox.tools.leitor_jwt import logic as jwt
+    from featherbox.tools.tokens_custo import logic as tokens
+    from featherbox.tools.tokens_custo.prices import PriceTable, Usage, estimate_cost
+
+    def part(content: bytes) -> str:
+        return base64.urlsafe_b64encode(content).rstrip(b"=").decode()
+
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public = private.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    signed = f"{part(b'{"alg":"RS256"}')}.{part(b'{"sub":"autoteste"}')}"
+    signature = private.sign(signed.encode(), padding.PKCS1v15(), hashes.SHA256())
+    token = f"{signed}.{part(signature)}"
+    assert jwt.decode(token).payload == {"sub": "autoteste"}
+    assert jwt.verify(token, "RS256", public.decode()).status is jwt.Status.VALID
+    forged = f"{signed}.{part(bytes(256))}"
+    assert jwt.verify(forged, "RS256", public.decode()).status is jwt.Status.INVALID
+
+    source = '{"nome": "Autoteste", "itens": [1, 2]}'
+    for target in ("yaml", "toml", "xml"):
+        # Em outro processo, como na tela: no executável, ele também precisa abrir.
+        task = worker.Task(source, "json", target, data.ReadOptions(), data.WriteOptions())
+        assert "Autoteste" in worker.convert(task, threading.Event()).text, target
+
+    prices = PriceTable.load()  # precos.toml precisa ter ido para o executável
+    model = prices.models()[0]
+    count = tokens.count("Texto do autoteste", model, None)
+    assert count.tokens > 0 and not count.exact, "sem vocabulário, a contagem é estimada"
+    assert estimate_cost(prices, model, Usage(count.tokens)), f"sem preço para {model}"
+
+    (work / "grande.bin").write_bytes(bytes(50_000))
+    report = disk.scan(work, disk.Progress(), threading.Event())
+    assert report.root.logical >= 50_000 and not report.error_count
+
+    redaction = capture.Redaction(capture.Rect(10, 10, 20, 20))
+    covered = render.encode(render.render(Image.new("RGB", (60, 40), "red"), [redaction]), "png")
+    with Image.open(io.BytesIO(covered)) as image:
+        assert image.getpixel((15, 15)) == (0, 0, 0) and image.getpixel((5, 5)) == (255, 0, 0)
+    return f"JWT RS256, JSON para 3 formatos, {len(prices.models())} preços, disco e tarja"
+
+
 def _transcription(work: Path) -> str:
     from featherbox.tools.transcricao import logic
     from featherbox_kit.transcription import runner
@@ -575,6 +630,7 @@ async def _steps(shell, out: Path, report: dict) -> None:
         ("certificados", certificates),
         ("imagens_e_documentos", local(images_and_documents)),
         ("seguranca", local(_security)),
+        ("dev_e_utilitarios", local(_dev_and_utilities)),
         ("transcricao", local(_transcription)),
         ("youtube", local(_youtube)),
         ("busca_semantica", semantic),
