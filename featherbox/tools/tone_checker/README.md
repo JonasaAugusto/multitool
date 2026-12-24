@@ -17,7 +17,7 @@ mantendo a forma como você escreve. O resultado vai para uma caixa editável.
   (isso reduz, mas não elimina, o risco de injeção de prompt).
 - **Citação conferida:** o trecho mostrado entre aspas é recortado da sua mensagem. Se a IA citar
   algo que não está lá, o problema aparece como “Citação não conferida”, sem o trecho.
-- **Reescrita conferida:** a tela mostra o original ao lado do resultado e avisa sobre número,
+- **Reescrita conferida:** a tela mostra o original acima da reescrita e avisa sobre número,
   moeda, unidade, data, horário, link, nome, negação e condição ou compromisso (multa, prazo,
   “se”, “até”…) que saiu, entrou ou mudou, e sobre trecho copiado das amostras.
 - **Limites:** 8.000 caracteres de mensagem, 8.000 de amostras e 500 de contexto; acima disso, o
