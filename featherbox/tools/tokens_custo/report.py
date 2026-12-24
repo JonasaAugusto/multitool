@@ -19,12 +19,14 @@ NO_PRICE = "Sem preço cadastrado. Informe o preço ou atualize a tabela."
 UNKNOWN = "preço desconhecido"
 NOT_APPLICABLE = "não se aplica"
 CHECK_SOURCE = "confira na fonte"
-PARTS = {
-    "input": "entrada sem cache",
+EMPTY = "—"  # ainda não há texto
+RATES = {
+    "input": "entrada",
     "cache_read": "cache lido",
     "cache_write": "cache gravado",
     "output": "saída",
 }
+PARTS = RATES | {"input": "entrada sem cache"}
 
 
 @dataclass(frozen=True)
@@ -33,7 +35,7 @@ class Line:
 
     model: str
     label: str
-    count: Count
+    count: Count | None  # None: ainda não há texto contado
     prices: tuple[Price, ...]
     costs: tuple[Cost, ...]
     problem: str = ""
@@ -45,13 +47,15 @@ class Line:
 
 
 def evaluate(
-    table: PriceTable, model: str, count: Count, *, cached: int = 0, output: int = 0
+    table: PriceTable, model: str, count: Count | None, *, cached: int = 0, output: int = 0
 ) -> Line:
     name = table.resolve(model) or model
     prices = tuple(table.prices(name))
     label = prices[0].label if prices else name
     if not prices:
         return Line(name, label, count, (), (), NO_PRICE)
+    if count is None:
+        return Line(name, label, count, prices, ())
     try:
         usage = Usage(count.tokens, cached=cached, output=output)
         costs = tuple(estimate_cost(table, name, usage))
@@ -87,11 +91,15 @@ def _about(count: Count) -> str:
     return "" if count.exact else "cerca de "
 
 
-def tokens_text(count: Count) -> str:
+def tokens_text(count: Count | None) -> str:
+    if count is None:
+        return EMPTY
     return _about(count) + number(count.tokens)
 
 
-def kind_text(count: Count) -> str:
+def kind_text(count: Count | None) -> str:
+    if count is None:
+        return EMPTY
     return "Exata" if count.exact else "Estimativa"
 
 
@@ -108,6 +116,8 @@ def cost_text(line: Line, *, peak: bool) -> str:
     bands = ("pico",) if peak else ("padrao", "fora_do_pico")
     if not any(p.band in bands for p in line.prices):
         return UNKNOWN
+    if line.count is None:
+        return EMPTY
     cost = next((c for c in line.costs if c.band in bands), None)
     return _about(line.count) + money(cost.total) if cost else "não calculado"
 
@@ -149,4 +159,5 @@ def band_text(price: Price) -> str:
 
 
 def origin_text(price: Price, today: date) -> str:
-    return f"preço de {date_text(price, today)}; {source_text(price)}: {price.source}"
+    address = f": {price.source}" if price.origin == "embutido" else ""
+    return f"preço de {date_text(price, today)}; {source_text(price)}{address}"

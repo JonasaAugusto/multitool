@@ -200,7 +200,7 @@ def test_atualizar_confirmado_vale_nos_outros_comandos(run, models_dev, text, tm
     file = tmp_path / "precos.json"
     assert run("atualizar-precos", "--precos", file, "--confirmar")[0] == 0
     code, out, _ = run("contar", text, "--precos", file, "--modelo", "gpt-novo")
-    assert code == 0 and "models.dev, não oficial: models.dev" in out
+    assert code == 0 and "; models.dev, não oficial\n" in out
     assert f"preço de {date.today():%d/%m/%Y}" in out
     (line,) = json.loads(run("contar", text, "--precos", file, "--modelo", "gpt-4o", "--json")[1])
     assert line["custos"][0]["oficial"] is False

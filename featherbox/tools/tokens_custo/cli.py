@@ -17,12 +17,6 @@ from featherbox_kit.files import same_file, saving_to
 from . import logic, prices, report, vocab
 
 _MAX_PRICES_FILE = 20 * 1024 * 1024
-_RATES = {
-    "input": "entrada",
-    "cache_read": "cache lido",
-    "cache_write": "cache gravado",
-    "output": "saída",
-}
 _NETWORK = (
     "O texto nunca sai deste computador. Só dois comandos acessam a internet, e só quando você os "
     "chama: baixar-vocabulario (huggingface.co) e atualizar-precos (models.dev, que não é a página "
@@ -222,7 +216,7 @@ def _models(args: argparse.Namespace) -> None:
         blocks += [f"{found[0].label} ({model})", f"  contagem: {kind}"]
         rows = []
         for price in found:
-            values = {name: getattr(price, field) for field, name in _RATES.items()}
+            values = {name: getattr(price, field) for field, name in report.RATES.items()}
             rates = "; ".join(f"{name} {report.rate(value)}" for name, value in values.items())
             blocks.append(f"  {report.band_text(price)}: {rates}")
             blocks.append(f"    {report.origin_text(price, today)}")
