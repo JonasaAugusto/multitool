@@ -190,6 +190,8 @@ class BackupManager:
                 if not all(isinstance(v, str) for v in (tool_id, collection, item_id)):
                     raise TypeError("identificador")
                 float(created), float(updated)
+                # Texto que o JSON aceita, mas que não pode ser gravado (metade de um par).
+                json.dumps(record, ensure_ascii=False).encode("utf-8")
         except (KeyError, TypeError, ValueError, OverflowError) as error:
             raise BackupError("Conteúdo do backup inválido.") from error
         valid = {}
