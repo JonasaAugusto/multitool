@@ -1,6 +1,7 @@
 """Tela do extrator de paleta, dentro do app."""
 
 import asyncio
+from types import SimpleNamespace
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
@@ -46,6 +47,7 @@ def test_page(qtbot, tool_context, monkeypatch):
             on_error(error)
         else:
             on_done(result)
+        return SimpleNamespace(set_name=lambda _name: None)  # o app dá nome à tarefa
 
     monkeypatch.setattr(ctx.app, "run_async", immediate)
 

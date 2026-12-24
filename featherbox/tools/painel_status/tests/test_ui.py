@@ -1,6 +1,7 @@
 """Tela do painel de status. A rede é simulada."""
 
 import asyncio
+from types import SimpleNamespace
 
 import httpx
 
@@ -27,6 +28,7 @@ def test_page(qtbot, tool_context, monkeypatch):
 
     def immediate(coroutine, on_done=None, on_error=None):
         on_done(asyncio.run(coroutine))
+        return SimpleNamespace(set_name=lambda _name: None)  # o app dá nome à tarefa
 
     monkeypatch.setattr(ctx.app, "run_async", immediate)
 

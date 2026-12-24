@@ -68,6 +68,9 @@ class _Task:
     def cancel(self):
         self.cancelled = True
 
+    def set_name(self, _name):
+        pass
+
     def add_done_callback(self, _callback):
         pass
 
