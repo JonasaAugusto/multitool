@@ -236,18 +236,27 @@ def test_missing_part_keeps_what_the_person_did(loop, make_page, monkeypatch):
     page.table.item(2, 2).setText("sexta")
     page.table.setCurrentCell(2, 0)
     page.checked_button.click()
+    page.table.setCurrentCell(3, 0)
+    page.delete_button.click()
+    page.add_button.click()
+    page.table.item(last, 0).setText("Minha tarefa")
     page.resume_button.click()
     task = page.ai.send_now()
     page.table.setCurrentCell(last, 3)  # ainda digitando quando a resposta chega
+    assert page.source.text() == "Tarefa criada por você."
     page.table.editItem(page.table.item(last, 3))
-    page.table.viewport().findChild(QLineEdit).setText("Bia")
+    page.table.viewport().findChildren(QLineEdit)[-1].setText("Bia")
     loop.run_until_complete(asyncio.wait([task]))
     assert page.table.rowCount() == 400 and page.resume_button.isHidden()
     assert page.table.item(0, 0).text() == "Meu título"
     assert page.table.item(1, 0).checkState() == Qt.CheckState.Unchecked
     assert page.table.item(2, 2).text() == "sexta" and page.table.item(2, CHECK).text() == ""
-    assert page.table.item(399, 3).text() == "Bia"
-    assert len(page.selected_tasks()) == 399
+    assert [page.table.item(399, column).text() for column in (0, 3)] == ["Minha tarefa", "Bia"]
+    titles = [task.title for task in page.selected_tasks()]
+    assert len(titles) == 399 and not any(title.startswith("Tarefa 3:") for title in titles)
+    page.restore_button.click()
+    assert page.table.item(3, 0).text().startswith("Tarefa 3:")
+    assert page.table.rowCount() == 401 and page.restore_button.isHidden()
 
 
 def test_missing_part_is_asked_for_the_message_of_the_table(loop, make_page, monkeypatch):
@@ -325,3 +334,23 @@ def test_failure_keeps_the_table(loop, five, fake_deepseek, status, reply, expec
     send(loop, five)
     assert expected in five.ai.status.text() and five.ai.run_button.isEnabled()
     assert five.table.rowCount() == 5
+
+
+def test_deleting_and_adding_change_what_is_exported(five):
+    assert five.restore_button.isHidden() and not five.delete_button.isEnabled()
+    five.table.setCurrentCell(1, 0)
+    five.delete_button.click()
+    five.add_button.click()
+    assert five.table.item(4, 0).text() == logic.NO_TITLE
+    five.table.item(4, 0).setText("Comprar pão")
+    five.table.item(4, 2).setText("10/01/2090")
+    five.apply_params({"formato": "ics"})
+    five.export_file()
+    events = read(five.save_button.artifact.path.read_bytes())
+    assert [event["SUMMARY"] for event in events] == ["Mandar a nota", "Pagar", "Comprar pão"]
+    for _ in range(5):
+        five.table.setCurrentCell(0, 0)
+        five.delete_button.click()
+    assert five.table.rowCount() == 0 and not five.export_button.isEnabled()
+    five.restore_button.click()
+    assert five.table.rowCount() == 6

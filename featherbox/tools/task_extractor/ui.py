@@ -95,7 +95,15 @@ class TaskExtractorPage(ToolPage):
         self.checked_button = button("Já conferi esta tarefa")
         self.checked_button.clicked.connect(self.mark_checked)
         card.body.addWidget(self.source)
-        card.body.addLayout(in_row(self.checked_button))
+        self.add_button = button("Adicionar tarefa")
+        self.add_button.clicked.connect(self.add_task)
+        self.delete_button = button("Excluir")
+        self.delete_button.clicked.connect(self.delete_task)
+        self.restore_button = button("Desfazer exclusões")
+        self.restore_button.clicked.connect(self.restore_tasks)
+        card.body.addLayout(
+            in_row(self.checked_button, self.add_button, self.delete_button, self.restore_button)
+        )
         self.help = muted("")
         self.questions = muted("")
         for label in (self.source, self.help, self.questions):
@@ -273,6 +281,29 @@ class TaskExtractorPage(ToolPage):
             self._replace(self.table.currentRow(), replace(row, task=logic.confirm(row.task)))
             self._invalidate_file()
 
+    def add_task(self) -> None:
+        self.table.setCurrentCell(-1, -1)  # grava a célula que estiver sendo editada
+        self._rows.append(rows.new_row())
+        self._fill_table()
+        last = self.table.rowCount() - 1
+        self.table.setCurrentCell(last, 0)
+        self.table.setFocus()
+        self.table.editItem(self.table.item(last, 0))
+
+    def delete_task(self) -> None:
+        line = self.table.currentRow()
+        if self._selected():
+            index = self._shown[line]
+            self.table.setCurrentCell(-1, -1)
+            self._rows[index] = replace(self._rows[index], deleted=True)
+            self._fill_table()
+            self.table.setCurrentCell(min(line, self.table.rowCount() - 1), 0)
+
+    def restore_tasks(self) -> None:
+        self.table.setCurrentCell(-1, -1)
+        self._rows = [replace(row, deleted=False) for row in self._rows]
+        self._fill_table()
+
     def _show_source(self) -> None:
         """Mostra e destaca o trecho da tarefa selecionada, se a mensagem ainda for a mesma."""
         selected = self._selected()
@@ -281,6 +312,8 @@ class TaskExtractorPage(ToolPage):
         self.text.setExtraSelections([])
         if task is None:
             text = "Selecione uma tarefa para ver de onde ela saiu." if self._shown else ""
+        elif selected.original is None:
+            text = "Tarefa criada por você."
         elif task.source:
             text = f"Trecho da mensagem: “{task.source}”"
         else:
@@ -290,6 +323,10 @@ class TaskExtractorPage(ToolPage):
         self.source.setText(text)
         self.source.setVisible(bool(text))
         self.checked_button.setVisible(bool(self._shown))
+        self.delete_button.setEnabled(task is not None)
+        self.delete_button.setVisible(bool(self._shown))
+        self.add_button.setVisible(self._request is not None)
+        self.restore_button.setVisible(any(row.deleted for row in self._rows))
         message = self.text.toPlainText()
         if task and task.span and self._request and message == self._request.text:
             self._highlight(message, *task.span)
