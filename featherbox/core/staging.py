@@ -211,7 +211,9 @@ class TrashService:
             ):
                 shutil.rmtree(folder, ignore_errors=True)
         for artifact in self.list_pending():
-            if not artifact.path.is_file():
+            # Pela pasta, e não pelo nome: um nome ilegível não quer dizer que o arquivo sumiu.
+            folder = self.staging_dir / artifact.id
+            if not (folder.is_dir() and any(folder.iterdir())):
                 self._remove(artifact.id)
         if expired:
             logger.info("Limpeza da Lixeira: {} item(ns) removido(s)", len(expired))

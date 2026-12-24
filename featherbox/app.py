@@ -227,8 +227,8 @@ def main(argv: list[str] | None = None) -> int:
         dialogs.error(
             None,
             APP_NAME,
-            f"{error}\nOs dados em {data_dir} foram cifrados por outro usuário ou computador. "
-            "Mova essa pasta e restaure um backup.",
+            f"{error}\nNada foi alterado em {data_dir}. Se você tem uma cópia dessa pasta, devolva "
+            "o arquivo da chave original. Se não, mova a pasta e restaure um backup.",
         )
         return 1
     except Exception:
