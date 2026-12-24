@@ -31,8 +31,8 @@ _log = logging.getLogger(__name__)
 
 NOTICE = (
     "O trecho, o banco ou motor, as opções da regex e o contexto vão para a API da DeepSeek, só "
-    "depois de você conferir a prévia. Dados pessoais são mascarados no SQL e no contexto; na "
-    "regex e em Detectar, o trecho vai como está, menos as senhas reconhecidas."
+    "depois de você conferir a prévia. CPF, CNPJ, e-mail e telefone escritos por extenso são "
+    "mascarados; o que só descreve um formato, como \\d{3}, fica na regex."
 )
 LOCAL = (
     "Roda neste computador, sem IA. O texto de teste e os exemplos não são enviados. "
@@ -367,6 +367,12 @@ class RegexSqlReviewPage(ToolPage):
             model=self.ctx.ai_model,
             waiting="Analisando com a DeepSeek (pode demorar um pouco)…",
         )
+        if request.warnings:
+            self.ai.status.show_message(
+                f"{logic.meaning_warning(request)} Para enviar como está, desmarque a caixa da "
+                "máscara.",
+                "warn",
+            )
 
     def _reviewed_done(self, review: logic.Review, request: logic.Request, dialect: str) -> None:
         self.ai.show_usage(review.usage, review.model or self.ctx.ai_model)

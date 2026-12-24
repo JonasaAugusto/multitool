@@ -8,8 +8,12 @@ testada no próprio computador, sem IA.
   mostra o texto exato que sairia; quem envia é **Enviar agora**. O conteúdo é tratado como dado, não
   como instrução (isso reduz, mas não elimina, o risco de injeção de prompt).
 - **Máscara:** senhas, chaves e tokens reconhecidos viram marcadores e voltam na resposta. E-mail,
-  CPF, telefone e outros dados pessoais também, no SQL e no contexto. Na regex e em `auto` o trecho
-  vai como está, menos os segredos: uma regex que descreve um CPF precisa chegar inteira. Senha em
+  CPF, CNPJ, telefone e outros dados pessoais também, no SQL e no contexto. Na regex, só CPF, CNPJ, e-mail
+  e telefone escritos por extenso, mesmo com escape (`123\.456\.789-09`): o que descreve um formato, como
+  `\d{3}\.\d{3}` ou `[\w.]+@empresa\.com`, chega inteiro. Se o dado também faz parte do padrão (entre
+  colchetes, com ponto sem escape ou seguido de repetição), a ferramenta avisa, e você decide: desmarque
+  a máscara, ou use `--sem-mascara`, para enviar como está. Em `auto`, vale a regra do SQL se o trecho
+  começa como SQL, e a da regex nos outros casos. Senha em
   `INSERT` sem a lista de colunas, em comentário ou em coluna de nome neutro escapa: leia a prévia.
 - **Entrada:** trecho (até 20.000 caracteres), tipo (`auto`, `regex`, `sql`), banco ou motor,
   opções da regex e contexto opcionais.

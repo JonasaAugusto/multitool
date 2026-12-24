@@ -1,16 +1,19 @@
-"""Senhas em literais de SQL, que o detector geral do kit não reconhece (biblioteca padrão).
+r"""O que o detector geral do kit não acha no SQL e na regex (biblioteca padrão).
 
-Acha pela posição: depois de PASSWORD ou IDENTIFIED BY, comparada ou atribuída a uma coluna de
-nome sensível, no VALUES de um INSERT com a lista de colunas, ou dentro de um endereço de conexão.
-Fica de fora, entre outros: INSERT sem a lista de colunas, coluna de nome neutro, senha em
-comentário e literal entre cifrões ($$...$$). Por isso existe a prévia.
+Senhas em literais de SQL: acha pela posição, depois de PASSWORD ou IDENTIFIED BY, comparada ou
+atribuída a uma coluna de nome sensível, no VALUES de um INSERT com a lista de colunas, ou dentro de
+um endereço de conexão. Fica de fora, entre outros: INSERT sem a lista de colunas, coluna de nome
+neutro, senha em comentário e literal entre cifrões ($$...$$). Por isso existe a prévia.
+
+Dados pessoais numa regex: só os escritos por extenso, mesmo com escape ("123\.456\.789-09"). O que
+descreve um formato ("\d{3}", "[\w.]+@") é padrão, não dado, e fica como está.
 """
 
 from __future__ import annotations
 
 import re
 
-from featherbox_kit.outgoing import Span
+from featherbox_kit.outgoing import Span, personal_spans
 
 _NAME = (
     r"(?:senha|password|passwd|passphrase|pwd|secret|segredo|token|api_?key|access_?key|"
@@ -77,3 +80,60 @@ def _add(spans: list[Span], match: re.Match[str]) -> None:
     for name in ("single", "double"):
         if name in match.re.groupindex and match[name]:
             spans.append(Span(*match.span(name), "SENHA"))
+
+
+# -- dados pessoais em regex -------------------------------------------------------
+PERSONAL = {"EMAIL": "e-mail", "CPF": "CPF", "CNPJ": "CNPJ", "TELEFONE": "telefone"}
+_META = "^$*+?{}[]|()"
+_SQL = re.compile(
+    r"\s*(?:--|/\*|(?:with|select|insert|update|delete|merge|replace|create|alter|drop|grant|explain"
+    r"|begin|declare|set|exec(?:ute)?|truncate)\b)",
+    re.IGNORECASE,
+)
+
+
+def looks_like_sql(code: str) -> bool:
+    """Para o tipo "auto": pelo começo. Na dúvida é regex, que tem a máscara mais cuidadosa."""
+    return bool(_SQL.match(code))
+
+
+def regex_personal_spans(pattern: str) -> tuple[list[Span], list[str]]:
+    """Os dados pessoais escritos por extenso e os avisos de onde trocá-los muda o sentido.
+
+    Há aviso se o dado está numa classe, tem ponto sem escape ou é seguido de repetição: aí ele
+    também é parte do padrão, e o marcador esconde isso da IA.
+    """
+    shadow, at, in_class = [], [], []
+    index, inside = 0, False
+    while index < len(pattern):
+        char, start = pattern[index], index
+        index += 1
+        escaped = char == "\\" and index < len(pattern)
+        if escaped:
+            char = pattern[index]
+            index += 1
+        elif char == "[":
+            inside = True
+        elif char == "]":
+            inside = False
+        # O que não é um caractere literal vira quebra de linha, que nenhum formato atravessa.
+        meta = char.isalnum() if escaped else char in _META or char == "\\"
+        shadow.append("\n" if meta else char)
+        at.append((start, index))
+        in_class.append(inside)
+    spans, warnings = [], []
+    for found in personal_spans("".join(shadow)):
+        if found.kind not in PERSONAL:
+            continue
+        start, end = at[found.start][0], at[found.end - 1][1]
+        spans.append(Span(start, end, found.kind))
+        reason = ""
+        if any(in_class[found.start : found.end]):
+            reason = "está entre colchetes"
+        elif pattern[end : end + 1] and pattern[end] in "*+?{":
+            reason = "é seguido de uma repetição"
+        elif any(pattern[a] == "." for a, _ in at[found.start : found.end]):
+            reason = "tem ponto sem escape, que casa com qualquer caractere"
+        if reason:
+            warnings.append(f"{PERSONAL[found.kind]} na posição {start + 1} {reason}")
+    return spans, warnings

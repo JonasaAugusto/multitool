@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 
 import pytest
 
@@ -177,10 +178,62 @@ def test_personal_data_can_be_let_through_but_not_secrets():
 @pytest.mark.parametrize("kind", ["regex", "auto"])
 @pytest.mark.parametrize(
     "code",
-    [r"^\d{3}\.\d{3}\.\d{3}-\d{2}$", r"[\w.+-]+@[\w-]+\.com\.br", "123.456.789-09|ana@x.com.br"],
+    [
+        r"^\d{3}\.\d{3}\.\d{3}-\d{2}$",
+        r"[\w.+-]+@[\w-]+\.com\.br",
+        r"\w+@empresa\.com\.br",
+        r".+@empresa.com.br",
+        r"(?:ana|bia).*@empresa\.com",
+        r"\(?\d{2}\)?\s?9\d{4}-\d{4}",
+        r"[0-9]{2}\.?[0-9]{3}/0001-[0-9]{2}",
+    ],
 )
 def test_regex_that_describes_personal_data_is_not_changed(kind, code):
-    assert f">\n{code}\n</trecho-" in logic.build_request(code, kind).sending().text
+    request = logic.build_request(code, kind)
+    assert f">\n{code}\n</trecho-" in request.sending().text and not request.warnings
+
+
+@pytest.mark.parametrize("kind", ["regex", "auto"])
+@pytest.mark.parametrize(
+    "code,masked",
+    [
+        (r"^(?:123\.456\.789-09|\d{11})$", r"^(?:[[CPF]]|\d{11})$"),
+        (r"^ana\.silva@empresa\.com\.br$", "^[[EMAIL]]$"),
+        (r"^\(11\) 98765-4321\b", r"^[[TELEFONE]]\b"),
+        (r"cnpj:\s*11\.222\.333\/0001-81", r"cnpj:\s*[[CNPJ]]"),
+    ],
+)
+def test_written_out_personal_data_leaves_a_regex_masked(kind, code, masked):
+    client = Echo(lambda sent: {"resumo": "ok", "versao_sugerida": sent})
+    request = logic.build_request(code, kind)
+    sent = re.sub(r"(?<=[A-Z])-[0-9a-f]+-\d+(?=\]\])", "", request.protected[0].text)
+    assert sent == masked and not request.warnings
+    result = asyncio.run(logic.review(client, None, request))
+    assert result.suggestion == code and not result.alerts  # volta com o escape e tudo
+    assert logic.build_request(code, kind, personal=False).protected[0].text == code
+
+
+@pytest.mark.parametrize(
+    "code,reason",
+    [
+        ("123.456.789-09|x", "ponto sem escape"),
+        (r"[ana@x\.com]+", "entre colchetes"),
+        (r"^123\.456\.789-09?$", "repetição"),
+    ],
+)
+def test_a_mask_that_hides_part_of_the_pattern_is_pointed_out(code, reason):
+    request = logic.build_request(code, "regex")
+    assert request.protected[0].counts and reason in request.warnings[0]
+    assert "123" not in str(request.warnings) and "ana" not in str(request.warnings)
+    chosen = logic.build_request(code, "regex", personal=False)
+    assert chosen.protected[0].text == code and not chosen.warnings
+
+
+def test_detecting_uses_the_rule_of_sql_when_it_starts_like_sql():
+    code = "SELECT 1 WHERE p = '(11) 98765-4321' -- ana@x.com.br"
+    request = logic.build_request(code, "auto")
+    assert dict(request.protected[0].counts) == {"TELEFONE": 1, "EMAIL": 1}
+    assert "p = '[[TELEFONE-" in request.protected[0].text
 
 
 def test_secret_inside_a_regex_is_masked():

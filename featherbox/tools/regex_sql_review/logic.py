@@ -15,7 +15,7 @@ from featherbox_kit.ai import AIClient, AIResponseError, Usage, parse_json
 from featherbox_kit.outgoing import Outgoing, Sending, protect, sending
 from featherbox_kit.prompts import Isolation
 
-from .masking import sql_secret_spans
+from .masking import looks_like_sql, regex_personal_spans, sql_secret_spans
 from .tester import FLAGS
 
 MAX_CODE_CHARS = 20_000
@@ -116,6 +116,7 @@ class Request:
     messages: list[dict[str, str]]
     nonce: str
     protected: tuple[Outgoing, ...]  # o trecho é o primeiro
+    warnings: tuple[str, ...] = ()  # onde a máscara esconde parte do padrão da regex
 
     def sending(self) -> Sending:
         return sending([self.messages], self.protected)
@@ -132,8 +133,8 @@ def build_request(
 ) -> Request:
     """Monta o pedido, já mascarado. Não envia nada.
 
-    Segredos são sempre trocados por marcadores. Dados pessoais, só no SQL e no contexto: uma regex
-    que descreve um CPF ou e-mail precisa chegar inteira.
+    Segredos são sempre trocados por marcadores; dados pessoais, salvo ``personal=False``. Na regex,
+    só os escritos por extenso: a que descreve um CPF ou e-mail chega inteira.
     """
     if not code.strip():
         raise ReviewError("Cole a regex ou a query que você quer revisar.")
@@ -150,8 +151,12 @@ def build_request(
     lines = [f"Tipo: {'identifique' if kind == 'auto' else KINDS[kind]}."]
     if flags:
         lines.append(f"Opções da regex: {', '.join(flags)}.")
-    secrets = () if kind == "regex" else sql_secret_spans(code)
-    protected = [protect(code, personal=personal and kind == "sql", extra=secrets)]
+    extra = [] if kind == "regex" else sql_secret_spans(code)
+    sql, warnings = kind == "sql" or (kind == "auto" and looks_like_sql(code)), []
+    if personal and not sql:
+        spans, warnings = regex_personal_spans(code)
+        extra += spans
+    protected = [protect(code, personal=personal and sql, extra=extra)]
     lines.append(isolation.wrap("trecho", protected[0].text))
     for name, title, text in (
         ("motor", "Banco ou motor", dialect.strip()[:MAX_DIALECT_CHARS]),
@@ -164,7 +169,15 @@ def build_request(
         {"role": "system", "content": _SYSTEM.format(nonce=isolation.nonce)},
         {"role": "user", "content": "\n\n".join(lines)},
     ]
-    return Request(code, kind, flags, messages, isolation.nonce, tuple(protected))
+    return Request(code, kind, flags, messages, isolation.nonce, tuple(protected), tuple(warnings))
+
+
+def meaning_warning(request: Request) -> str:
+    """Quem chama diz como desligar a máscara."""
+    return (
+        "A máscara esconde da IA uma parte do padrão, e a análise pode piorar: "
+        f"{'; '.join(request.warnings)}."
+    )
 
 
 def _clean(value: Any) -> str:

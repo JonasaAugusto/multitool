@@ -264,3 +264,14 @@ def test_nothing_leaves_without_a_yes(source, client, monkeypatch, capsys, typed
     assert ("[s/N]" in err) == (typed is not None) and ("nada foi enviado" in err) != sent
     if sent:  # o que foi mostrado é o que saiu
         assert all(message["content"] in err for message in client.calls[0][0])
+
+
+def test_the_mask_warns_when_it_hides_part_of_the_regex(tmp_path, capsys):
+    source = tmp_path / "expressao.txt"
+    source.write_text("123.456.789-09|x", "utf-8")
+    assert cli.main([str(source), "--ver-envio"]) == 0
+    out, err = capsys.readouterr()
+    assert "[[CPF-" in out and "ponto sem escape" in err and "--sem-mascara" in err
+    assert cli.main([str(source), "--ver-envio", "--sem-mascara"]) == 0
+    out, err = capsys.readouterr()
+    assert "123.456.789-09|x" in out and "ponto sem escape" not in err

@@ -162,6 +162,11 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
             flags=args.opcoes,
             personal=not args.sem_mascara,
         )
+        if request.warnings:
+            print(
+                f"Aviso: {logic.meaning_warning(request)} Use --sem-mascara para enviar como está.",
+                file=sys.stderr,
+            )
         if args.ver_envio:
             show_sending(request.sending())
             return

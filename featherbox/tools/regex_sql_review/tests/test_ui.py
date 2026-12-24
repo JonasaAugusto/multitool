@@ -124,6 +124,20 @@ def test_what_is_sent_equals_the_preview(loop, make_page, fake_deepseek, masked)
     assert not any(text in sent for text in ("texto-de-teste", "exemplo-bom", "exemplo-ruim"))
 
 
+def test_a_mask_that_hides_the_pattern_lets_the_person_choose(make_page, fake_deepseek):
+    page = make_page()
+    assert page.ai.mask_personal
+    page.code.setPlainText("123.456.789-09|x")
+    page.review()
+    assert "[[CPF-" in page.ai.preview.toPlainText()
+    status = page.ai.status
+    assert "ponto sem escape" in status.text() and status.property("level") == "warn"
+    page.ai.mask_box.setChecked(False)
+    page.review()
+    assert "123.456.789-09|x" in page.ai.preview.toPlainText() and not status.text()
+    assert fake_deepseek.requests == []
+
+
 def test_changing_the_input_closes_the_preview(make_page, fake_deepseek):
     page = make_page()
     page.code.setPlainText("a+")
