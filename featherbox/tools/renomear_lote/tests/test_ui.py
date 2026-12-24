@@ -725,6 +725,19 @@ def test_in_the_app_the_encrypted_history_survives(qtbot, app_page, folder):
     assert born(folder) == {"a.txt": "a.txt", "b.txt": "b.txt"}
 
 
+def test_in_the_app_the_work_is_signalled_until_it_ends(qtbot, app_page, folder):
+    """É assim que a atualização do app sabe que precisa esperar."""
+    write(folder, "a.txt")
+    page = app_page()
+    ready(qtbot, page, folder)
+    signals = page.ctx.app.hub.signals
+    assert "renomear_lote" not in signals
+    page.rename_button.click()
+    assert signals["renomear_lote"].level == "busy"
+    settle(qtbot, page)
+    assert "renomear_lote" not in signals
+
+
 def test_in_the_app_an_interrupted_batch_is_shown(qtbot, app_page, folder):
     page = app_page()
     write(folder, "a.txt")

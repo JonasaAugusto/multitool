@@ -686,6 +686,7 @@ class RenamePage(ToolPage):
             self._cancel = self._moving = None
             self.cancel_button.hide()
             self._set_busy("")
+            self.ctx.clear_signal()
             label.show_message(text, level)
             self._load_history()
             if self.sources:
@@ -712,6 +713,7 @@ class RenamePage(ToolPage):
         self.cancel_button.setEnabled(True)
         self.cancel_button.show()
         self._set_busy(what)
+        self.ctx.set_signal("busy", "Renomeando arquivos")
         self._timer.start()
         self._moving = self._worker.submit(lambda: work(cancel), done, failed)
 
