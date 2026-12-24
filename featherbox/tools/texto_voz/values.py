@@ -610,6 +610,76 @@ _DOCUMENTS = (
 )
 
 
+# Concordância. A lista pode errar; por isso a tela mostra cada troca e deixa editar o texto.
+
+_FEMININE = frozenset(
+    "árvore arte atitude ave base chave classe colher cor crise cruz dor equipe espécie face fase "
+    "flor fonte foto frase gente hipótese lei luz mãe mão metade moto mulher nave neve noite nuvem "
+    "ordem parede parte pele ponte rede saúde sede semente série superfície tarde tese torre tribo "
+    "vez voz amizade vontade virtude análise síntese dose greve febre capital filial raiz atriz "
+    "matriz diretriz cicatriz mente corrente morte sorte".split()
+)
+_FEMININE_PLURALS = frozenset(
+    "árvores artes atitudes aves bases chaves classes colheres cores crises cruzes dores equipes "
+    "espécies faces fases flores fontes fotos frases gentes hipóteses leis luzes mães mãos metades "
+    "motos mulheres naves neves noites nuvens ordens paredes partes peles pontes redes sedes "
+    "sementes séries superfícies tardes teses torres tribos vezes vozes amizades vontades virtudes "
+    "análises sínteses doses greves febres capitais filiais raízes atrizes matrizes diretrizes "
+    "cicatrizes mentes correntes mortes".split()
+)
+_MASCULINE = frozenset(
+    "dia mapa planeta cometa grama quilograma miligrama cinema clima drama trauma fantasma plasma "
+    "prisma pijama gorila panda samba guia papa poeta profeta pirata patriarca monarca astronauta "
+    "internauta atleta colega camarada pediatra psiquiatra delta karma coma aroma idioma diploma "
+    "sintoma hematoma axioma genoma dogma enigma estigma paradigma carisma magma panorama "
+    "telegrama programa diagrama organograma fluxograma holograma "
+    "para da na a uma cada contra agora ainda nada era seria fica nova nenhuma toda "
+    "coração corações".split()
+)
+_FEMININE_ISTA = frozenset("lista pista vista revista entrevista conquista crista".split())
+_LABEL = re.compile(
+    r"(?<!\w)(?:número|n[º°]|dia|página|pág\.|capítulo|item|sala|etapa|versão|artigo|"
+    r"questão|figura|tabela|fase|nível|linha|coluna|opção)\s{1,3}$",
+    re.IGNORECASE,
+)
+_NOUN = re.compile(
+    rf"(?:(?:[-–]|\s{{1,2}}(?:a|e|ou)\s{{1,2}}){_NUMBER})?(?:[ \u00a0]mil)?"
+    r"[ \u00a0]{1,2}([^\W\d_]{1,30})"
+)
+_HOUR_AFTER = re.compile(r"(?:^|\W)[àá]s\s{1,3}$", re.IGNORECASE)
+
+
+def feminine_noun(word: str) -> bool:
+    """Diz se o substantivo pede "duas" e "duzentas". Na dúvida, masculino."""
+    word = word.lower()
+    if word in _FEMININE or word in _FEMININE_PLURALS:
+        return True
+    single = word[:-1] if word.endswith("as") else word
+    if word in _MASCULINE or single in _MASCULINE:
+        return False
+    if single.endswith("ista"):
+        return single in _FEMININE_ISTA
+    if single.endswith(("ema", "grama")):
+        return single in ("gema", "algema")
+    return word.endswith(
+        ("a", "as", "agem", "agens", "dade", "dades", "ção", "ções", "são", "sões")
+    )
+
+
+def _counts_feminine(match: re.Match[str], number: str) -> bool:
+    before = _before(match)
+    if _LABEL.search(before):
+        return False
+    found = _NOUN.match(match.string, match.end())
+    word = found[1] if found else ""
+    # de 2 em diante o que se conta está no plural: "2 para" não é "duas"
+    counted = _single(number) or word.endswith("s")
+    if word and counted and feminine_noun(word):
+        return True
+    hour = number.isdigit() and 1 <= int(number) <= 23 and _HOUR_AFTER.search(before)
+    return bool(hour) and not (word and counted)
+
+
 # Da mais específica para a mais geral.
 RULES: tuple[Rule, ...] = (
     *_MONEY,

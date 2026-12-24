@@ -1,7 +1,7 @@
 import pytest
 
 from ..rules import apply, scan
-from ..values import RULES
+from ..values import RULES, feminine_noun
 
 
 def read(text):
@@ -216,3 +216,21 @@ def test_ordinals_and_romans(text, expected):
 )
 def test_phones_and_documents(text, expected):
     assert read(text) == expected
+
+
+@pytest.mark.parametrize(
+    "word",
+    "pessoas casas mulheres mães vezes noites partes viagem viagens cidade cidades opção opções "
+    "sessões revista horas fotos".split(),
+)
+def test_feminine_noun(word):
+    assert feminine_noun(word) and feminine_noun(word.upper())
+
+
+@pytest.mark.parametrize(
+    "word",
+    "dia dias problema problemas sistemas programas temas mapas planetas gramas corações "
+    "motoristas reais livros para".split(),
+)
+def test_masculine_noun(word):
+    assert not feminine_noun(word)
