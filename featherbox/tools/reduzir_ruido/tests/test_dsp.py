@@ -117,3 +117,23 @@ def test_memory_does_not_grow_with_duration():
 
     short, long = peak(5), peak(600)
     assert long < short + 200_000  # 10 minutos ocupariam 115 MB
+
+
+def test_frames_follow_the_reference():
+    """O modelo espera quadros centrados, em ordem e sem escala; o passo falso não perceberia."""
+    signal = np.random.default_rng(3).uniform(-0.9, 0.9, 5_000).astype(np.float32)
+    frames = []
+
+    def step(spec, state):
+        frames.append(spec[0, 0].copy())
+        return spec, state
+
+    enhance(signal, step)
+    padded = np.concatenate([np.zeros(480), signal, np.zeros(960)])
+    n = np.arange(960)
+    window = np.sin(np.pi / 2 * np.sin(np.pi * (n + 0.5) / 960) ** 2)
+    for index in range(11):
+        piece = padded[index * 480 : index * 480 + 960] * window
+        for frequency in (0, 1, 37, 480):
+            expected = np.sum(piece * np.exp(-2j * np.pi * frequency * n / 960))
+            assert complex(*frames[index][frequency]) == pytest.approx(expected, abs=1e-3)
