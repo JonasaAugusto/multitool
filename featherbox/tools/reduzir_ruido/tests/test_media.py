@@ -4,7 +4,9 @@ A sincronia é medida sem usar a ferramenta: um estalo no som é procurado na sa
 instante dele é comparado com o do primeiro quadro do vídeo.
 """
 
+import functools
 import hashlib
+import json
 import subprocess
 import threading
 from pathlib import Path
@@ -29,6 +31,11 @@ PULSE = 96_000  # amostra do estalo: 2 s
 def ffmpeg(*arguments) -> bytes:
     command = [TOOLS.ffmpeg, "-nostdin", "-v", "error", "-y", *map(str, arguments)]
     return subprocess.run(command, check=True, capture_output=True).stdout
+
+
+@functools.cache
+def encoders() -> str:
+    return ffmpeg("-encoders").decode()
 
 
 def digest(path: Path) -> str:
@@ -148,3 +155,147 @@ def test_fast_method_with_a_short_sound(tmp_path, seconds):
     file = sound(tmp_path / "a.wav", source=f"sine=440:r=48000:d={seconds}")
     audio = logic.extract(file, tmp_path)
     assert samples(audio, logic.clean(audio, tmp_path, method="rapido")).size == RATE * seconds
+
+
+# -- vídeo --
+H264 = ("-c:v", "libx264", "-preset", "ultrafast", "-bf", "2", "-c:a", "aac")
+VP8 = ("-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-c:a", "libopus")
+CODECS = {".mp4": H264, ".mov": H264, ".mkv": H264, ".ts": H264, ".webm": VP8}
+
+
+def video(path: Path, *extra, video_delay: float = 0, sound_delay: float = 0) -> Path:
+    codecs = CODECS[path.suffix]
+    if codecs[1] not in encoders():
+        pytest.skip(f"ffmpeg sem {codecs[1]}")
+    ffmpeg(
+        *("-itsoffset", video_delay, "-f", "lavfi", "-i", "testsrc2=s=160x120:r=25:d=3"),
+        *("-itsoffset", sound_delay, "-f", "lavfi", "-i", click(2, 3)),
+        *(*extra, *codecs, path),
+    )
+    return path
+
+
+def first_frame(path: Path, stream: str) -> float:
+    """Instante do primeiro quadro decodificado."""
+    command = [TOOLS.ffprobe, "-v", "error", "-select_streams", stream, "-of", "json"]
+    command += ["-read_intervals", "%+#60", "-show_entries", "frame=pts_time", str(path)]
+    found = json.loads(subprocess.run(command, check=True, capture_output=True).stdout)
+    return float(found["frames"][0]["pts_time"])
+
+
+def click_after_image(path: Path) -> float:
+    """Segundos entre o primeiro quadro do vídeo e o estalo."""
+    raw = ffmpeg("-i", path, "-map", "0:a:0", "-ac", 1, "-ar", RATE, "-f", "f32le", "-")
+    place = onset(np.frombuffer(raw, "<f4")) / RATE
+    return first_frame(path, "a:0") + place - first_frame(path, "v:0")
+
+
+def picture(path: Path) -> bytes:
+    """Resumo de cada pacote de vídeo, sem recodificar nem descartar nada."""
+    return ffmpeg("-i", path, "-map", "0:V:0", "-c", "copy", "-copyinkf", "-f", "md5", "-")
+
+
+def picture_times(path: Path) -> list[float]:
+    info = media.probe(TOOLS, path)
+    times = [time for time, _ in media.packets(TOOLS, path, info.video)]
+    return [time - times[0] for time in times]
+
+
+def treat(file: Path, folder: Path, output: Path, strength: float = 100, **options):
+    """Grava com o próprio original no lugar do tratado: o caminho dos arquivos é o mesmo."""
+    audio = logic.extract(file, folder, **options)
+    return logic.export(audio, audio.path, strength, output)
+
+
+@pytest.mark.parametrize("delays", [(0, 0.476), (0.7, 0)], ids=["som-depois", "video-depois"])
+@pytest.mark.parametrize("suffix", [".mp4", ".mkv", ".ts", ".webm"])
+def test_sound_stays_in_sync_and_the_picture_is_the_same(tmp_path, suffix, delays):
+    file = video(tmp_path / f"a{suffix}", video_delay=delays[0], sound_delay=delays[1])
+    before, output = digest(file), tmp_path / f"b{suffix}"
+    result = treat(file, tmp_path, output)
+    assert abs(click_after_image(output) - click_after_image(file)) <= 0.005
+    assert picture(output) == picture(file)
+    assert picture_times(output) == pytest.approx(picture_times(file), abs=0.0011)
+    old, new = media.probe(TOOLS, file), media.probe(TOOLS, output)
+    assert new.audios[0].channels == 2 and new.audios[0].sample_rate == RATE
+    assert abs(new.duration - old.duration) <= 0.05
+    assert (result.path, result.duration, result.notes) == (output, new.duration, ())
+    assert digest(file) == before
+
+
+def test_video_that_begins_between_keyframes(tmp_path):
+    whole = video(tmp_path / "a.ts", "-g", "50")
+    data = whole.read_bytes()
+    file = tmp_path / "meio.ts"  # como uma gravação de TV iniciada no meio
+    file.write_bytes(data[len(data) // 188 // 4 * 188 :])
+    output = tmp_path / "b.ts"
+    treat(file, tmp_path, output)
+    assert picture(output) == picture(file)
+    assert abs(click_after_image(output) - click_after_image(file)) <= 0.005
+
+
+def test_only_the_chosen_track_goes_out(tmp_path):
+    file = tmp_path / "a.mkv"
+    ffmpeg(
+        *("-f", "lavfi", "-i", "testsrc2=s=64x64:r=5:d=1", "-f", "lavfi", "-i", "sine=300:d=1"),
+        *("-f", "lavfi", "-i", "sine=3000:d=1", "-map", "0", "-map", "1", "-map", "2"),
+        *("-metadata:s:a:1", "language=por", *H264, file),
+    )
+    output = tmp_path / "b.mkv"
+    result = treat(file, tmp_path, output, track=1)
+    [stream] = media.probe(TOOLS, output).audios
+    assert stream.language == "por" and "faixa de som 2" in result.notes[0]
+    raw = ffmpeg("-i", output, "-ac", 1, "-ar", RATE, "-f", "f32le", "-")
+    wave = np.frombuffer(raw, "<f4")[RATE // 4 : RATE * 3 // 4]
+    assert np.argmax(np.abs(np.fft.rfft(wave))) * RATE / wave.size == pytest.approx(3000, abs=3)
+
+
+@pytest.mark.parametrize("suffix, codec", [(".mov", "mov_text"), (".mkv", "srt")])
+def test_subtitles_are_copied(tmp_path, suffix, codec):
+    text = tmp_path / "a.srt"
+    text.write_text("1\n00:00:01,000 --> 00:00:02,000\nOi\n")
+    file = video(tmp_path / f"a{suffix}", "-i", text, "-c:s", codec)
+    result = treat(file, tmp_path, tmp_path / f"b{suffix}")
+    assert result.notes == ()
+    lines = ffmpeg("-i", result.path, "-map", "0:s", "-f", "srt", "-").decode().split("\n")
+    assert [line.strip() for line in lines[1:3]] == ["00:00:01,000 --> 00:00:02,000", "Oi"]
+
+
+def test_subtitles_that_do_not_fit_are_left_out(tmp_path, monkeypatch):
+    text = tmp_path / "a.srt"
+    text.write_text("1\n00:00:01,000 --> 00:00:02,000\nOi\n")
+    file = video(tmp_path / "a.mkv", "-i", text, "-c:s", "srt")
+    real = media.run
+
+    def run(tools, arguments, **options):
+        if "0:s" in arguments:
+            raise media.MediaError("não aceita legendas")
+        return real(tools, arguments, **options)
+
+    monkeypatch.setattr(media, "run", run)
+    result = treat(file, tmp_path, tmp_path / "b.mkv")
+    assert "legendas" in result.notes[0]
+    assert "subtitle" not in [stream.kind for stream in media.probe(TOOLS, result.path).streams]
+
+
+def test_the_original_is_never_the_destination(tmp_path):
+    file = video(tmp_path / "a.mp4")
+    before = digest(file)
+    with pytest.raises(logic.NoiseError, match="nunca é alterado"):
+        treat(file, tmp_path, file)
+    with pytest.raises(logic.NoiseError, match="terminar em .mp4"):
+        treat(file, tmp_path, tmp_path / "b.avi")
+    assert digest(file) == before
+
+
+def test_other_containers_become_mkv(tmp_path):
+    file = tmp_path / "a.avi"
+    ffmpeg(
+        *("-f", "lavfi", "-i", "testsrc2=s=160x120:r=25:d=4", "-f", "lavfi", "-i", click()),
+        *("-c:v", "mpeg4", "-c:a", "pcm_s16le", file),
+    )
+    assert logic.output_suffixes(media.probe(TOOLS, file)) == (".mkv",)
+    output = tmp_path / "b.mkv"
+    treat(file, tmp_path, output)
+    assert picture(output) == picture(file)
+    assert abs(click_after_image(output) - click_after_image(file)) <= 0.005

@@ -13,12 +13,14 @@ import contextlib
 import math
 import os
 import threading
+import wave
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from featherbox_kit import media
+from featherbox_kit.files import same_file
 from featherbox_kit.processes import ProcessCancelled, ProcessError, run_process
 
 from . import dsp, model, worker
@@ -33,13 +35,30 @@ QUALITY_WARNING = (
     "piorar o som. Ouça um trecho antes de salvar."
 )
 FAST_NOTE = "Opção sem download, só para chiado leve e constante em fala clara."
+DEFAULT_STRENGTH = 75
 MAX_SECONDS = 3 * 3600
 MAX_CHANNELS = 8
 SAMPLE_SECONDS = 15  # trecho sugerido para ouvir antes
 MAX_SAMPLE_SECONDS = 30
 _SAMPLE = 4  # bytes de um float32
+_BLOCK = 10 * dsp.RATE  # amostras por canal lidas de cada vez
 _RAW = ("-f", "f32le")
 _FAST_DELAY = 1_200  # atraso do filtro, em amostras (25 ms)
+# Extensão do vídeo: parte do nome do contêiner na leitura e formato de gravação.
+_VIDEO = {
+    ".mp4": ("mp4", "mp4"),
+    ".m4v": ("mp4", "mp4"),
+    ".mov": ("mov", "mov"),
+    ".mkv": ("matroska", "matroska"),
+    ".webm": ("webm", "webm"),
+    ".ts": ("mpegts", "mpegts"),
+    ".mts": ("mpegts", "mpegts"),
+    ".m2ts": ("mpegts", "mpegts"),
+}
+_AAC_RATES = (
+    *(96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025),
+    8_000,
+)
 _QUIETEST, _LOUDEST = -80.0, -30.0  # chiado aceito pelo método rápido, em dB
 
 
@@ -67,6 +86,13 @@ class Audio:
     stream: media.Stream
     info: media.Info
     excerpt: bool = False  # só um trecho, para ouvir: não pode voltar ao vídeo
+
+
+@dataclass(frozen=True)
+class Result:
+    path: Path
+    duration: float
+    notes: tuple[str, ...]
 
 
 @contextlib.contextmanager
@@ -321,3 +347,199 @@ def _read(path: Path, channels: int, start: int, count: int) -> ndarray:
 
     offset = start * channels * _SAMPLE
     return np.fromfile(path, "<f4", count * channels, offset=offset).reshape(-1, channels)
+
+
+# -- mistura ------------------------------------------------------------------
+def mix_sample(
+    audio: Audio, treated: Path, strength: float, start: float, seconds: float, destination: Path
+) -> Path:
+    """Grava em ``destination`` um WAV de 16 bits, de até 30 s, para ouvir a mistura.
+
+    ``strength`` vai de 0 (original) a 100 (só o tratado). Com mais de dois canais, sai em mono.
+    """
+    import numpy as np
+
+    _check_strength(strength)
+    if not (math.isfinite(start) and math.isfinite(seconds)) or start < 0 or seconds <= 0:
+        raise NoiseError("O trecho escolhido não é válido.")
+    first = int(start * dsp.RATE)
+    count = min(int(min(seconds, MAX_SAMPLE_SECONDS) * dsp.RATE), audio.samples - first)
+    if count <= 0:
+        raise NoiseError("O trecho começa depois do final do som.")
+    mixed = _mix(audio, treated, strength, first, count)
+    if audio.channels > 2:
+        mixed = mixed.mean(axis=1, keepdims=True)
+    data = np.round(np.clip(np.nan_to_num(mixed), -1, 1) * 32_767).astype("<i2")
+    with wave.open(str(destination), "wb") as file:
+        file.setnchannels(data.shape[1])
+        file.setsampwidth(2)
+        file.setframerate(dsp.RATE)
+        file.writeframes(data.tobytes())
+    return Path(destination)
+
+
+def _check_strength(strength: float) -> None:
+    if not 0 <= strength <= 100:  # recusa também o que não é número
+        raise NoiseError("A intensidade vai de 0 a 100.")
+
+
+def _mix(audio: Audio, treated: Path, strength: float, start: int, count: int) -> ndarray:
+    """Média do original e do tratado, com o peso da intensidade, amostra a amostra."""
+    if strength == 0:
+        return _read(audio.path, audio.channels, start, count)
+    after = _read(treated, audio.channels, start, count)
+    if strength == 100:
+        return after
+    before = _read(audio.path, audio.channels, start, count)
+    return before + (after - before) * (strength / 100)
+
+
+@contextlib.contextmanager
+def _mixed_file(
+    audio: Audio,
+    treated: Path,
+    strength: float,
+    update: Callable[[float], None],
+    cancel: threading.Event | None,
+) -> Iterator[Path]:
+    """Arquivo cru com a mistura, apagado ao sair. Nos extremos, usa o que já existe."""
+    if strength in (0, 100):
+        yield audio.path if strength == 0 else treated
+        return
+    path = treated.with_name("mistura.f32")
+    try:
+        with path.open("wb") as file:
+            for start in range(0, audio.samples, _BLOCK):
+                if cancel is not None and cancel.is_set():
+                    raise Cancelled("Operação cancelada.")
+                count = min(_BLOCK, audio.samples - start)
+                file.write(_mix(audio, treated, strength, start, count).astype("<f4").tobytes())
+                update((start + count) / audio.samples)
+        yield path
+    finally:
+        path.unlink(missing_ok=True)
+
+
+# -- gravação -----------------------------------------------------------------
+def output_suffixes(info: media.Info) -> tuple[str, ...]:
+    """Extensões em que o resultado pode ser gravado; a primeira é a sugerida."""
+    suffix = info.path.suffix.lower()
+    reader, _ = _VIDEO.get(suffix, ("", ""))
+    return (suffix,) if reader and reader in info.container.split(",") else (".mkv",)
+
+
+def export(
+    audio: Audio,
+    treated: Path,
+    strength: float,
+    partial: Path,
+    *,
+    tools: media.Tools | None = None,
+    status: Status | None = None,
+    cancel: threading.Event | None = None,
+) -> Result:
+    """Grava em ``partial``, que deve vir de ``files.saving_to``, a mistura com ``strength``.
+
+    O vídeo é copiado sem recodificar. Em erro ou cancelamento, ``partial`` pode ter conteúdo: não o
+    aproveite.
+    """
+    partial, status = Path(partial).resolve(), status or Status()
+    _check_strength(strength)
+    if audio.excerpt:
+        raise ValueError("um trecho não pode ser exportado; use mix_sample")
+    if same_file(partial, audio.info.path):
+        raise NoiseError("O arquivo original nunca é alterado. Escolha outro destino.")
+    suffixes = output_suffixes(audio.info)
+    if partial.suffix.lower() not in suffixes:
+        raise NoiseError(f"O destino precisa terminar em {' ou '.join(suffixes)}.")
+    with _readable_errors():
+        tools = tools or media.find_tools()
+        media.check_space(partial.parent, audio.info.size + _sound_size(audio))
+        mixing = _progress(status, "Misturando")
+        with _mixed_file(audio, treated, strength, mixing, cancel) as raw:
+            notes = _export_video(audio, raw, partial, tools, _progress(status, "Gravando"), cancel)
+        duration = media.probe(tools, partial, cancel).duration
+    return Result(partial, duration, notes)
+
+
+def _sound_size(audio: Audio) -> int:
+    return audio.samples * audio.channels * 3  # em 24 bits, o maior dos formatos
+
+
+def _export_video(
+    audio: Audio,
+    raw: Path,
+    partial: Path,
+    tools: media.Tools,
+    update: Callable[[float], None],
+    cancel: threading.Event | None,
+) -> tuple[str, ...]:
+    subtitles = any(stream.kind == "subtitle" for stream in audio.info.streams)
+    while True:
+        arguments = [*_video_arguments(audio, raw, partial, subtitles), str(partial)]
+        try:
+            media.run(
+                tools, arguments, total=audio.info.duration, on_progress=update, cancel=cancel
+            )
+            return _left_out(audio, subtitles)
+        except media.MediaCancelled:
+            raise
+        except media.MediaError:
+            if not subtitles:
+                raise
+            subtitles = False
+
+
+def _video_arguments(audio: Audio, raw: Path, partial: Path, subtitles: bool) -> list[str]:
+    info, stream = audio.info, audio.stream
+    output = _VIDEO[partial.suffix.lower()][1]
+    sound = _opus(audio) if output == "webm" else _aac(audio)
+    language = ("-metadata:s:a:0", f"language={stream.language}") if stream.language else ()
+    return [
+        # Com -copyts, vídeo e legendas mantêm os instantes do original; o som é posto no dele.
+        *("-copyts", *media.input_arguments(info.path), *_raw_input(raw, audio.channels)),
+        *("-map", f"0:{info.video.index}", "-map", "1:a:0"),
+        *(("-map", "0:s", "-c:s", "copy") if subtitles else ()),
+        # Sem -copyinkf, os quadros de antes do primeiro quadro-chave seriam descartados.
+        *(
+            "-c:v",
+            "copy",
+            "-copyinkf:v",
+            "-af",
+            f"asetpts=PTS+{stream.start:.6f}/TB",
+            *sound,
+            *language,
+        ),
+        *("-map_metadata", "0", "-map_chapters", "0", "-f", output),
+    ]
+
+
+def _aac(audio: Audio) -> tuple[str, ...]:
+    rate = audio.stream.sample_rate
+    rate = rate if rate in _AAC_RATES else dsp.RATE
+    return ("-c:a", "aac", "-b:a", f"{max(192, 64 * audio.channels)}k", "-ar", str(rate))
+
+
+def _opus(audio: Audio) -> tuple[str, ...]:
+    return ("-c:a", "libopus", "-b:a", f"{max(160, 64 * audio.channels)}k", "-ar", str(dsp.RATE))
+
+
+def _left_out(audio: Audio, subtitles: bool) -> tuple[str, ...]:
+    """O que o original tem e a saída não."""
+    streams, notes = audio.info.streams, []
+    if len(audio.info.audios) > 1:
+        number = audio.info.audios.index(audio.stream) + 1
+        notes.append(
+            f"Só a faixa de som {number} foi tratada e está no resultado; as outras "
+            f"{len(audio.info.audios) - 1} ficaram de fora."
+            if len(audio.info.audios) > 2
+            else f"Só a faixa de som {number} foi tratada e está no resultado; a outra ficou de "
+            "fora."
+        )
+    if not subtitles and any(stream.kind == "subtitle" for stream in streams):
+        notes.append("As legendas ficaram de fora: este formato não permite copiá-las.")
+    if sum(stream.kind == "video" for stream in streams) > 1:
+        notes.append("Capa e outras faixas de vídeo ficaram de fora.")
+    if any(stream.kind not in ("video", "audio", "subtitle") for stream in streams):
+        notes.append("Faixas de dados, como GPS e anexos, ficaram de fora.")
+    return tuple(notes)
