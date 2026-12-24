@@ -12,6 +12,7 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
+from itertools import islice
 from typing import Any
 
 from .model import (
@@ -530,6 +531,11 @@ def _yaml_loader() -> type:
 def _read_yaml(text: str, options: ReadOptions, notes: _Notes) -> Value:
     import yaml
 
+    # A libyaml compara cada %TAG com todos os anteriores: aos milhares, ela trava.
+    directives = list(islice(re.finditer(r"^%TAG\b", text, re.MULTILINE), MAX_DEPTH + 1))
+    if len(directives) > MAX_DEPTH:
+        place = _position(text, directives[-1].start())
+        raise DataError(f"O YAML tem mais de {MAX_DEPTH} diretivas %TAG", *place)
     loader = _yaml_loader()
     try:
         documents = _YamlTree(notes).build(yaml.parse(text, Loader=loader))

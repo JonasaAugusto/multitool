@@ -482,3 +482,11 @@ f: >-
 # seis"""
     assert notices(data, "yaml") == {"comentario": (True, 6, "")}
     assert notices(data.replace("\n", "\r\n"), "yaml") == {"comentario": (True, 6, "")}
+
+
+def test_yaml_too_many_directives_do_not_stall(loader):
+    data = "".join(f"%TAG !a{index}! tag:x\n" for index in range(100_000)) + "--- a"
+    started = time.perf_counter()
+    assert "%TAG" in fails_at(data, "yaml", 101, 1)
+    assert time.perf_counter() - started < 1
+    assert value("%TAG !e! tag:yaml.org,2002:\n--- !e!str 1", "yaml") == "1"
