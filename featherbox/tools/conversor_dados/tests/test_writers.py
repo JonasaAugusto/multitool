@@ -1,6 +1,7 @@
 import json
 
 import pytest
+import yaml
 
 from .. import writers
 from ..model import MAX_DEPTH, DataError, Moment, Number
@@ -121,3 +122,57 @@ def test_too_deep_is_refused(fmt):
 def test_json_accepts_the_same_depth_as_the_reader():
     data = "[" * MAX_DEPTH + "]" * MAX_DEPTH
     assert text(read(data, "json").value, "json", indent=0) == data + "\n"
+
+
+# YAML
+
+TRICKY = (
+    *("no", "Y", "on", "0123", "1e3", "0o17", "0x1F", "12:30", "1_000", "null", "~", "", " x "),
+    *("2026-12-23", ".inf", "+5", "-", "- a", "a: b", "a #b", "# a", "<<", "=", "&a", "*a", "!x"),
+    *("---", "%TAG", "a\nb", "a\n", "a\n\n", "\na", " a\nb", "a \nb", "a\n---\nb", "a\r\nb", "\r"),
+    *("a\tb", "\ta\nb", "a\n\tb", "\x00", "\x85", "a\u2028b", "a\n\u2029b", "\ufeff", "\ufeffa\nb"),
+    *("ação", "😀", "a\n😀", "\U0010ffff", "'", '"', "\\n", "{", "[a]", "a" * 300, "a b " * 90),
+)
+
+
+@pytest.mark.parametrize("sample", TRICKY)
+def test_yaml_text_stays_text_in_two_readers(sample):
+    for value in (sample, [sample], {sample: [{sample: sample}], "b": {"c": [[sample]]}}):
+        result = text(value, "yaml")
+        assert read(result, "yaml").value == value
+        assert yaml.safe_load(result) == value
+        assert notices(value, "yaml") == {}
+
+
+def test_yaml_layout_order_and_accents():
+    value = {"z": ["ação", {"b": True, "a": None}, {}, []], "a": "linha 1\nlinha 😀"}
+    assert text(value, "yaml") == (
+        "z:\n- ação\n- b: true\n  a: null\n- {}\n- []\na: |-\n  linha 1\n  linha 😀\n"
+    )
+
+
+def test_yaml_numbers_keep_digits_and_type_in_both_versions():
+    value = [BIG, PRICE, Number("1e400", False), Number("1E-7", False), Number("-0", True)]
+    result = text(value, "yaml")
+    assert result == "- 12345678901234567890123\n- 1.10\n- 1.0e+400\n- 1.0e-7\n- -0\n"
+    assert [type(item) for item in yaml.safe_load(result)] == [int, float, float, float, int]
+    assert notices(value, "yaml") == {"numero-preciso": (False, 2, "[0], [2]")}
+
+
+def test_yaml_keeps_nan_infinity_and_dates():
+    value = [Number("nan", False), Number("-inf", False), DAY]
+    value.append(Moment("data-hora", "2026-12-23T10:00:00.1234567890-03:00"))
+    assert read(text(value, "yaml"), "yaml").value == value
+    assert notices(value, "yaml") == {}
+
+
+def test_yaml_time_of_day_becomes_text_with_a_notice():
+    assert text([Moment("hora", "07:32:00")], "yaml") == '- "07:32:00"\n'
+    assert notices([Moment("hora", "07:32:00")], "yaml") == {"data-texto": (False, 1, "[0]")}
+    long = Moment("data-hora", "2026-12-23T10:00:00." + "1" * 101)
+    assert notices([long], "yaml") == {"data-texto": (False, 1, "[0]")}
+
+
+def test_yaml_never_uses_aliases():
+    shared = {"a": ["x"]}
+    assert text([shared, shared], "yaml") == "- a:\n  - x\n- a:\n  - x\n"

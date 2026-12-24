@@ -239,10 +239,95 @@ def _json_scalar(value: Value) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+# YAML
+
+_YAML_TAG = "tag:yaml.org,2002:"
+# Na dúvida, aspas: cobre o que o YAML 1.1 ou o 1.2 leria como outro tipo.
+_YAML_QUOTED = re.compile(
+    r"[-+.~<=0-9]|(?:y|n|yes|no|on|off|true|false|null)\Z|[^\n]*[\x85\u2028\u2029]", re.IGNORECASE
+)
+# Bloco "|" só para texto simples de várias linhas; com o resto, aspas e códigos de escape.
+_YAML_BLOCK = re.compile(
+    r"(?=[^\n]*\n)[^\s\x00-\x1f](?:[^\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029])*"
+)
+_YAML_FRACTION = 100  # casas nos segundos que o leitor de YAML aceita
+
+
+class _YamlAdapter(_Adapter):
+    def moment(self, moment: Moment) -> Value:
+        fraction = moment.text.partition(".")[2]
+        if moment.kind != "hora" and len(re.match("[0-9]*", fraction)[0]) <= _YAML_FRACTION:
+            return moment
+        self.note("data-texto", _DATE_LOSS)
+        return moment.text
+
+
+def _render_yaml(value: Value, options: WriteOptions, out: _Output) -> None:
+    import yaml
+
+    yaml.serialize(
+        _yaml_node(value, is_root=True),
+        out,
+        Dumper=yaml.SafeDumper,  # o emissor em C trocaria emoji por código
+        indent=max(options.indent, 2),
+        width=float("inf"),
+        allow_unicode=True,
+    )
+
+
+def _yaml_node(value: Value, is_root: bool = False) -> Any:
+    """Um nó novo por valor: assim nunca sai âncora nem alias."""
+    import yaml
+
+    if isinstance(value, dict):
+        pairs = [(_yaml_text(key, False), _yaml_node(item)) for key, item in value.items()]
+        return yaml.MappingNode(_YAML_TAG + "map", pairs, flow_style=False)
+    if isinstance(value, list):
+        items = [_yaml_node(item) for item in value]
+        return yaml.SequenceNode(_YAML_TAG + "seq", items, flow_style=False)
+    if isinstance(value, str):
+        return _yaml_text(value, not is_root)
+    if value is None:
+        return yaml.ScalarNode(_YAML_TAG + "null", "null")
+    if isinstance(value, bool):
+        return yaml.ScalarNode(_YAML_TAG + "bool", "true" if value else "false")
+    if isinstance(value, Moment):
+        return yaml.ScalarNode(_YAML_TAG + "timestamp", value.text)
+    if value.integer:
+        return yaml.ScalarNode(_YAML_TAG + "int", value.text)
+    return yaml.ScalarNode(_YAML_TAG + "float", _yaml_float(value.text))
+
+
+def _yaml_text(text: str, block: bool) -> Any:
+    import yaml
+
+    style = None
+    if "\n" in text:
+        is_plain = block and _YAML_BLOCK.fullmatch(text) and " \n" not in text and text[-1] != " "
+        style = "|" if is_plain else '"'
+    elif _YAML_QUOTED.match(text):
+        style = '"'
+    return yaml.ScalarNode(_YAML_TAG + "str", text, style=style)
+
+
+def _yaml_float(text: str) -> str:
+    """Com ponto e com sinal no expoente: sem eles, o YAML 1.1 lê texto."""
+    if text in ("nan", "inf", "-inf"):
+        return text.replace("inf", ".inf").replace("nan", ".nan")
+    mantissa, _, exponent = text.lower().partition("e")
+    if "." not in mantissa:
+        mantissa += ".0"
+    if not exponent:
+        return mantissa
+    return f"{mantissa}e{exponent if exponent[0] in '+-' else '+' + exponent}"
+
+
 _ADAPTERS: dict[str, Callable[[WriteOptions], Any]] = {
     "json": _JsonAdapter,
+    "yaml": _YamlAdapter,
 }
 
 _RENDERERS: dict[str, Callable[[Value, WriteOptions, _Output], None]] = {
     "json": _render_json,
+    "yaml": _render_yaml,
 }
