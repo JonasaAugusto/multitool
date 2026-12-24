@@ -239,6 +239,12 @@ def test_toml_huge_exponent_is_refused():
     assert "Expoente" in fails({"a": Number("1e" + "9" * 30, False)}, "toml")
 
 
+def test_toml_paths_follow_the_original_and_a_null_root_is_omitted():
+    assert notices([{"a": None}], "toml")["nulo-omitido"] == (True, 1, "[0].a")
+    assert text(None, "toml") == ""
+    assert notices(None, "toml") == {"raiz-itens": (False, 1, ""), "nulo-omitido": (True, 1, "")}
+
+
 @pytest.mark.parametrize("value", [["x"], "x", Number("5", True)])
 def test_toml_root_that_is_not_an_object_goes_to_itens(value):
     assert read(text(value, "toml"), "toml").value == {"itens": value}
@@ -468,6 +474,10 @@ def test_xml_text_key_alone_blank_or_out_of_order():
     assert notices({"a": {"#text": "x"}}, "xml") == {"so-texto": (False, 1, "a")}
     blank = {"a": {"b": "1", "#text": " \n"}}
     assert notices(blank, "xml") == {"texto-em-branco": (True, 1, "a.#text")}
+    alone = {"a": {"#text": None}, "b c": {"#text": "x"}}
+    assert body(alone) == '<raiz><a/><campo nome="b c">x</campo></raiz>'
+    assert notices(alone, "xml")["objeto-vazio"] == (True, 1, "a")
+    assert notices(alone, "xml")["so-texto"] == (False, 1, '"b c"')
     assert notices({"a": {"#text": "x", "@b": "1"}}, "xml") == {"ordem-chaves": (False, 1, "a")}
 
 

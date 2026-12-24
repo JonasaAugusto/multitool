@@ -12,7 +12,6 @@ import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import Any
 
 from .model import FORMATS, MAX_DEPTH, MAX_NODES, DataError, Moment, Notice, Number, Value
@@ -328,12 +327,13 @@ def _yaml_float(text: str) -> str:
 
 class _TomlAdapter(_Adapter):
     def root(self, value: Value) -> Value:
-        if not isinstance(value, dict):
-            self.note(
-                "raiz-itens", 'O TOML precisa de um objeto: o conteúdo foi para a chave "itens"'
-            )
-            value = {"itens": value}
-        return self.adapt(value)
+        if isinstance(value, dict):
+            return self.adapt(value)
+        self.note("raiz-itens", 'O TOML precisa de um objeto: o conteúdo foi para a chave "itens"')
+        if value is None and self._options.nulls == "omitir":
+            self._note_omitted()
+            return {}
+        return {"itens": self.adapt(value)}
 
     def mapping(self, value: dict[str, Value]) -> Value:
         self._check_order(value)
@@ -342,12 +342,13 @@ class _TomlAdapter(_Adapter):
                 if item is None:
                     self._path.append(key)
                     self.text(key)
-                    self.note(
-                        "nulo-omitido", "Chave com valor nulo omitida: o TOML não tem nulo", True
-                    )
+                    self._note_omitted()
                     self._path.pop()
             value = {key: item for key, item in value.items() if item is not None}
         return super().mapping(value)
+
+    def _note_omitted(self) -> None:
+        self.note("nulo-omitido", "Valor nulo omitido: o TOML não tem nulo", loss=True)
 
     def sequence(self, value: list[Value]) -> Value:
         if len({_toml_type(item) for item in value}) > 1:
@@ -558,13 +559,14 @@ _XML_NAME = re.compile(rf"[{_XML_START}][{_XML_START}\-.0-9\xb7\u0300-\u036f\u20
 _XML_RESERVED = ("http://www.w3.org/XML/1998/namespace", "http://www.w3.org/2000/xmlns/")
 
 
-@lru_cache(maxsize=1024)
 def _is_xml_name(name: str) -> bool:
     """A norma, com o expat por cima: ele ainda recusa algumas letras aceitas desde 2008."""
     from xml.parsers import expat
 
     if not _XML_NAME.fullmatch(name):
         return False
+    if name.isascii():
+        return True
     try:
         expat.ParserCreate("utf-8").Parse(f"<{name}/>".encode(), True)
     except expat.ExpatError:
@@ -644,8 +646,7 @@ class _XmlAdapter(_TextAdapter):
             return {**result, "#text": text} if text else result
         self._check_depth()
         if not value:
-            self.note("objeto-vazio", "Objeto vazio virou elemento vazio", loss=True)
-            return result or ""
+            return self._empty_object(result)
         own = _declared(value)
         prefixes |= own
         if not isinstance(value.get("@xml:space", []), dict | list):
@@ -672,7 +673,7 @@ class _XmlAdapter(_TextAdapter):
             order.append("#text")
         if order != list(value):
             self.note("ordem-chaves", _ORDER)
-        return self._with_text(result, text, bool(children) and not preserve)
+        return self._with_text(result, text, bool(children) and not preserve, label is not None)
 
     def _children(
         self,
@@ -701,19 +702,27 @@ class _XmlAdapter(_TextAdapter):
             if items is item:
                 self._path.pop()
 
-    def _with_text(self, result: dict[str, Value], text: str | None, strip: bool) -> Value:
+    def _empty_object(self, result: dict[str, Value]) -> Value:
+        self.note("objeto-vazio", "Objeto vazio virou elemento vazio", loss=True)
+        return result or ""
+
+    def _with_text(
+        self, result: dict[str, Value], text: str | None, strip: bool, is_labeled: bool
+    ) -> Value:
         if text is None:
             return result
+        is_alone = len(result) == int(is_labeled)  # fora o "@nome", não há mais nada
         if not text or strip and not text.strip(_XML_BLANK):
             self._path.append("#text")
             self.note("texto-em-branco", "Texto vazio ou só com espaços descartado", loss=True)
             self._path.pop()
-            return result or ""
-        if result:
-            result["#text"] = text
-            return result
-        self.note("so-texto", 'Objeto só com "#text" virou texto simples')
-        return text
+            return self._empty_object(result) if is_alone else result
+        if is_alone:
+            self.note("so-texto", 'Objeto só com "#text" virou texto simples')
+        if not result:
+            return text
+        result["#text"] = text
+        return result
 
 
 def _render_xml(value: Value, options: WriteOptions, out: _Output) -> None:
