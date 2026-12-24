@@ -14,6 +14,14 @@ param(
     [string]$Nsis = "build\nsis"
 )
 $ErrorActionPreference = "Stop"
+
+# Sem Get-FileHash: aberto de dentro do PowerShell 7, o 5.1 herda os módulos dele e não a encontra.
+function Get-Sha256([string]$path) {
+    $stream = [System.IO.File]::OpenRead($path)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { -join ($sha.ComputeHash($stream) | ForEach-Object { $_.ToString("x2") }) }
+    finally { $sha.Dispose(); $stream.Dispose() }
+}
 $ProgressPreference = "SilentlyContinue"
 Set-Location (Split-Path $PSScriptRoot)
 
@@ -50,7 +58,7 @@ if (-not (Test-Path -LiteralPath $zip)) {
     if ($LASTEXITCODE) { throw "O NSIS não foi baixado." }
     Move-Item -LiteralPath "$zip.parcial" $zip
 }
-if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $sha256) {
+if ((Get-Sha256 $zip) -ne $sha256) {
     throw "O NSIS em $zip não é o esperado (SHA-256 diferente). Nada foi extraido."
 }
 $extracted = Join-Path $tools "nsis-3.13"
@@ -84,5 +92,5 @@ if ($LASTEXITCODE) { throw "O makensis falhou." }
     version        = $version
     size           = (Get-Item -LiteralPath $setup).Length
     installed_size = $bytes
-    sha256         = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+    sha256         = Get-Sha256 $setup
 } | ConvertTo-Json -Compress
