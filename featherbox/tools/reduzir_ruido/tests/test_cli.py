@@ -60,7 +60,7 @@ def test_fast_method(tmp_path, capsys):
     assert logic.QUALITY_WARNING in text and "--trecho" in text and "Salvo em" in text
     assert text.index(logic.QUALITY_WARNING) < text.index("Reduzindo o ruído")
     with wave.open(str(output)) as saved:
-        assert (saved.getnchannels(), saved.getframerate()) == (1, 44_100)
+        assert saved.getparams()[:3] == (1, 3, 44_100)  # um canal, 24 bits e a mesma taxa
         assert abs(saved.getnframes() - 88_200) <= 44
     first = digest(output)
     assert cli.main(arguments) == 1

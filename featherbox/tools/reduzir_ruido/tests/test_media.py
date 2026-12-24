@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -98,10 +99,11 @@ def test_excerpt(tmp_path):
         logic.extract(file, tmp_path, start=4, seconds=1)
 
 
-@pytest.mark.parametrize("track", [-1, 1])
-def test_track_that_does_not_exist(tmp_path, track):
-    with pytest.raises(logic.NoiseError, match="faixa de som"):
-        logic.extract(sound(tmp_path / "a.wav"), tmp_path, track=track)
+def test_track_that_does_not_exist(tmp_path):
+    file = sound(tmp_path / "a.wav")
+    for track in (-1, 1):
+        with pytest.raises(logic.NoiseError, match="faixa de som"):
+            logic.extract(file, tmp_path, track=track)
 
 
 def test_video_without_sound(tmp_path):
@@ -226,6 +228,11 @@ def look(path: Path) -> Content:
     )
 
 
+def compare(*paths: Path) -> list[Content]:
+    with ThreadPoolExecutor() as pool:  # ao mesmo tempo: quase toda a demora é abrir programas
+        return list(pool.map(look, paths))
+
+
 def treat(file: Path, folder: Path, output: Path, strength: float = 100, **options):
     """Grava com o próprio original no lugar do tratado: o caminho dos arquivos é o mesmo."""
     audio = logic.extract(file, folder, **options)
@@ -238,7 +245,7 @@ def test_sound_stays_in_sync_and_the_picture_is_the_same(tmp_path, suffix, delay
     file = video(tmp_path / f"a{suffix}", video_delay=delays[0], sound_delay=delays[1])
     before, output = digest(file), tmp_path / f"b{suffix}"
     result = treat(file, tmp_path, output)
-    old, new = look(file), look(output)
+    old, new = compare(file, output)
     assert abs(new.click - old.click) <= 0.005
     assert new.same_picture(old)
     assert (new.sound["channels"], new.sound["sample_rate"]) == (2, str(RATE))
@@ -254,7 +261,7 @@ def test_video_that_begins_between_keyframes(tmp_path):
     file.write_bytes(data[len(data) // 188 // 4 * 188 :])
     output = tmp_path / "b.ts"
     treat(file, tmp_path, output)
-    old, new = look(file), look(output)
+    old, new = compare(file, output)
     assert new.same_picture(old) and abs(new.click - old.click) <= 0.005
 
 
@@ -305,10 +312,11 @@ def test_subtitles_that_do_not_fit_are_left_out(tmp_path, monkeypatch):
 def test_the_original_is_never_the_destination(tmp_path):
     file = video(tmp_path / "a.mp4")
     before = digest(file)
+    audio = logic.extract(file, tmp_path)
     with pytest.raises(logic.NoiseError, match="nunca é alterado"):
-        treat(file, tmp_path, file)
+        logic.export(audio, audio.path, 100, file)
     with pytest.raises(logic.NoiseError, match="terminar em .mp4"):
-        treat(file, tmp_path, tmp_path / "b.avi")
+        logic.export(audio, audio.path, 100, tmp_path / "b.avi")
     assert digest(file) == before
 
 
@@ -321,7 +329,7 @@ def test_other_containers_become_mkv(tmp_path):
     assert logic.output_suffixes(media.probe(TOOLS, file)) == (".mkv",)
     output = tmp_path / "b.mkv"
     treat(file, tmp_path, output)
-    old, new = look(file), look(output)
+    old, new = compare(file, output)
     assert new.same_picture(old) and abs(new.click - old.click) <= 0.005
 
 
@@ -343,7 +351,6 @@ def test_sound_out_of_place_is_not_saved(tmp_path):
 @pytest.mark.parametrize(
     "suffix, rate, codec",
     [
-        (".wav", 44_100, "pcm_s24le"),
         (".mp3", 22_050, "mp3"),
         (".flac", 96_000, "flac"),
         (".m4a", 44_100, "aac"),
@@ -357,7 +364,7 @@ def test_same_format_rate_and_duration(tmp_path, suffix, rate, codec):
     sound(file, "-metadata", "title=Teste", *extra, source=click(2, 3, rate))
     before, output = digest(file), tmp_path / f"b{suffix}"
     result = treat(file, tmp_path, output, 50)
-    old, new = look(file), look(output)
+    old, new = compare(file, output)
     found = (new.sound["codec_name"], new.sound["channels"], new.sound["sample_rate"])
     assert found == (codec, 2, str(rate))
     assert abs(new.duration - old.duration) <= 0.05 and abs(new.click - old.click) <= 0.005
