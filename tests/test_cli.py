@@ -115,3 +115,23 @@ def test_both_windowed_programs_use_the_safe_entry(monkeypatch):
     with pytest.raises(SystemExit) as stop:
         runpy.run_path(str(ROOT / "packaging" / "launcher.py"), run_name="__main__")
     assert stop.value.code == 0 and calls == [1]
+
+
+def test_child_process_of_the_executable_never_reaches_the_app(monkeypatch):
+    """No executável, o processo filho entra por ``window_main`` e para no freeze_support."""
+
+    class Child(Exception):
+        pass
+
+    def child():
+        raise Child
+
+    opened = []
+    monkeypatch.setattr(cli, "main", lambda args: opened.append(args) or 0)
+    monkeypatch.setattr(cli.multiprocessing, "freeze_support", child)
+    arguments = ["--multiprocessing-fork", "parent_pid=1", "pipe_handle=2"]
+    for args in (arguments, []):
+        with pytest.raises(Child):
+            cli.window_main(args)
+    assert opened == []
+    assert not cli._opens_window(arguments)  # nem se o freeze_support deixasse passar
