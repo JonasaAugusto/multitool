@@ -52,6 +52,16 @@ class _Run:
     usage: Usage = Usage()
     partial: Usage = Usage()  # com os blocos do envio em andamento
     model: str = ""
+    arrived: int = 0  # blocos que chegaram neste envio
+
+
+@dataclass(frozen=True)
+class _View:
+    """Uma tradução como estava na tela, com o que a pessoa editou."""
+
+    run: _Run
+    result: logic.Translation
+    text: str
 
 
 class TechTranslatorPage(ToolPage):
@@ -59,6 +69,9 @@ class TechTranslatorPage(ToolPage):
         super().__init__(ctx, parent)
         self.current: _Run | None = None  # a tradução que está na tela
         self.running: _Run | None = None
+        self.previous: _View | None = None  # a de antes de refazer, para poder voltar
+        self._result = logic.Translation("")
+        self._back_to_old = True  # se a guardada é a mais antiga das duas
         self._text = ""  # a tradução exata; a caixa troca alguns espaços especiais
         self._shown = ""  # como ela ficou na caixa: diferente disso, a pessoa editou
         self._saved_lines = ""
@@ -99,6 +112,13 @@ class TechTranslatorPage(ToolPage):
         for widget in (self.text, self.context, self.comments):
             card.body.addWidget(widget)
         self._build_glossary(card)
+        self.loose_note = StatusLabel()
+        self.loose_box = QCheckBox("Proteger essas linhas")
+        self.loose_box.setToolTip("Elas não são enviadas e ficam como estão na tradução.")
+        self.loose_box.hide()
+        self.loose_box.clicked.connect(self._loose_clicked)
+        card.body.addWidget(self.loose_note)
+        card.body.addWidget(self.loose_box)
         card.body.addWidget(self.ai)
         self.direction.currentIndexChanged.connect(self._input_changed)
         self.text.textChanged.connect(self._input_changed)
@@ -148,9 +168,19 @@ class TechTranslatorPage(ToolPage):
         self.retry_button = button("Refazer o que faltou", icon="refresh")
         self.retry_button.clicked.connect(self.retry)
         self.retry_button.hide()
+        self.redo_button = button("", icon="refresh")
+        self.redo_button.clicked.connect(self.redo_doubtful)
+        self.redo_button.hide()
+        self.back_button = button("")
+        self.back_button.clicked.connect(self.swap_version)
+        self.back_button.hide()
+        self.redo_note = muted("")
+        self.redo_note.hide()
         for widget in (self.result_status, self.warnings, self.output):
             card.body.addWidget(widget)
-        card.body.addLayout(row(self.copy_button, self.retry_button))
+        card.body.addLayout(row(self.copy_button, self.back_button))
+        card.body.addLayout(row(self.retry_button, self.redo_button))
+        card.body.addWidget(self.redo_note)
         return card
 
     def apply_params(self, params: dict[str, Any]) -> None:
@@ -164,6 +194,14 @@ class TechTranslatorPage(ToolPage):
     def _input_changed(self) -> None:
         self.ai.withdraw()
         self.detected.hide()
+        self.loose_note.clear()
+        self.loose_box.hide()
+        self.loose_box.setChecked(False)
+
+    def _loose_clicked(self) -> None:
+        """Refaz a prévia com a escolha. Continua sem enviar nada."""
+        self.ai.withdraw()
+        self.review()
 
     # --- Envio ---
 
@@ -171,13 +209,16 @@ class TechTranslatorPage(ToolPage):
     def edited(self) -> bool:
         return self.output.toPlainText() != self._shown
 
-    def _keeps_edits(self) -> bool:
+    def _keeps_edits(self, redo: bool = False) -> bool:
         """Pergunta antes de um envio cujo resultado tomaria o lugar do que a pessoa escreveu."""
+        text = "Quando a resposta chegar, o que você mudou à mão na tradução será perdido."
+        if redo:
+            text = (
+                "Quando a resposta chegar, a tradução nova não terá o que você mudou à mão. A "
+                "versão editada fica guardada até você refazer ou traduzir outra vez."
+            )
         return self.edited and not dialogs.confirm(
-            self,
-            "Trocar a tradução editada?",
-            "Quando a resposta chegar, o que você mudou à mão na tradução será perdido.",
-            "Continuar",
+            self, "Trocar a tradução editada?", text, "Continuar"
         )
 
     def review(self) -> None:
@@ -192,6 +233,7 @@ class TechTranslatorPage(ToolPage):
                 terms=glossary.parse_lines(self.terms.toPlainText()),
                 comments=self.comments.isChecked(),
                 personal=self.ai.mask_personal,
+                protect_lines=self.loose_box.isChecked(),
             )
         except (logic.TranslationError, glossary.GlossaryError) as error:
             self.ai.status.show_message(str(error), "error")
@@ -199,13 +241,39 @@ class TechTranslatorPage(ToolPage):
         if self._keeps_edits():
             return
         self._propose(_Run(job))
+        self._show_loose(job.loose)
         if self.direction.currentData() == "auto" and job.direction != "auto":
             label = logic.DIRECTIONS[job.direction][0]
             self.detected.setText(f"Idioma detectado: {label}. Se não for, escolha o sentido.")
             self.detected.show()
 
+    def _show_loose(self, lines: Sequence[str]) -> None:
+        kept = self.loose_box.isChecked()
+        self.loose_box.setVisible(bool(lines))
+        if not lines:
+            self.loose_note.clear()
+            return
+        if len(lines) == 1:
+            count = "1 linha parece"
+            end = "Não será enviada." if kept else "Será enviada e traduzida."
+        else:
+            count = f"{len(lines)} linhas parecem"
+            end = "Não serão enviadas." if kept else "Serão enviadas e traduzidas."
+        self.loose_note.show_message(
+            f"{count} código fora de cercas (```) e crases: {logic.quote_lines(lines)}. {end}",
+            "" if kept else "warn",
+        )
+
     def retry(self) -> None:
         """Nova prévia, só com os blocos que faltam da tradução que está na tela."""
+        self._redo()
+
+    def redo_doubtful(self) -> None:
+        """Nova prévia, só com os blocos já traduzidos que têm aviso de perda ou mudança."""
+        if self.current is not None:
+            self._redo(logic.doubtful(self.current.received))
+
+    def _redo(self, again: Sequence[int] = ()) -> None:
         run = self.current
         if run is None or self.running is not None:
             return
@@ -216,10 +284,10 @@ class TechTranslatorPage(ToolPage):
                 "warn",
             )
             return
-        if not self._keeps_edits():
-            self._propose(_Run(run.job, dict(run.received), run.usage, model=run.model))
+        if not self._keeps_edits(redo=True):
+            self._propose(_Run(run.job, dict(run.received), run.usage, model=run.model), again)
 
-    def _propose(self, run: _Run) -> None:
+    def _propose(self, run: _Run, again: Sequence[int] = ()) -> None:
         def send() -> Coroutine[Any, Any, logic.Translation]:
             self.running = run
             self._set_busy(True)
@@ -228,6 +296,7 @@ class TechTranslatorPage(ToolPage):
                 self.ctx.ai_model,
                 run.job,
                 dict(run.received),
+                again=again,
                 on_start=self._progress,
                 on_block=arrived,
             )
@@ -235,10 +304,11 @@ class TechTranslatorPage(ToolPage):
         def arrived(index: int, block: logic.Block, usage: Usage) -> None:
             run.received[index] = block
             run.partial += usage
+            run.arrived += 1
 
         run.partial = run.usage
         self.ai.propose(
-            logic.preview(run.job, run.received),
+            logic.preview(run.job, run.received, again=again),
             send,
             lambda result: self._done(run, result),
             self._failed,
@@ -251,7 +321,8 @@ class TechTranslatorPage(ToolPage):
 
     def _set_busy(self, busy: bool) -> None:
         self.output.setReadOnly(busy)
-        self.retry_button.setEnabled(not busy)
+        for item in (self.retry_button, self.redo_button, self.back_button, self.loose_box):
+            item.setEnabled(not busy)
 
     def _done(self, run: _Run, result: logic.Translation) -> None:
         run.usage += result.usage
@@ -268,21 +339,67 @@ class TechTranslatorPage(ToolPage):
         if run is None:
             return
         self._set_busy(False)
-        before = len(self.current.received) if self.current and self.current.job is run.job else 0
-        if len(run.received) > before:
+        if run.arrived:
             run.usage = run.partial
             self._finish(run, logic.assemble(run.job, run.received))
 
     def _finish(self, run: _Run, result: logic.Translation) -> None:
+        old = self.current
         self.running, self.current = None, run
         self._set_busy(False)
-        self._text = result.text
-        self.output.setPlainText(result.text)
-        self._shown = self.output.toPlainText()
+        same = old is not None and old.job is run.job
+        if same and run.arrived:
+            self.previous = _View(old, self._result, self.output.toPlainText())
+            self._back_to_old = True
+        elif not same:
+            self.previous = None
+        self._result = result
+        if run.arrived or not same:  # sem nada novo, o que a pessoa editou continua
+            self._show_text(result.text)
         self.ai.show_usage(run.usage, run.model or self.ctx.ai_model)
+        self._show_state(run, result)
+
+    def _show_text(self, text: str) -> None:
+        self._text = text
+        self.output.setPlainText(text)
+        self._shown = self.output.toPlainText()
+
+    def swap_version(self) -> None:
+        """Troca a tradução da tela pela outra versão guardada. Nada é enviado nem perdido."""
+        other, run = self.previous, self.current
+        if other is None or run is None or self.running is not None:
+            return
+        self.ai.withdraw()
+        self.previous = _View(run, self._result, self.output.toPlainText())
+        self._back_to_old = not self._back_to_old
+        other.run.usage = run.usage  # o que já foi gasto vale para as duas
+        self.current, self._result = other.run, other.result
+        self._show_text(other.result.text)
+        if other.text != self._shown:
+            self.output.setPlainText(other.text)
+        self._show_state(other.run, other.result)
+
+    def _show_state(self, run: _Run, result: logic.Translation) -> None:
+        """Avisos, situação e botões da tradução que está na tela."""
         self._show_warnings(result.warnings)
         missing = sum(block.text is None for block in result.blocks)
         self.retry_button.setVisible(missing > 0)
+        count = len(logic.doubtful(run.received))
+        one = count == 1
+        self.redo_button.setText(
+            "Refazer o bloco com aviso" if one else f"Refazer os {count} com aviso"
+        )
+        self.redo_button.setVisible(count > 0)
+        self.redo_note.setText(
+            f"Refazer {'o bloco' if one else 'os blocos'} com aviso é um novo pedido pago"
+            f"{'' if one else ' para cada um'}. A tradução atual só é trocada quando a nova chegar "
+            "inteira, e dá para voltar a ela. Avisos de glossário e de ordem não contam."
+        )
+        self.redo_note.setVisible(count > 0)
+        self.back_button.setText(
+            "Voltar à tradução anterior" if self._back_to_old else "Usar a tradução nova"
+        )
+        self.back_button.setVisible(self.previous is not None)
         if missing:
             blocks = f"{missing} de {len(result.blocks)} blocos"
             self.result_status.show_message(

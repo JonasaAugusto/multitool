@@ -5,10 +5,10 @@ category = "Produtividade"
 icon = "menu"
 entry = "ui:TaskExtractorPage"
 order = 80
-keywords = ["tarefas", "todo", "to-do", "afazeres", "email", "e-mail", "mensagem", "briefing", "checklist", "ia"]
-output_types = ["tarefas", "json", "arquivo:md", "arquivo:csv", "arquivo:json"]
+keywords = ["tarefas", "todo", "to-do", "afazeres", "email", "e-mail", "mensagem", "briefing", "checklist", "calendário", "agenda", "ics", "ia"]
+output_types = ["tarefas", "json", "arquivo:md", "arquivo:csv", "arquivo:json", "arquivo:ics"]
 ai_model = "flash"
 
 [params]
 texto = { type = "string", description = "Mensagem de onde extrair as tarefas" }
-formato = { type = "string", enum = ["md", "csv", "json"], description = "Formato do arquivo exportado" }
+formato = { type = "string", enum = ["md", "csv", "json", "ics"], description = "Formato do arquivo exportado" }

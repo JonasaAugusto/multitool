@@ -14,9 +14,10 @@ from pathlib import Path
 from typing import Any
 
 from featherbox_kit import cli
-from featherbox_kit.ai import AIClient, AIError
+from featherbox_kit.ai import AIClient, AIError, AIResponseError
 from featherbox_kit.cli_ai import (
     add_ai,
+    add_preview,
     client_or_env,
     deepseek_client,
     show_sending,
@@ -24,7 +25,7 @@ from featherbox_kit.cli_ai import (
 )
 from featherbox_kit.data import JsonData
 
-from . import logic, runner
+from . import generate, logic, runner
 
 __all__ = ["deepseek_client", "main"]  # a tela avulsa (ui.py) usa o mesmo cliente
 
@@ -115,6 +116,8 @@ def _review(args: argparse.Namespace, client: AIClient | None) -> int:
     command = logic.prepare_command(text)
     request = logic.review_request(shell, command)
     _warn_withheld(request)
+    if left := generate.remaining(command):
+        print(f"Preencha antes de rodar: {', '.join(left)}", file=sys.stderr)
     if args.ver_envio:
         show_sending(request.sending())
         return 0
@@ -126,6 +129,30 @@ def _review(args: argparse.Namespace, client: AIClient | None) -> int:
     cli.write_output(args, _review_text(outcome, assessment))
     if args.uso:
         show_usage(outcome.usage, args.modelo)
+    return 0
+
+
+def _generate(args: argparse.Namespace, client: AIClient | None) -> int:
+    """Só escreve o comando. Não há, de propósito, opção que também o execute."""
+    if not args.ver_envio:
+        cli.check_output(args)
+    request = generate.prepare(args.descricao, args.tipo, personal=not args.sem_mascara)
+    if args.ver_envio:
+        show_sending(request.sending())
+        return 0
+    client = client_or_env(client)
+    try:
+        result = asyncio.run(generate.generate(client, args.modelo, request))
+    except AIResponseError as error:
+        if args.uso:  # recusada, mas cobrada
+            show_usage(error.usage, args.modelo)
+        raise
+    # Os avisos saem antes do comando.
+    lines = [result.headline, *generate.report_lines(result), generate.NO_GUARANTEE]
+    print(_visible("\n".join((*lines, "Nada foi executado."))), file=sys.stderr, flush=True)
+    cli.write_output(args, result.command + "\n")
+    if args.uso:
+        show_usage(result.usage, args.modelo)
     return 0
 
 
@@ -214,6 +241,8 @@ def _run(args: argparse.Namespace, client: AIClient | None) -> int:
     if sys.platform != "win32":
         raise logic.SnippetError("A execução só funciona no Windows.")
     title, shell, text = _command(args)
+    if left := generate.remaining(text):
+        raise logic.SnippetError(f"Preencha antes de rodar: {', '.join(left)}. Nada foi executado.")
     folder = args.pasta.resolve() if args.pasta else None
     if folder and not folder.is_dir():
         raise logic.SnippetError(f"A pasta de trabalho não existe: {folder}")
@@ -295,6 +324,21 @@ def _parser() -> argparse.ArgumentParser:
     add_ai(review, _SENT)
     cli.add_output(review)
     review.set_defaults(run=_review, source=review)
+
+    create = commands.add_parser(
+        "gerar",
+        help="escreve um comando a partir de uma descrição, sem executar",
+        epilog=(
+            "O comando sai na saída padrão e os avisos, na de erros. Nada é executado: leia antes "
+            "de usar."
+        ),
+    )
+    create.add_argument("descricao", help="o que o comando deve fazer, entre aspas")
+    create.add_argument("--tipo", choices=logic.SHELLS, required=True)
+    add_preview(create)
+    add_ai(create, "o tipo de terminal e a descrição, com o que foi reconhecido mascarado,")
+    cli.add_output(create)
+    create.set_defaults(run=_generate)
 
     run = commands.add_parser(
         "rodar",

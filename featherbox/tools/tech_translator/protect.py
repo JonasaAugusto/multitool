@@ -14,8 +14,8 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 from collections import Counter
-from collections.abc import Collection, Iterator
-from dataclasses import dataclass
+from collections.abc import Collection, Iterator, Sequence
+from dataclasses import dataclass, replace
 
 from featherbox_kit.outgoing import Outgoing, Span, protect
 from featherbox_kit.sensitive import merge_spans
@@ -269,6 +269,63 @@ def _comments(text: str, fence: _Fence) -> Iterator[tuple[int, int]]:
                     yield left, right
 
 
+# -- linhas de código sem cercas -------------------------------------------------
+_LOOSE = re.compile(
+    r"""(?x)
+    (?:async\ )?def\ \w+\( | class\ \w+(?:\([^()]*\))?:$ | (?:export\ |async\ )*function\b[^()]*\(
+    | (?:from\ [\w.]+\ )?import\ [\w.*]+(?:,\ ?[\w.*]+)*(?:\ as\ \w+)?;?$
+    | import\ .{1,80}\ from\ ['"] | \#include\ [<"] | <\?php
+    | (?:const|let|var)\ [\w$,{}\[\]\ ]{1,60}=
+    | (?:public|private|protected)\ .*[({;]$
+    | .*\)\ ?\{$ | \}.*\{$ | [.\#]?[\w-]+\ ?\{.*\}$
+    | (?:if|elif|while)\ .*(?:==|!=|<=|>=|\().*:$
+    | for\ \w+\ in\ \S*[(\[._]\S*:$ | (?:try|else|finally):$
+    | [a-z_][\w.\[\]]*\ ?(?:[-+*/]=|:=|=)\ ?
+        (?:["'\[{(]|-?\d|[\w.]+\(|True|False|None|null|true|false|new\ )
+    | .*\ =\ .*;$ | [\w.]+\((?!(?:s|es|a|as|o|os)\)).*\);?$
+    | \$\ \S | >>>\ \S | PS\ [A-Z]:.*>
+    | git\ (?:clone|add|commit|push|pull|checkout|switch|merge
+        |rebase|status|log|diff|init|fetch|reset)\b
+    | (?:npm|yarn|pnpm)\ (?:install|i|run|start|test|ci|add)\b | pip3?\ install\b
+    | docker\ (?:run|build|compose|pull|push|exec|ps)\b | (?:sudo\ )?apt(?:-get)?\ install\b
+    | curl\ (?:-|http) | python3?\ (?:-m\ |\S+\.py) | cd\ [\w./~\\-]+$ | echo\ ["'$]
+    | SELECT\ .+\ FROM\b | INSERT\ INTO\ | UPDATE\ \w+\ SET\b
+    | DELETE\ FROM\ | (?:CREATE|ALTER|DROP)\ TABLE\b
+    """
+)
+
+
+def loose_code(text: str, spans: Sequence[Span]) -> list[Span]:
+    """Linhas que parecem código fora de cercas e crases. Regra simples: erra para os dois lados.
+
+    ``spans`` são os trechos já protegidos: uma linha sem letras fora deles não conta.
+    """
+    fences = _fences(text)
+    found: list[Span] = []
+    index = near = 0
+    for line in _LINE.finditer(text):
+        while index < len(fences) and fences[index].end <= line.start():
+            index += 1
+        if index < len(fences) and line.end() > fences[index].start:
+            continue
+        content = line[0].strip()
+        if not content or len(content) > 500 or "`" in content or not _LOOSE.match(content):
+            continue
+        start = line.start() + line[0].index(content)
+        end = start + len(content)
+        while near < len(spans) and spans[near].end <= start:
+            near += 1
+        rest, at, last = [], near, start
+        while at < len(spans) and spans[at].start < end:
+            rest.append(text[last : max(last, spans[at].start)])
+            last = max(last, spans[at].end)
+            at += 1
+        rest.append(text[last:end])
+        if _LETTER.search(" ".join(rest)):
+            found.append(Span(start, end, "CODIGO"))
+    return found
+
+
 def technical_spans(text: str, *, comments: bool = False) -> list[Span]:
     """Código, links, caminhos, variáveis, opções e tags, em ordem e sem cruzamento.
 
@@ -367,6 +424,21 @@ class Part:
                 warnings[-1] = f"A IA {verb} {what}, que foram retirados da tradução."
         return Review(self.outgoing.restore(text), text, tuple(warnings), intact)
 
+    def out_of_order(self, masked: str) -> tuple[str, ...]:
+        """Trechos e números que voltaram em outra ordem, para citar num aviso.
+
+        Só compara o que se confunde: código com código, link com link, número com número. A outra
+        língua pode pedir a troca; quem lê decide.
+        """
+        found = []
+        for group, items in _sequences(self.text).items():
+            back = _sequences(masked).get(group, [])
+            common = Counter(items) & Counter(back)
+            before, after = _only(items, common), _only(back, common)
+            moved = [old for old, new in zip(before, after, strict=True) if old != new]
+            found += [self._name(i) if MARK.fullmatch(i) else i for i in dict.fromkeys(moved)]
+        return tuple(found)
+
     def _comments_intact(self, reply: str) -> bool:
         if not self.comments:
             return True
@@ -418,9 +490,29 @@ class Part:
         return f"“{value if len(value) <= _SHOWN else value[:_SHOWN] + '…'}”"
 
 
-def split(text: str, limit: int, *, comments: bool = False, personal: bool = True) -> list[Part]:
-    """Protege o texto inteiro e só depois divide, sem cortar nenhum marcador."""
-    spans = technical_spans(text, comments=comments)
+def _joined(text: str, lines: list[Span]) -> list[Span]:
+    """Une linhas seguidas: assim a quebra entre elas também fica protegida."""
+    joined: list[Span] = []
+    for line in lines:
+        if joined and re.fullmatch(r"[^\S\n]*\n[^\S\n]*", text[joined[-1].end : line.start]):
+            line = replace(joined.pop(), end=line.end)
+        joined.append(line)
+    return joined
+
+
+def split(
+    text: str,
+    limit: int,
+    *,
+    comments: bool = False,
+    personal: bool = True,
+    lines: Sequence[Span] = (),
+) -> list[Part]:
+    """Protege o texto inteiro e só depois divide, sem cortar nenhum marcador.
+
+    ``lines`` são linhas a proteger inteiras, como as de ``loose_code``.
+    """
+    spans = [*technical_spans(text, comments=comments), *_joined(text, list(lines))]
     outgoing = protect(text, personal=personal, extra=spans)
     regions, code = _regions(text, outgoing, spans) if comments else ([], frozenset())
     parts, start = [], 0
@@ -488,5 +580,33 @@ def number_changes(source: str, target: str) -> tuple[tuple[str, ...], tuple[str
 
 
 def _numbers(text: str) -> Counter[str]:
+    return Counter(_sequence_of_numbers(text))
+
+
+def _sequence_of_numbers(text: str) -> list[str]:
     found = _NUMBER.findall(MARK.sub(" ", text))
-    return Counter(re.sub(r"[ \u00a0]", "", number) for number in found)
+    return [re.sub(r"[ \u00a0]", "", number) for number in found]
+
+
+# -- ordem ---------------------------------------------------------------------
+_CODE_LIKE = ("CODIGO", "CAMINHO", "VARIAVEL", "OPCAO")
+
+
+def _sequences(text: str) -> dict[str, list[str]]:
+    """O que pode ser trocado entre si, na ordem em que aparece."""
+    groups = {"numero": _sequence_of_numbers(text)}
+    for mark in MARK.findall(text):
+        kind = mark[2:].partition("-")[0]
+        groups.setdefault("codigo" if kind in _CODE_LIKE else kind, []).append(mark)
+    return groups
+
+
+def _only(items: list[str], allowed: Counter[str]) -> list[str]:
+    """Tira o que sobrou ou faltou de um lado: isso já tem aviso próprio."""
+    left = Counter(allowed)
+    kept = []
+    for item in items:
+        if left[item] > 0:
+            left[item] -= 1
+            kept.append(item)
+    return kept

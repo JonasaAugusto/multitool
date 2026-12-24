@@ -4,6 +4,7 @@ import time
 import pytest
 
 from .. import protect
+from . import quality_cases
 
 SECRET = "ghp_" + "a1B2c3D4e5" * 4
 FENCE = "```python\nfila = 1  # conta os itens\n```"
@@ -248,3 +249,36 @@ def test_secret_inside_code_with_comments():
     marks = protect.MARK.findall(part.text)
     moved = part.text.replace(marks[0], "", 1) + marks[0]
     assert not part.review(moved).code_intact
+
+
+def loose(text):
+    found = protect.loose_code(text, protect.technical_spans(text))
+    return [text[span.start : span.end] for span in found]
+
+
+def test_loose_code_lines():
+    # Primeira medida: 39 das 40 linhas de código e nenhuma das 40 de texto comum.
+    assert sum(bool(protect.loose_code(line, [])) for line in quality_cases.CODE) >= 39
+    assert [line for line in quality_cases.PROSE if loose(line)] == []
+
+
+def test_loose_code_ignores_what_is_already_protected():
+    text = "x = 1\n\n```\ny = 2\n```\n\nUse `z = 3` aqui.\n  w = 4\n"
+    assert loose(text) == ["x = 1", "w = 4"]
+    assert loose("https://a.com/x({") == []
+
+
+def test_loose_lines_are_protected_together():
+    text = "Rode isto:\n\nx = 1\n  y = soma(x)\n\nE pronto."
+    spans = protect.technical_spans(text)
+    [part] = protect.split(text, 1000, lines=protect.loose_code(text, spans))
+    assert len(protect.MARK.findall(part.text)) == 1 and "soma" not in part.text
+    assert part.review(part.text).text == text
+
+
+@pytest.mark.parametrize("piece", ["a = ", "x(", ") ", "} {", "import a,", "a.", "[w."])
+def test_hostile_lines_do_not_hang(piece):
+    text = ((piece * 500)[:499] + "\n") * 200
+    started = time.perf_counter()
+    protect.loose_code(text, [])
+    assert time.perf_counter() - started < 5

@@ -4,13 +4,15 @@ Um comando só é executado no caminho: botão "Revisar e rodar" -> prévia do e
 aprovação no modal. "Enviar agora" só envia; quem executa é o botão do modal. Sem chave, a prévia
 e a revisão dão lugar ao aviso de que não houve revisão. Abrir a tela, buscar, selecionar, receber
 parâmetros ou restaurar um backup nunca executa nada.
+
+"Descrever e gerar" só põe texto no editor, sem salvar. Daí em diante, o mesmo caminho.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import (
     QComboBox,
@@ -21,6 +23,8 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPlainTextEdit,
+    QVBoxLayout,
+    QWidget,
 )
 
 from featherbox_kit.ai import AIError, require_key
@@ -28,8 +32,8 @@ from featherbox_kit.files import FileError
 from featherbox_kit.qt.ai_panel import AIPanel
 from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, dialogs, muted, row
 
-from . import logic, runner
-from .approval import ApprovalDialog
+from . import generate, logic, runner
+from .approval import ApprovalDialog, read_only_text
 from .terminal import TerminalPanel
 
 _COLLECTION = logic.COLLECTION
@@ -41,6 +45,109 @@ _PRIVACY = (
     "garantem que um comando é seguro."
 )
 _CANCELLED = "Revisão cancelada. Nada foi executado."
+_GENERATE_PRIVACY = (
+    "“Gerar comando” mostra o que seria enviado e só envia à DeepSeek depois do “Enviar agora”. "
+    "O comando gerado pode estar errado: ele vai para o editor sem ser salvo nem executado."
+)
+_STALE = f"{generate.NO_GUARANTEE} Se você mudar o comando, esta avaliação deixa de valer."
+_LEVELS = {None: "warn", "baixo": "ok", "medio": "warn", "alto": "error"}
+
+
+class GenerateCard(Card):
+    """Descreve, confere o envio e recebe um comando. Não executa, não salva e não copia sozinho."""
+
+    generated = Signal()  # chegou um comando, em ``result``
+    use_requested = Signal()
+    copy_requested = Signal()
+
+    def __init__(self, ctx: Any) -> None:
+        super().__init__("Descrever e gerar")
+        self.ctx = ctx
+        self.result: generate.Generated | None = None
+        self.description = QPlainTextEdit()
+        self.description.setPlaceholderText(
+            "O que o comando deve fazer? Ex.: listar os 5 maiores arquivos de C:\\dados"
+        )
+        self.description.setAccessibleName("Descrição do comando")
+        self.description.setTabChangesFocus(True)
+        self.description.setFixedHeight(72)
+        self.shell = QComboBox()
+        self.shell.setAccessibleName("Terminal do comando gerado")
+        for shell in logic.SHELLS:
+            self.shell.addItem(logic.KIND_LABELS[shell], shell)
+        self.ai = AIPanel(ctx, _GENERATE_PRIVACY, "Gerar comando", maskable=True)
+        self.ai.run_button.clicked.connect(self.request)
+        # A prévia nunca fica diferente do que está escrito.
+        self.description.textChanged.connect(self.ai.withdraw)
+        self.shell.currentIndexChanged.connect(lambda _: self.ai.withdraw())
+        self.body.addWidget(self.description)
+        self.body.addLayout(row(muted("Terminal"), self.shell))
+        self.body.addWidget(self.ai)
+        self.body.addWidget(self._build_result())
+
+    def _build_result(self) -> QWidget:
+        self.banner = StatusLabel()
+        self.details = read_only_text("")
+        self.details.setAccessibleName("Avisos e explicação do comando gerado")
+        self.details.setMinimumHeight(150)
+        self.command = read_only_text("", monospace=True)
+        self.command.setAccessibleName("Comando gerado")
+        self.command.setMinimumHeight(90)
+        self.use_button = button("Pôr no editor")
+        self.use_button.clicked.connect(self.use_requested)
+        self.copy_button = button("Copiar comando gerado")
+        self.copy_button.clicked.connect(self.copy_requested)
+        self.apart = QWidget()  # só quando o comando não foi para o editor
+        apart = QVBoxLayout(self.apart)
+        apart.setContentsMargins(0, 0, 0, 0)
+        apart.addWidget(muted("O editor não mudou. Comando gerado:"))
+        apart.addWidget(self.command)
+        apart.addLayout(row(self.use_button, self.copy_button))
+        self.result_box = QWidget()
+        layout = QVBoxLayout(self.result_box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        for widget in (self.banner, self.details, muted(_STALE), self.apart):
+            layout.addWidget(widget)
+        self.result_box.hide()
+        return self.result_box
+
+    def request(self) -> None:
+        """Mostra o que iria à IA. Não envia nada."""
+        self.ai.status.clear()
+        try:
+            request = generate.prepare(
+                self.description.toPlainText(),
+                self.shell.currentData(),
+                personal=self.ai.mask_personal,
+            )
+            require_key(self.ctx.ai)
+        except (logic.SnippetError, AIError) as error:
+            self.ai.status.show_message(str(error), "error")
+            return
+        self.ai.propose(
+            request.sending(),
+            lambda: generate.generate(self.ctx.ai, self.ctx.ai_model, request),
+            self._done,
+            lambda _: None,  # o painel já mostra o erro
+            model=self.ctx.ai_model,
+            waiting="Gerando o comando com a DeepSeek…",
+        )
+
+    def _done(self, result: generate.Generated) -> None:
+        self.ai.show_usage(result.usage, self.ctx.ai_model)
+        self.result = result
+        level = _LEVELS[result.assessment.risk]
+        if level == "ok" and result.needs_warning:
+            level = "warn"
+        self.banner.show_message(f"⚠ {result.headline}", level)
+        self.details.setPlainText("\n".join(generate.report_lines(result)))
+        self.command.setPlainText(result.command)
+        self.show_apart(True)
+        self.result_box.show()
+        self.generated.emit()
+
+    def show_apart(self, apart: bool) -> None:
+        self.apart.setVisible(apart)
 
 
 class SnippetsPage(ToolPage):
@@ -49,7 +156,16 @@ class SnippetsPage(ToolPage):
         self.current_id: str | None = None
         self.dialog: ApprovalDialog | None = None
         self._request: object | None = None  # identifica a prévia ou a revisão em andamento
+        # A geração que deu origem ao editor: guarda o risco dado pela IA enquanto a tela existir.
+        self._origin: generate.Generated | None = None
+        self._origins: dict[str, generate.Generated] = {}
+        self._away = False
 
+        self.generator = GenerateCard(ctx)
+        self.generator.generated.connect(self._offer_generated)
+        self.generator.use_requested.connect(self.use_generated)
+        self.generator.copy_requested.connect(self._copy_generated)
+        self.body.addWidget(self.generator)
         columns = QHBoxLayout()
         columns.setSpacing(12)
         columns.addWidget(self._build_library(), 1)
@@ -140,14 +256,21 @@ class SnippetsPage(ToolPage):
         # Trocar de tela, sair da sessão ou ocultar a janela cancela a revisão pendente:
         # nenhum pedido de aprovação aparece de surpresa depois.
         if not event.spontaneous():
+            self._away = True
             self.cancel_review()
+            self.generator.ai.withdraw()
         super().hideEvent(event)
+
+    def showEvent(self, event) -> None:
+        self._away = False
+        super().showEvent(event)
 
     def shutdown(self) -> None:
         self.cancel_review()
         if self.dialog is not None:
             self.dialog.reject()
         self.ai.shutdown()
+        self.generator.ai.shutdown()
         self.terminal.shutdown()
 
     # -- biblioteca ---------------------------------------------------------
@@ -204,6 +327,9 @@ class SnippetsPage(ToolPage):
                 self.status.show_message(str(error), "error")
                 return
         self.current_id = item_id if snippet else None
+        self._origin = self._origins.get(item_id) if snippet else None
+        if self._origin is not self.generator.result and self.generator.apart.isHidden():
+            self.generator.result_box.hide()  # os avisos seriam de outro comando
         self.title.setText(snippet.title if snippet else "")
         self.kind.setCurrentIndex(self.kind.findData(snippet.kind if snippet else "powershell"))
         self.tags.setText(", ".join(snippet.tags) if snippet else "")
@@ -245,6 +371,8 @@ class SnippetsPage(ToolPage):
             self.status.show_message(str(error), "error")
             return
         self.ctx.confirm_change()
+        if self._origin is not None:
+            self._origins[self.current_id] = self._origin
         self._load(self.current_id)
         self.refresh()
         self.status.show_message("Snippet salvo.", "ok")
@@ -271,8 +399,58 @@ class SnippetsPage(ToolPage):
         if not text:
             self.status.show_message("Não há conteúdo para copiar.", "warn")
             return
+        self._copy_text(text, self._origin, self.kind.currentData())
+
+    def _copy_text(self, text: str, origin: generate.Generated | None, kind: str) -> None:
+        """Copia. Comando de risco alto, não avaliado ou com lacuna é avisado antes."""
+        warning = generate.copy_warning(text, kind, origin)
+        if warning and not dialogs.confirm(
+            self, "Confira antes de copiar", f"{warning}\n\nCopiar assim mesmo?", "Copiar"
+        ):
+            self.status.show_message("Nada foi copiado.", "warn")
+            return
         QGuiApplication.clipboard().setText(text)
         self.status.show_message("Copiado para a área de transferência.", "ok")
+
+    # -- geração ------------------------------------------------------------
+    def _offer_generated(self) -> None:
+        # A pergunta abre fora do callback do asyncio.
+        result = self.generator.result
+        QTimer.singleShot(0, self, lambda: self._place(result))
+
+    def _place(self, result: generate.Generated | None) -> None:
+        """Só com a tela à vista e sem revisão aberta; senão o comando espera no cartão."""
+        if result is not None and result is self.generator.result and not self._away:
+            self.use_generated()
+
+    def use_generated(self) -> None:
+        """Põe o comando no editor como snippet novo. Não salva nem executa."""
+        result = self.generator.result
+        if result is None:
+            return
+        if self._request is not None or self.dialog is not None:
+            self.status.show_message("Termine a revisão aberta antes de trocar o comando.", "warn")
+            return
+        if not self._may_discard():
+            self.status.show_message("O editor não mudou. O comando gerado está no cartão acima.")
+            return
+        self._load(None)
+        self.list.setCurrentItem(None)
+        self.title.setText(result.title)
+        self.kind.setCurrentIndex(self.kind.findData(result.shell))
+        self.description.setText(" ".join(result.explanation.split()))
+        self.content.setPlainText(result.command)
+        self._origin = result
+        self.generator.show_apart(False)
+        self.generator.result_box.show()
+        text = "Comando gerado, ainda não salvo nem executado. Leia os avisos antes de usar."
+        if result.placeholders:
+            text = f"Preencha antes de rodar: {', '.join(result.placeholders)}. {text}"
+        self.status.show_message(text, "warn" if result.needs_warning else "")
+
+    def _copy_generated(self) -> None:
+        if (result := self.generator.result) is not None:
+            self._copy_text(result.command, result, result.shell)
 
     # -- execução -----------------------------------------------------------
     def _previewing(self) -> bool:
@@ -281,6 +459,11 @@ class SnippetsPage(ToolPage):
     def _plan(self) -> runner.ExecutionPlan | None:
         """O comando da tela, pronto. É este objeto que vai à revisão, ao modal e ao terminal."""
         if self.dialog is not None or self.terminal.running:
+            return None
+        if left := generate.remaining(self.content.toPlainText()):
+            self.status.show_message(
+                f"Preencha antes de rodar: {', '.join(left)}. Nada foi executado.", "warn"
+            )
             return None
         try:
             return runner.build_plan(self.kind.currentData(), self.content.toPlainText())

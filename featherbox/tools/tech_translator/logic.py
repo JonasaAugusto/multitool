@@ -72,6 +72,7 @@ class Block:
     source: str
     text: str | None  # None: não foi traduzido
     warnings: tuple[str, ...] = ()
+    doubtful: bool = False  # um aviso diz que algo se perdeu ou mudou: vale refazer
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,7 @@ class Job:
     direction: str  # "auto" só quando o idioma de um texto curto não foi reconhecido
     terms: tuple[tuple[glossary.Term, ...], ...]  # os do glossário que estão em cada parte
     personal: bool
+    loose: tuple[str, ...]  # linhas que parecem código, fora de cercas e crases
     _isolation: Isolation
     _context: Outgoing
     _glossaries: tuple[Outgoing, ...]
@@ -123,6 +125,14 @@ class Job:
     def pending(self, received: Container[int] = ()) -> list[int]:
         """As partes que ainda dependem da IA."""
         return [i for i, m in enumerate(self.messages) if m is not None and i not in received]
+
+
+def doubtful(received: Mapping[int, Block]) -> list[int]:
+    """Blocos traduzidos em que algo se perdeu, se repetiu, foi inventado ou mudou.
+
+    Glossário e ordem não entram: nesses avisos, a tradução pode estar certa.
+    """
+    return sorted(index for index, block in received.items() if block.doubtful)
 
 
 def detect_language(text: str) -> str | None:
@@ -143,12 +153,14 @@ def prepare(
     terms: Sequence[glossary.Term] = (),
     comments: bool = False,
     personal: bool = True,
+    protect_lines: bool = False,
 ) -> Job:
     """Protege, divide e monta todas as mensagens, sem enviar nada.
 
     ``terms`` é o glossário; só os termos de cada parte vão no pedido dela. ``comments`` traduz os
     comentários dos blocos de código. ``personal=False`` libera os dados pessoais, menos o e-mail,
-    que é protegido como um link.
+    que é protegido como um link. ``Job.loose`` traz as linhas que parecem código sem cercas nem
+    crases: elas são enviadas e traduzidas, a não ser com ``protect_lines=True``.
     """
     if not text.strip():
         raise TranslationError("Cole o texto que você quer traduzir.")
@@ -158,7 +170,14 @@ def prepare(
         raise TranslationError(f"Contexto longo demais (máximo de {MAX_CONTEXT_CHARS} caracteres).")
     if direction not in DIRECTIONS:
         raise TranslationError("Sentido de tradução inválido.")
-    parts = protect.split(text, BLOCK_CHARS, comments=comments, personal=personal)
+    loose = protect.loose_code(text, protect.technical_spans(text, comments=comments))
+    parts = protect.split(
+        text,
+        BLOCK_CHARS,
+        comments=comments,
+        personal=personal,
+        lines=loose if protect_lines else (),
+    )
     if not any(part.translatable for part in parts):
         raise TranslationError("Não há o que traduzir: o texto só tem código, links ou números.")
     if direction == "auto":
@@ -186,10 +205,18 @@ def prepare(
         direction,
         tuple(used),
         personal,
+        tuple(text[span.start : span.end] for span in loose),
         isolation,
         context_out,
         tuple(glossaries),
     )
+
+
+def quote_lines(lines: Sequence[str], limit: int = 3) -> str:
+    """As primeiras linhas, encurtadas, para citar num aviso."""
+    shown = [f"“{line if len(line) <= 60 else line[:60] + '…'}”" for line in lines[:limit]]
+    more = f" e mais {len(lines) - limit}" if len(lines) > limit else ""
+    return ", ".join(shown) + more
 
 
 def _direction(parts: Sequence[protect.Part]) -> str:
@@ -236,9 +263,9 @@ def _glossary_lines(terms: Sequence[glossary.Term], direction: str) -> str:
     return glossary.to_lines(terms)
 
 
-def preview(job: Job, received: Container[int] = ()) -> Sending:
+def preview(job: Job, received: Container[int] = (), *, again: Sequence[int] = ()) -> Sending:
     """O que sairia do computador agora, com as mesmas mensagens que ``translate`` envia."""
-    pending = job.pending(received)
+    pending = list(again) or job.pending(received)
     protected = [job.parts[i].outgoing for i in pending] + [job._glossaries[i] for i in pending]
     # O contexto vai em todos os pedidos, mas é um dado só; conta uma vez.
     shown = sending([job.messages[i] for i in pending], [*protected, job._context])
@@ -255,6 +282,7 @@ async def translate(
     job: Job,
     received: Mapping[int, Block] | None = None,
     *,
+    again: Sequence[int] = (),
     on_start: Callable[[int, int], None] | None = None,
     on_block: Callable[[int, Block, Usage], None] | None = None,
 ) -> Translation:
@@ -263,9 +291,12 @@ async def translate(
     Guarde em ``on_block`` cada bloco que chega: se a tarefa for cancelada, é só ali que eles ficam.
     Passe-os em ``received`` para retomar sem pagar de novo. ``usage`` é só o desta chamada. Se
     nenhum bloco deu certo, nem antes, levanta o primeiro erro.
+
+    ``again`` refaz só esses blocos, já traduzidos, em novos pedidos pagos (veja ``doubtful``). A
+    tradução anterior de cada um só sai quando a nova chega inteira; se não chegar, há um aviso.
     """
     blocks = dict(received or {})
-    pending = job.pending(blocks)
+    pending = list(again) or job.pending(blocks)
     models: list[str] = []
 
     def request(number: int, index: int) -> Callable[[], Awaitable[tuple[Block, Usage]]]:
@@ -290,6 +321,9 @@ async def translate(
     if pending and not blocks:
         raise AIResponseError(next(iter(batch.errors.values())), usage=batch.usage)
     errors = {pending[position]: message for position, message in batch.errors.items()}
+    if batch.stopped and again:
+        for index in pending[max(batch.errors) + 1 :]:
+            errors[index] = "O pedido não chegou a ser enviado."
     result = assemble(job, blocks, errors)
     return replace(result, usage=batch.usage, model=next(filter(None, models), ""))
 
@@ -309,16 +343,19 @@ def _read(job: Job, index: int, result: ChatResult) -> Block:
     review = part.review(reply)
     if not review.code_intact:
         raise AIResponseError(
-            "O código voltou alterado, e não só os comentários. O original foi mantido.",
+            "O código voltou alterado, e não só os comentários.",
             usage=result.usage,
         )
     if not review.masked.strip():
         raise AIResponseError("A IA não devolveu texto que sirva.", usage=result.usage)
     warnings = [*review.warnings, *_doubts(part.text, review.masked, job.direction)]
+    lost = bool(warnings)
     if missed := _missed(job.terms[index], part.text, review.masked, job.direction):
         names = ", ".join(f"“{term.pt} = {term.en}”" for term in missed)
         warnings.append(f"Glossário: confira se foi aplicado em todos os lugares: {names}.")
-    return Block(part.source, part.lead + review.text + part.trail, tuple(warnings))
+    if moved := part.out_of_order(review.masked):
+        warnings.append(f"Confira a ordem, que mudou na tradução: {_listed(moved)}.")
+    return Block(part.source, part.lead + review.text + part.trail, tuple(warnings), lost)
 
 
 def _missed(
@@ -382,6 +419,9 @@ def assemble(
         if block is None:
             reason = (errors or {}).get(index, _NOT_SENT)
             block = Block(part.source, None, (f"{UNTRANSLATED} {reason}",))
+        elif errors and index in errors:
+            kept = f"Não foi refeito, e a tradução anterior ficou. {errors[index]}"
+            block = replace(block, warnings=(kept, *block.warnings))
         blocks.append(block)
         texts.append(marked(block) if block.text is None else block.text)
         prefix = f"Bloco {index + 1} de {len(job.parts)}: " if len(job.parts) > 1 else ""

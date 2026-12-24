@@ -160,8 +160,15 @@ _SHELL_NAMES = {
     "cmd": ("cmd", "bat", "batch", "dos", "prompt de comando"),
 }
 _NEUTRAL_FENCES = ("", "text", "txt", "console", "shell")
-_BLANK = re.compile(r"<[A-ZÀ-ÖØ-Þ][A-ZÀ-ÖØ-Þ0-9_ -]{0,59}>")
+_BLANK = re.compile(r"(?<!\?)<[A-ZÀ-ÖØ-Þ][A-ZÀ-ÖØ-Þ0-9_ -]{0,59}>")
+_HTML = frozenset(
+    "A B BODY BR CODE DIV EM FONT FORM H1 H2 H3 HEAD HR HTML I IMG INPUT LI OL P PRE SCRIPT SPAN "
+    "STRONG STYLE TABLE TBODY TD TH THEAD TITLE TR U UL".split()
+)
 _DECLARED = re.compile(r"<[^<>\r\n]{1,60}>")
+_OWN_BLANK = re.compile(r"<PREENCHER_\w+>|\[\[(?:SENHA|CHAVE|TOKEN)-[0-9a-f]{4,}-\d+\]\]")
+_VALUE = "<PREENCHER_VALOR>"
+_ALTERED = re.compile(r"\[{0,3}[A-Z0-9_]+-[0-9a-f]{4,}-\d+\]{0,3}")
 _SECRET_KINDS = ("SENHA", "CHAVE", "TOKEN")
 _MARKER = re.compile(r"\[\[([A-Z0-9_]+)-[0-9a-f]+-\d+\]\]")
 _LITERAL = re.compile(
@@ -202,13 +209,34 @@ def _check_shell(name: str, shell: str, neutral: tuple[str, ...] = ("",)) -> Non
         )
 
 
-def _placeholders(command: str, declared: tuple[str, ...], outgoing: Outgoing) -> tuple[str, ...]:
-    """As lacunas que estão mesmo no comando: as declaradas, as escritas <ASSIM> e os marcadores."""
-    found = [item for item in declared if _DECLARED.fullmatch(item) and item in command]
-    found += _BLANK.findall(command)
-    found += [match[0] for match in _MARKER.finditer(command)]
-    found += outgoing.check(command).unknown  # marcador que a IA alterou
-    return tuple(dict.fromkeys(filter(None, found)))
+def _mark_blanks(command: str, declared: tuple[str, ...], outgoing: Outgoing) -> str:
+    """Escreve cada lacuna como <PREENCHER_PASTA>.
+
+    <PASTA> não se distingue de um redirecionamento ou de uma marca de XML; assim a lacuna é
+    reconhecida só pelo texto, também num comando salvo e reaberto.
+    """
+    # Marcador que a IA alterou: não há valor para ele, então também precisa ser preenchido.
+    for item in sorted(outgoing.check(command).unknown, key=len, reverse=True):
+        command = command.replace(
+            item, _ALTERED.sub(_VALUE, item) if _ALTERED.search(item) else _VALUE
+        )
+    names = [item for item in declared if _DECLARED.fullmatch(item)]
+    # A IA pode esquecer de declarar. Com o fechamento </NOME> no comando, é marca de XML ou HTML.
+    names += [
+        item
+        for item in _BLANK.findall(command)
+        if item[1:-1] not in _HTML and f"</{item[1:]}" not in command
+    ]
+    for name in dict.fromkeys(names):
+        label = re.sub(r"\W+", "_", name[1:-1].upper()).strip("_")
+        if label and not _OWN_BLANK.fullmatch(name):
+            command = command.replace(name, f"<PREENCHER_{label.removeprefix('PREENCHER_')}>")
+    return command
+
+
+def remaining(text: str) -> tuple[str, ...]:
+    """As lacunas da geração que ainda estão em ``text``. Outros sinais de < e > não contam."""
+    return tuple(dict.fromkeys(match[0] for match in _OWN_BLANK.finditer(text)))
 
 
 def _assess(
@@ -258,13 +286,16 @@ def parse(data: Any, request: Request) -> Generated:
     text = _unfenced(logic.normalize_newlines(raw), shell)
     # Os dados pessoais voltam antes da validação: o texto validado é o que aparece na tela.
     declared = as_texts(data.get("preencher"))[:_MAX_ITEMS]
-    blanks = _placeholders(text, declared, outgoing)
-    sent_notes = _notes(text, replace(request, description=outgoing.text), declared)
+    notes = [
+        _restore_personal(note, outgoing)
+        for note in _notes(text, replace(request, description=outgoing.text), declared)
+    ]
     try:
+        text = _mark_blanks(text, declared, outgoing)
         command = logic.prepare_command(_restore_personal(text, outgoing))
     except logic.SnippetError as error:
         raise AIResponseError(f"O comando gerado foi recusado. {error}") from None
-    blanks = tuple(b for b in blanks if b in command)
+    blanks = remaining(command)
 
     explanation = _clean(_restore_personal(as_text(data.get("explicacao")), outgoing), 1_500)
     cautions = [
@@ -281,7 +312,7 @@ def parse(data: Any, request: Request) -> Generated:
         shell=shell,
         title=" ".join(title.split()) or "Comando gerado",
         explanation=explanation or "A IA não explicou o comando.",
-        cautions=tuple(filter(None, (*sent_notes, *cautions))),
+        cautions=tuple(filter(None, (*notes, *cautions))),
         alerts=assessment.alerts,
         placeholders=blanks,
         assessment=assessment,
@@ -296,6 +327,33 @@ async def generate(client: AIClient, model: str | None, request: Request) -> Gen
         return replace(parse(reply.data, request), usage=reply.usage)
     except AIResponseError as error:  # recusada, mas cobrada
         raise AIResponseError(str(error), usage=reply.usage) from None
+
+
+def copy_warning(text: str, shell: str, generated: Generated | None = None) -> str:
+    """O que avisar antes de copiar um comando. "" se não há o que dizer.
+
+    A verificação local lê o texto de agora. Com ``generated``, o risco dado pela IA também vale.
+    """
+    if shell not in logic.SHELLS:
+        if generated is None:
+            return ""
+        shell = generated.shell  # trocar o tipo para "só texto" não tira o aviso
+    if len(text) > logic.MAX_RUN_CHARS:
+        return f"Não avaliado: o comando é longo demais para a verificação local.\n{NO_GUARANTEE}"
+    blanks = remaining(text)
+    ai_risk = generated.ai_risk if generated is not None else None
+    review = logic.Review(ai_risk, "") if ai_risk else None
+    assessment = _assess(shell, text, blanks, logic.ReviewOutcome(review))
+    unrated = generated is not None and ai_risk is None
+    if assessment.risk != "alto" and assessment.understood and not unrated:
+        return ""
+    lines = [f"Preencha antes de rodar: {', '.join(blanks)}"] if blanks else []
+    if assessment.risk == "alto":
+        lines.append("Este comando tem risco ALTO.")
+    if unrated:
+        lines.append("A IA não informou o risco.")
+    lines += [f"• {line}" for line in logic.local_check_lines(assessment)[:5]]
+    return "\n".join((*lines, NO_GUARANTEE))
 
 
 def report_lines(generated: Generated) -> list[str]:

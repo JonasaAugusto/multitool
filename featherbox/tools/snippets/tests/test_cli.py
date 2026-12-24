@@ -426,3 +426,89 @@ def test_run_help_explains_the_exit_code(capsys):
     assert stop.value.code == 0
     text = " ".join(capsys.readouterr().out.split())
     assert "código de saída é o do próprio comando" in text and "assumo o risco" in text
+
+
+# -- gerar ----------------------------------------------------------------------
+def _answer(command, **fields):
+    reply = {"terminal": "powershell", "comando": command, "titulo": "t", "explicacao": "Lista."}
+    return json.dumps({**reply, "risco": "baixo", **fields})
+
+
+GENERATE = ["gerar", "listar os maiores arquivos", "--tipo", "powershell"]
+
+
+def test_generate_prints_only_the_command_and_runs_nothing(capsys, started, tmp_path):
+    client = ChatOnly(_answer("Get-ChildItem", cuidados=["Leia\x1b[2J."]))
+    assert cli.main([*GENERATE, "--modelo", "outro", "--uso"], client) == 0
+    out, err = capsys.readouterr()
+    assert out == "Get-ChildItem\n" and client.calls[0][1] == "outro"
+    assert "Risco baixo" in err and "Lista." in err and "\x1b" not in err
+    assert "não garantem que o comando é seguro" in err and "Nada foi executado." in err
+    assert "total 15" in err and started == []
+    target = tmp_path / "comando.txt"
+    assert cli.main([*GENERATE, "--saida", str(target)], client) == 0
+    assert target.read_text("utf-8") == "Get-ChildItem\n" and capsys.readouterr().out == ""
+
+
+def test_generate_warns_about_danger_and_blanks(capsys, started):
+    client = ChatOnly(_answer("Remove-Item -Recurse -Force <PASTA>"))
+    assert cli.main(GENERATE, client) == 0
+    out, err = capsys.readouterr()
+    assert out == "Remove-Item -Recurse -Force <PREENCHER_PASTA>\n" and started == []
+    assert err.startswith("Risco ALTO") and "Preencha antes de rodar: <PREENCHER_PASTA>" in err
+
+
+def test_generate_refuses_bad_replies_and_requests(capsys, tmp_path):
+    client = ChatOnly(_answer("dir \u202eabc"))
+    assert cli.main([*GENERATE, "--uso"], client) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and "U+202E" in err and "total 15" in err
+    existing = tmp_path / "existe.txt"
+    existing.write_text("meu")
+    client = ChatOnly(_answer("dir"))
+    assert cli.main(["gerar", " ", "--tipo", "cmd"], client) == 1
+    assert cli.main([*GENERATE, "--saida", str(existing)], client) == 1
+    assert not client.calls and existing.read_text() == "meu"
+    capsys.readouterr()
+    assert cli.main(GENERATE) == 1
+    assert "DEEPSEEK_API_KEY" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("personal", [True, False])
+def test_generate_preview_is_what_would_be_sent(capsys, monkeypatch, personal):
+    monkeypatch.setattr("featherbox_kit.outgoing._new_nonce", lambda text: "a1b2")
+    monkeypatch.setattr("featherbox_kit.prompts.secrets.token_hex", lambda size: "0f" * size)
+    args = ["gerar", f"usar {GITHUB} e avisar ana@empresa.com.br", "--tipo", "powershell"]
+    args += [] if personal else ["--sem-mascara"]
+    assert cli.main([*args, "--ver-envio"]) == 0  # nem a chave é exigida
+    preview = capsys.readouterr()
+    client = ChatOnly(_answer("Get-ChildItem"))
+    assert cli.main([*args, "--ver-envio"], client) == 0 and not client.calls
+    assert cli.main(args, client) == 0
+    system, user = client.calls[0][0]
+    assert user["content"] == preview.out and system["content"] in preview.err
+    assert GITHUB not in preview.out + preview.err
+    assert ("ana@empresa.com.br" in preview.out) != personal
+
+
+def test_blanks_block_running_a_saved_command(library, typed, started, capsys):
+    typed.answer = "assumo o risco"
+    data = {"content": "Get-ChildItem <PREENCHER_PASTA>", "kind": "powershell", "tags": []}
+    library.add("snippets", {"title": "Com lacuna", **data})
+    client = ChatOnly(REPLY)
+    for extra in ([], ["--sem-revisao"]):
+        assert cli.main(["rodar", "com lacuna", *_data(library), *extra], client) == 1
+        assert "Preencha antes de rodar: <PREENCHER_PASTA>" in capsys.readouterr().err
+    assert not started and not typed.questions and not client.calls
+    assert cli.main(["revisar", "com lacuna", *_data(library)], client) == 0  # só não roda
+    assert "Preencha antes" in capsys.readouterr().err
+
+
+def test_there_is_no_option_to_generate_and_run(capsys):
+    for extra in (["--rodar"], ["--executar"], ["--sim"]):
+        with pytest.raises(SystemExit) as stop:
+            cli.main([*GENERATE, *extra], ChatOnly(_answer("dir")))
+        assert stop.value.code == 2
+    with pytest.raises(SystemExit):
+        cli.main(["gerar", "--help"])
+    assert "execut" in capsys.readouterr().out
