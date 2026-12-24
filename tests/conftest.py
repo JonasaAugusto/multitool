@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from featherbox.core.log import setup_logging
 
 TOOL = {
     "__init__.py": '"""Ferramenta fictícia."""\n',
@@ -82,3 +86,30 @@ def fake_repo(tmp_path):
     _write(tool, TOOL)
     _write(kit, KIT)
     return SimpleNamespace(root=root, tool=tool, kit=kit, write=_write)
+
+
+@pytest.fixture
+def loop():
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    yield loop
+    loop.run_until_complete(asyncio.sleep(0))
+    loop.run_until_complete(loop.shutdown_default_executor())
+    asyncio.set_event_loop(None)
+    loop.close()
+
+
+@pytest.fixture
+def log_file(tmp_path):
+    """Tudo o que o programa e as bibliotecas registram, sem nível mínimo."""
+    path = tmp_path / "detalhado.log"
+    handler = logging.FileHandler(path, encoding="utf-8")
+    root = logging.getLogger()
+    level = root.level
+    root.addHandler(handler)
+    root.setLevel(0)
+    yield path
+    root.removeHandler(handler)
+    root.setLevel(level)
+    handler.close()
+    setup_logging(None)

@@ -94,33 +94,6 @@ def leaked_files(*folders: Path) -> dict[str, list[str]]:
     return found
 
 
-@pytest.fixture
-def loop():
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    yield loop
-    loop.run_until_complete(asyncio.sleep(0))
-    loop.run_until_complete(loop.shutdown_default_executor())
-    asyncio.set_event_loop(None)
-    loop.close()
-
-
-@pytest.fixture
-def log_file(tmp_path):
-    """Tudo o que o programa e as bibliotecas registram, sem nível mínimo."""
-    path = tmp_path / "detalhado.log"
-    handler = logging.FileHandler(path, encoding="utf-8")
-    root = logging.getLogger()
-    level = root.level
-    root.addHandler(handler)
-    root.setLevel(0)
-    yield path
-    root.removeHandler(handler)
-    root.setLevel(level)
-    handler.close()
-    setup_logging(None)
-
-
 class Session:
     """O app aberto, com o que o usuário faz em cada tela."""
 
