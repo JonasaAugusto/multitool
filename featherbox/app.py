@@ -8,6 +8,7 @@ import multiprocessing
 import os
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from loguru import logger
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -15,7 +16,9 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QProgressDialog, QSystemTrayIcon
 
 from featherbox import APP_NAME, __version__
+from featherbox.core import update_source
 from featherbox.core.context import (
+    TOOL_TASK,
     AppServices,
     CredentialsUnreadableError,
     create_services,
@@ -25,6 +28,13 @@ from featherbox.core.crypto import KeyUnavailableError
 from featherbox.core.events import set_dispatcher
 from featherbox.core.log import setup_logging
 from featherbox.core.paths import AppPaths, default_data_dir
+from featherbox.core.threads import run_in_daemon
+from featherbox.core.version_copy import (
+    VersionCopyError,
+    copy_before,
+    mark_opened,
+    remove_previous,
+)
 from featherbox.services.backup import AutoBackup, BackupManager
 from featherbox.ui import dialogs, theme
 from featherbox.ui.branding import app_icon
@@ -32,8 +42,12 @@ from featherbox.ui.close_dialog import HIDE, QUIT, CloseDialog
 from featherbox.ui.main_window import MainWindow
 from featherbox.ui.tray import Tray
 
+if TYPE_CHECKING:
+    from featherbox.ui.update_view import UpdateCenter
+
 CLEANUP_INTERVAL_MS = 60 * 60 * 1000
 CLOSE_BACKUP_TIMEOUT = 45
+REMOVE_PREVIOUS_AFTER = 30  # segundos: até lá, a versão nova já mostrou que abre
 
 
 class SingleInstance(QObject):
@@ -77,6 +91,7 @@ class Shell(QObject):
         self.services = services
         self.done = done
         self.quitting = False
+        self.updates: UpdateCenter | None = None
         self.auto = AutoBackup(BackupManager(services))
         values = services.settings.values
         theme.apply_theme(app, values.theme_style, values.theme_mode, services.paths.theme_cache)
@@ -98,6 +113,35 @@ class Shell(QObject):
         self.cleanup()
         self.timer.start()
         self.window.show()
+
+    def attach_updates(self, root: Path) -> None:
+        """Só ``main`` chama, e só no app instalado: testes e capturas não procuram nada."""
+        from featherbox.services.updater import Updater
+        from featherbox.ui.update_view import UpdateCenter
+
+        updater = Updater(root, __version__, True, self.request_quit, self.current_work)
+        self.updates = UpdateCenter(
+            self.services, updater, self.window, self.tray, self.show_window
+        )
+        self.window.updates = self.updates
+        self.updates.start(updater.clean_leftovers())
+
+    def current_work(self) -> str:
+        """O que não pode ser interrompido agora, para a tela; vazio se nada."""
+        modal = QApplication.activeModalWidget()
+        if modal is not None:
+            title = modal.windowTitle()
+            return f"a caixa “{title}”, que está aberta" if title else "uma caixa que está aberta"
+        if self.auto.running:
+            return "o backup no Google Drive"
+        busy = [s.text for s in self.services.hub.signals.values() if s.level == "busy"]
+        if busy:
+            return "; ".join(busy)
+        names = [task.get_name() for task in self.services.running_tasks()]
+        tools = {name.removeprefix(TOOL_TASK) for name in names if name.startswith(TOOL_TASK)}
+        if tools:
+            return ", ".join(sorted(tools))
+        return "uma tarefa do app" if names else ""
 
     def cleanup(self) -> None:
         try:
@@ -159,6 +203,8 @@ class Shell(QObject):
         """Saída real: último backup (com prazo), encerra serviços e fecha o banco."""
         self.quitting = True
         try:
+            if self.updates:
+                await self.updates.stop()
             if self.auto.manager.drive_ready:
                 await self._final_backup()
         finally:
@@ -186,6 +232,8 @@ class Shell(QObject):
 
     def finalize(self) -> None:
         self.timer.stop()
+        if self.updates:
+            self.updates.close()
         self.window.allow_close = True
         self.window.shutdown()
         self.window.hide()
@@ -212,6 +260,23 @@ def create_qt_app() -> QApplication:
     return app
 
 
+def copy_data(paths: AppPaths) -> bool:
+    """Cópia antes de uma versão nova abrir os dados. Falso se a pessoa preferiu sair."""
+    try:
+        copy_before(paths, __version__)
+    except VersionCopyError as error:
+        return dialogs.confirm(
+            None,
+            APP_NAME,
+            f"Antes de abrir seus dados nesta versão ({__version__}), o app faz uma cópia deles, e "
+            f"não conseguiu: {error}\n\nNada foi alterado. Você pode abrir sem a cópia ou sair, "
+            "resolver e abrir de novo.",
+            "Abrir sem a cópia",
+            "Sair",
+        )
+    return True
+
+
 def open_data(data_dir: Path) -> AppServices | None:
     """Abre os dados. Se só as chaves e tokens não abrem, a pessoa escolhe recomeçar ou sair."""
     try:
@@ -223,15 +288,21 @@ def open_data(data_dir: Path) -> AppServices | None:
             APP_NAME,
             "As chaves e os tokens guardados não podem ser lidos neste computador. Nada foi "
             f"apagado.\n\nSe você tem uma cópia de {data_dir} com o arquivo "
-            f"{paths.key_file.name} original, cancele e devolva esse arquivo.\n\nSe não, comece um "
+            f"{paths.key_file.name} original, saia e devolva esse arquivo.\n\nSe não, comece um "
             f"arquivo novo: o atual ({paths.credentials.name}) fica guardado na mesma pasta, com "
             "outro nome, e você digita as chaves de novo em Configurações.",
             "Começar um arquivo novo",
+            "Sair",
         ):
             return None
     kept = start_over_credentials(data_dir)
     logger.info("Arquivo de chaves e tokens recomeçado; o anterior é {}", kept.name)
     return create_services(data_dir)
+
+
+def _remove_previous(loop: asyncio.AbstractEventLoop, root: Path) -> None:
+    task = loop.create_task(run_in_daemon(remove_previous, root))
+    task.add_done_callback(lambda done: done.cancelled() or done.exception())
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -249,10 +320,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     setup_logging(AppPaths(data_dir).logs)
     sys.excepthook = _log_unhandled
+    paths = AppPaths(data_dir)
+    if not copy_data(paths):
+        return 1
     try:
         services = open_data(data_dir)
         if services is None:
             return 1
+        mark_opened(paths, __version__)
     except KeyUnavailableError as error:
         dialogs.error(
             None,
@@ -279,6 +354,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with loop:
             shell.start()
+            from featherbox.services.updater import installed_root  # a janela já apareceu
+
+            root = installed_root()
+            if root:
+                loop.call_later(REMOVE_PREVIOUS_AFTER, _remove_previous, loop, root)
+                if update_source.PUBLIC_KEYS:
+                    shell.attach_updates(root)
             loop.run_until_complete(done.wait())
             if not shell.quitting:
                 shell.finalize()

@@ -7,12 +7,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, Signal
-from PySide6.QtGui import QAccessible, QAccessibleAnnouncementEvent, QKeyEvent, Qt
+from PySide6.QtGui import QKeyEvent, Qt
 from PySide6.QtWidgets import QCheckBox, QDialog, QLineEdit, QVBoxLayout, QWidget
 
 from featherbox.core.context import AppServices
 from featherbox.core.credentials import OTHER, SERVICES, Credential, CredentialError
 from featherbox.ui import dialogs
+from featherbox.ui.announce import announce
 from featherbox.ui.api import Card, StatusLabel, button, muted, row, subtitle
 from featherbox_kit.qt.clipboard import SecretClipboard
 from featherbox_kit.qt.password_field import PasswordField
@@ -42,12 +43,6 @@ def clean_value(text: str) -> str:
     if len(value.encode("utf-8", "replace")) > MAX_BYTES:
         raise InvalidValueError("O valor passa de 16 KB. Confira se copiou só a chave.")
     return value
-
-
-def announce(widget: QWidget, text: str) -> None:
-    """Lê ``text`` no leitor de tela sem mover o foco."""
-    if text and QAccessible.isActive():
-        QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(widget, text))
 
 
 @dataclass(frozen=True)

@@ -36,6 +36,8 @@ class Tray:
                 )
                 self.toggles[manifest.id] = action
         self.menu.addSeparator()
+        self.update_action = self.menu.addAction("Verificar atualizações")
+        self.update_action.setVisible(False)  # só o app instalado se atualiza
         quit_action = self.menu.addAction("Sair")
         quit_action.triggered.connect(lambda: quit_app())
         self.menu.aboutToShow.connect(self.refresh)
@@ -83,6 +85,14 @@ class Tray:
             self.dot = dot
             self.icon.setIcon(app_icon(dot))
         self.icon.setToolTip("\n".join([APP_NAME, *(s.text for s in signals)]))
+
+    def set_update(self, clicked: Callable[[], None]) -> None:
+        self.update_action.triggered.connect(lambda: clicked())
+        self.update_action.setVisible(True)
+
+    def show_update(self, text: str, enabled: bool) -> None:
+        self.update_action.setText(text)
+        self.update_action.setEnabled(enabled)
 
     def notify(self, title: str, message: str) -> None:
         if self.icon.isVisible():

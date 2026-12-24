@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from featherbox.services.deepseek import DeepSeekClient
     from featherbox_kit.ai import AIClient
 
+TOOL_TASK = "ferramenta: "  # começo do nome das tarefas de ferramentas
 SIGNAL_LEVELS = ("ok", "warn", "error", "busy")
 _RELEASE_GRACE = 5.0  # segundos para a tarefa encerrar sozinha e apagar os temporários
 
@@ -214,9 +215,11 @@ class ToolContext:
         on_error: Callable[[Exception], None] | None = None,
     ) -> asyncio.Task:
         self._coroutines.add(coroutine)
-        return self.app.run_async(
+        task = self.app.run_async(
             coroutine, self._unless_released(on_done), self._unless_released(on_error)
         )
+        task.set_name(f"{TOOL_TASK}{self.manifest.name}")
+        return task
 
     def _unless_released(self, callback: Callable[[Any], None] | None):
         if callback is None:

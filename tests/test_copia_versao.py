@@ -10,9 +10,11 @@ from collections import namedtuple
 
 import pytest
 
+from featherbox import app as application
 from featherbox.core import version_copy
 from featherbox.core.paths import AppPaths
 from featherbox.core.version_copy import VersionCopyError, copy_before, mark_opened
+from featherbox.ui import dialogs
 
 SECRET = "valor-inventado-0123456789"
 
@@ -163,3 +165,21 @@ def test_previous_program_is_removed_only_beside_the_current_one(tmp_path):
     (tmp_path / "app").mkdir()
     version_copy.remove_previous(tmp_path)
     assert not (tmp_path / "anterior").exists() and (tmp_path / "app").exists()
+
+
+@pytest.mark.parametrize("choice", [True, False])
+def test_app_asks_when_there_is_no_copy(paths, monkeypatch, choice):
+    asked = []
+
+    def ask(parent, title, text, action, refuse):
+        asked.append((text, action, refuse))
+        return choice
+
+    def fail(*args):
+        raise VersionCopyError("O disco encheu.")
+
+    monkeypatch.setattr(dialogs, "confirm", ask)
+    monkeypatch.setattr(application, "copy_before", fail)
+    assert application.copy_data(paths) is choice
+    ((text, action, refuse),) = asked
+    assert "O disco encheu." in text and (action, refuse) == ("Abrir sem a cópia", "Sair")

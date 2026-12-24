@@ -305,6 +305,11 @@ class AutoBackup:
         task.add_done_callback(self._tasks.discard)
 
     @property
+    def running(self) -> bool:
+        """Se há um envio em andamento."""
+        return self._lock.locked()
+
+    @property
     def pending(self) -> bool:
         return self._timer is not None
 

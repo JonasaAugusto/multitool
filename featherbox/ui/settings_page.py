@@ -29,6 +29,7 @@ from featherbox.services.gdrive import DriveError
 from featherbox.ui import dialogs
 from featherbox.ui.api import Card, StatusLabel, button, heading, muted, row
 from featherbox.ui.credentials_card import CredentialsCard
+from featherbox.ui.update_view import UpdateCenter, UpdatesCard
 
 BACKUP_FILTER_NAME = "featherbox.fbbackup.zip"
 
@@ -43,7 +44,13 @@ def _combo(options: list[tuple[str, object]]) -> QComboBox:
 class SettingsPage(QWidget):
     restored = Signal()  # dados substituídos por um backup
 
-    def __init__(self, services: AppServices, auto: AutoBackup, parent: QWidget | None = None):
+    def __init__(
+        self,
+        services: AppServices,
+        auto: AutoBackup,
+        updates: UpdateCenter | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.app = services
         self.auto = auto
@@ -54,6 +61,8 @@ class SettingsPage(QWidget):
         layout.setSpacing(12)
         layout.addWidget(heading("Configurações"))
         layout.addWidget(self._preferences_card())
+        self.updates = UpdatesCard(updates)
+        layout.addWidget(self.updates)
         self.credentials = CredentialsCard(services)
         self.credentials.changed.connect(self._credentials_changed)
         layout.addWidget(self.credentials)

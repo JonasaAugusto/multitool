@@ -58,10 +58,16 @@ def message_box(
     return box
 
 
-def confirm(parent: QWidget | None, title: str, text: str, action: str = "Confirmar") -> bool:
+def confirm(
+    parent: QWidget | None,
+    title: str,
+    text: str,
+    action: str = "Confirmar",
+    refuse: str = "Cancelar",
+) -> bool:
     box = message_box(QMessageBox.Icon.Question, title, text, parent)
     accept = box.addButton(action, QMessageBox.ButtonRole.AcceptRole)
-    box.setDefaultButton(box.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole))
+    box.setDefaultButton(box.addButton(refuse, QMessageBox.ButtonRole.RejectRole))
     box.exec()
     return box.clickedButton() is accept
 

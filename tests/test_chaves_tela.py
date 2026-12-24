@@ -62,7 +62,7 @@ def answers(monkeypatch):
 
     asked = Answers()
 
-    def confirm(parent, title, text, action="Confirmar"):
+    def confirm(parent, title, text, action="Confirmar", refuse="Cancelar"):
         asked.append((title, text))
         return asked.reply
 
@@ -411,7 +411,8 @@ def test_leaving_is_the_default_answer(qtbot, monkeypatch):
     seen = []
     monkeypatch.setattr(QMessageBox, "exec", lambda box: seen.append(box.defaultButton().text()))
     dialogs.confirm(None, "t", "x", "Começar um arquivo novo")
-    assert seen == ["Cancelar"]
+    dialogs.confirm(None, "t", "x", "Começar um arquivo novo", "Sair")
+    assert seen == ["Cancelar", "Sair"]
 
 
 # -- importação -------------------------------------------------------------------

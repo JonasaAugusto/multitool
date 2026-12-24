@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 from PySide6.QtCore import Qt, Signal
@@ -27,6 +27,9 @@ from featherbox.ui.login import LoginPage
 from featherbox.ui.sidebar import Sidebar
 from featherbox_kit.handoff import FileOffer, HandoffError
 
+if TYPE_CHECKING:
+    from featherbox.ui.update_view import UpdateCenter
+
 _SESSION = "session_active"
 
 
@@ -46,6 +49,7 @@ class MainWindow(QMainWindow):
         self.app = services
         self.auto = auto
         self.allow_close = False
+        self.updates: UpdateCenter | None = None  # só no app instalado
         self.pages: dict[str, QWidget] = {}  # chave -> área rolável
         self._contexts: dict[str, ToolContext] = {}  # chave -> contexto da tela de ferramenta
         self.setWindowTitle(APP_NAME)
@@ -146,7 +150,7 @@ class MainWindow(QMainWindow):
         def create() -> QWidget:
             from featherbox.ui.settings_page import SettingsPage
 
-            page = SettingsPage(self.app, self.auto)
+            page = SettingsPage(self.app, self.auto, self.updates)
             page.restored.connect(self.reload_pages, Qt.ConnectionType.QueuedConnection)
             return page
 
