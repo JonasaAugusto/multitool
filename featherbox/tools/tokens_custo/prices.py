@@ -18,6 +18,8 @@ from decimal import Decimal, localcontext
 from functools import lru_cache
 from pathlib import Path
 
+from featherbox_kit import ai_cost
+
 from .logic import TokenError
 
 BANDS = {"padrao": "padrão", "fora_do_pico": "fora do pico", "pico": "pico"}
@@ -114,6 +116,15 @@ def _optional(value: str | None) -> Decimal | None:
     return None if value is None else Decimal(value)
 
 
+def _official(model: dict, providers: dict) -> tuple[list[dict], str, date]:
+    """Linhas de preço, fonte e data. As da DeepSeek são as do kit, para haver uma tabela só."""
+    provider, _, name = model["id"].partition("/")
+    if provider == "deepseek":
+        rows = [{"faixa": band, **values} for band, values in ai_cost.DEEPSEEK[name].items()]
+        return rows, ai_cost.SOURCE, ai_cost.CHECKED
+    return model["precos"], providers[provider]["fonte"], providers[provider]["conferido_em"]
+
+
 @lru_cache(maxsize=1)
 def _builtin() -> dict[str, tuple[Price, ...]]:
     data = tomllib.loads(Path(__file__).with_name("precos.toml").read_text(encoding="utf-8"))
@@ -127,14 +138,14 @@ def _builtin() -> dict[str, tuple[Price, ...]]:
             output=Decimal(row["saida"]),
             cache_read=_optional(row.get("cache_lido")),
             cache_write=_optional(row.get("cache_gravado")),
-            source=provider["fonte"],
-            checked=provider["conferido_em"],
+            source=source,
+            checked=checked,
             origin="embutido",
             note=model.get("nota", ""),
         )
         for model in data["modelos"]
-        for provider in [data["provedores"][model["id"].partition("/")[0]]]
-        for row in model["precos"]
+        for rows, source, checked in [_official(model, data["provedores"])]
+        for row in rows
     )
 
 

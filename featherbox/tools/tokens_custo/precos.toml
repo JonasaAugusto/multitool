@@ -1,10 +1,7 @@
 # Preços oficiais em dólar por 1 milhão de tokens, modalidade padrão, lidos na página de cada provedor.
 # Valores em texto, para virarem Decimal sem arredondamento. Preço ausente é desconhecido, nunca zero.
+# Os preços da DeepSeek ficam em featherbox_kit/ai_cost.py, que as ferramentas com IA também usam.
 # "acima_de": a linha vale quando a entrada passa deste número de tokens.
-
-[provedores.deepseek]
-fonte = "https://api-docs.deepseek.com/quick_start/pricing"
-conferido_em = 2026-12-24
 
 [provedores.anthropic]
 fonte = "https://platform.claude.com/docs/en/about-claude/pricing"
@@ -22,19 +19,11 @@ conferido_em = 2026-12-24
 id = "deepseek/deepseek-flash"
 nome = "DeepSeek Flash"
 nota = "Pico: das 01:00 às 04:00 e das 06:00 às 10:00 UTC, de segunda a sexta, menos feriados chineses."
-precos = [
-  { faixa = "fora_do_pico", entrada = "0.15", cache_lido = "0.003", saida = "0.60" },
-  { faixa = "pico", entrada = "0.30", cache_lido = "0.006", saida = "1.20" },
-]
 
 [[modelos]]
 id = "deepseek/deepseek-v4-pro"
 nome = "DeepSeek V4 Pro"
 nota = "Pico: das 01:00 às 04:00 e das 06:00 às 10:00 UTC, de segunda a sexta, menos feriados chineses."
-precos = [
-  { faixa = "fora_do_pico", entrada = "0.66", cache_lido = "0.022", saida = "1.98" },
-  { faixa = "pico", entrada = "1.32", cache_lido = "0.044", saida = "3.96" },
-]
 
 [[modelos]]
 id = "anthropic/claude-fable-5-2"

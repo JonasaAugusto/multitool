@@ -1,4 +1,4 @@
-"""Teto de custo: preços conferidos na documentação da DeepSeek em 23/12/2026."""
+"""Teto de custo: preços conferidos na documentação da DeepSeek em 24/12/2026."""
 
 from __future__ import annotations
 
@@ -6,13 +6,14 @@ from decimal import Decimal
 
 import pytest
 
+from featherbox.tools.tokens_custo.prices import PriceTable
 from featherbox_kit import ai_cost
 from featherbox_kit.ai import Usage
 from featherbox_kit.ai_cost import ceiling, describe, estimate_tokens
 from featherbox_kit.deepseek import DeepSeekModel
 
 USAGE = Usage(1_000_000, 100_000, 1_100_000)
-NOTE = "(preço de pico da DeepSeek em 23/12/2026)"
+NOTE = "(preço de pico da DeepSeek em 24/12/2026)"
 
 
 @pytest.mark.parametrize(
@@ -24,6 +25,19 @@ def test_ceiling(model, expected):
 
 def test_every_model_of_the_client_has_a_price():
     assert all(ceiling(model, USAGE) for model in DeepSeekModel)
+
+
+def test_the_prices_are_the_ones_shown_by_tokens_custo():
+    """As duas telas leem a mesma tabela: o teto é sempre o preço de pico mostrado lá."""
+    table = PriceTable.load()
+    shown = [name for name in table.models() if name.startswith("deepseek/")]
+    assert shown == [f"deepseek/{model}" for model in ai_cost.DEEPSEEK]
+    for model in ai_cost.DEEPSEEK:
+        prices = {price.band: price for price in table.prices(model)}
+        assert set(prices) == {"pico", "fora_do_pico"}
+        peak = prices["pico"]
+        assert ceiling(model, Usage(1_000_000, 1_000_000)) == peak.input + peak.output
+        assert (peak.source, peak.checked) == (ai_cost.SOURCE, ai_cost.CHECKED)
 
 
 @pytest.mark.parametrize("model", ["deepseek-flash-x", "outro", "", "deepseek", None])

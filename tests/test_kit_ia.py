@@ -470,7 +470,7 @@ def test_usage_goes_to_stderr(capsys):
 def test_usage_with_model_adds_the_ceiling_and_the_date(capsys):
     line = "Tokens: entrada 1000, saída 0, total 1000\n"
     cli_ai.show_usage(Usage(1000, 0, 1000), "deepseek-flash")
-    cost = "Custo: até US$ 0,0003 (preço de pico da DeepSeek em 23/12/2026)\n"
+    cost = "Custo: até US$ 0,0003 (preço de pico da DeepSeek em 24/12/2026)\n"
     assert capsys.readouterr() == ("", line + cost)
     cli_ai.show_usage(Usage(1000, 0, 1000), "outro")
     assert capsys.readouterr() == ("", line)
