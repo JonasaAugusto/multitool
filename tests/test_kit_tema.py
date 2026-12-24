@@ -1,14 +1,15 @@
-"""Contraste das caixas de seleção, medido nos pixels, em todos os temas do kit."""
+"""Contraste, medido nos pixels, das caixas de seleção e dos botões de opção em todos os temas."""
 
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QDir, QRect, Qt
+from PySide6.QtCore import QDir, QPoint, QRect, Qt
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QGroupBox,
+    QRadioButton,
     QStyle,
     QStyleOptionButton,
     QStyleOptionGroupBox,
@@ -158,3 +159,30 @@ def test_box_of_a_group(themed, qtbot, checked):
     )
     area.moveTo(group.mapTo(page, area.topLeft()))
     assert min(edges(page.grab().toImage(), area)) >= MINIMUM
+
+
+@pytest.mark.parametrize("card", [True, False], ids=["cartão", "página"])
+@pytest.mark.parametrize("mode", ["normal", "foco", "desabilitado"])
+@pytest.mark.parametrize("checked", [False, True])
+def test_radio_button(themed, qtbot, checked, mode, card):
+    # Sem grupo, dá para ter os dois no mesmo estado e só um com foco.
+    option_button, other = QRadioButton("Opção"), QCheckBox("Outra")
+    option_button.setAutoExclusive(False)
+    option_button.setChecked(checked)
+    option_button.setEnabled(mode != "desabilitado")
+    page = window(qtbot, option_button, other, card=card)
+    (option_button if mode == "foco" else other).setFocus()
+    QApplication.processEvents()
+    option = QStyleOptionButton()
+    option_button.initStyleOption(option)
+    area = option_button.style().subElementRect(
+        QStyle.SubElement.SE_RadioButtonIndicator, option, option_button
+    )
+    area.moveTo(option_button.mapTo(page, area.topLeft()))
+    image = page.grab().toImage()
+    assert min(edges(image, area)) >= MINIMUM
+    middle = image.pixelColor(area.center())
+    inside = [area.center() - QPoint(step, 0) for step in range(int(area.width() * 0.28) + 1)]
+    seen = max(contrast(middle, image.pixelColor(point)) for point in inside)
+    # O ponto distingue a escolhida; no Material escuro com foco, sobre o halo, chega só a 2,8.
+    assert seen >= 2.8 if checked else seen < 1.1

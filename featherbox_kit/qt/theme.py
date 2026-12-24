@@ -179,6 +179,32 @@ def _fluent_boxes(p: Palette) -> str:
     """
 
 
+def _fluent_radios(p: Palette) -> str:
+    """Botões de opção: a mesma borda das caixas, com o ponto feito por degradê, sem imagem."""
+
+    def dot(inside: str, outside: str) -> str:
+        return (
+            "qradialgradient(cx: 0.5, cy: 0.5, radius: 0.5, fx: 0.5, fy: 0.5, "
+            f"stop: 0 {inside}, stop: 0.4 {inside}, stop: 0.5 {outside}, stop: 1 {outside})"
+        )
+
+    return f"""
+    QRadioButton::indicator {{
+        width: 14px; height: 14px; border: 1px solid {p.muted}; border-radius: 8px;
+        background: {p.input};
+    }}
+    QRadioButton::indicator:checked {{
+        background: {dot(p.accent_text, p.accent)}; border-color: {p.accent};
+    }}
+    QRadioButton::indicator:focus {{
+        width: 12px; height: 12px; border: 2px solid {p.accent};
+    }}
+    QRadioButton::indicator:checked:focus {{ border-color: {p.text}; }}
+    QRadioButton::indicator:disabled {{ border-color: {_DISABLED}; background: transparent; }}
+    QRadioButton::indicator:checked:disabled {{ background: {dot(p.card, _DISABLED)}; }}
+    """
+
+
 def _fluent_qss(p: Palette) -> str:
     return f"""
     QWidget {{ color: {p.text}; font-size: 13px; }}
@@ -216,7 +242,6 @@ def _fluent_qss(p: Palette) -> str:
     QMenu::item {{ padding: 6px 22px; }}
     QMenu::item:selected {{ background: {p.accent}; color: {p.accent_text}; }}
     QHeaderView::section {{ background: {p.card}; border: none; padding: 6px; }}
-    QRadioButton::indicator {{ width: 16px; height: 16px; }}
     QScrollBar:vertical {{ background: transparent; width: 10px; }}
     QScrollBar::handle:vertical {{ background: {p.border}; border-radius: 4px; min-height: 30px; }}
     QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
@@ -246,14 +271,18 @@ def _material_extra_qss(p: Palette) -> str:
 
 
 def _write_material_boxes(folder: Path, p: Palette) -> None:
-    """Redesenha as caixas de seleção que o qt-material acabou de gerar.
+    """Redesenha as caixas de seleção e os botões de opção que o qt-material acabou de gerar.
 
     As dele têm traço fora da grade de pixels e, desabilitadas, quase a cor do fundo.
     """
-    marks = {
-        "unchecked": "",
-        "checked": '<path fill="{0}" d="M9 9h10v10H9z"/>',
-        "indeterminate": '<path fill="{0}" d="M9 19V9h10z"/>',
+    box = '<rect x="5" y="5" width="18" height="18" rx="2" fill="none" stroke="{0}" '
+    ring = '<circle cx="14" cy="14" r="9" fill="none" stroke="{0}" '
+    shapes = {
+        "checkbox_unchecked": (box, ""),
+        "checkbox_checked": (box, '<path fill="{0}" d="M9 9h10v10H9z"/>'),
+        "checkbox_indeterminate": (box, '<path fill="{0}" d="M9 19V9h10z"/>'),
+        "radiobutton_unchecked": (ring, ""),
+        "radiobutton_checked": (ring, '<circle cx="14" cy="14" r="5" fill="{0}"/>'),
     }
     # "_invert" é a da linha selecionada, que tem o fundo tingido.
     colors = (
@@ -261,11 +290,10 @@ def _write_material_boxes(folder: Path, p: Palette) -> None:
         ("primary", "_invert", p.text),
         ("disabled", "", _DISABLED),
     )
-    for state, mark in marks.items():
+    for name, (outline, mark) in shapes.items():
         for kind, suffix, color in colors:
-            body = '<rect x="5" y="5" width="18" height="18" rx="2" fill="none" stroke="{0}" '
-            body = (body + 'stroke-width="2"/>' + mark).format(color)
-            (folder / kind / f"checkbox_{state}{suffix}.svg").write_text(
+            body = (outline + 'stroke-width="2"/>' + mark).format(color)
+            (folder / kind / f"{name}{suffix}.svg").write_text(
                 f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28">{body}</svg>', "utf-8"
             )
 
@@ -318,5 +346,5 @@ def apply_theme(app: QApplication, style: str, mode: str, cache_dir: Path) -> Pa
         app.setFont(font)
         app.setPalette(_qt_palette(p))
         theme_images.register()
-        app.setStyleSheet(_fluent_qss(p) + _fluent_boxes(p) + _common_qss(p))
+        app.setStyleSheet(_fluent_qss(p) + _fluent_boxes(p) + _fluent_radios(p) + _common_qss(p))
     return p
