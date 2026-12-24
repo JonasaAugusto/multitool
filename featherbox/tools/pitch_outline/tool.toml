@@ -1,13 +1,13 @@
 id = "pitch_outline"
 name = "Estrutura de pitch"
-description = "Descreva o projeto e receba uma sugestão de slides e tópicos para apresentá-lo."
+description = "Parta de notas ou de um README e receba uma sugestão de slides, que você edita e exporta em PPTX."
 category = "Produtividade"
 icon = "file"
 entry = "ui:PitchOutlinePage"
 order = 150
 ai_model = "flash"
-keywords = ["pitch", "apresentação", "slides", "roteiro", "portfolio", "projeto", "ia"]
-output_types = ["texto"]
+keywords = ["pitch", "apresentação", "slides", "roteiro", "portfolio", "projeto", "pptx", "powerpoint", "ia"]
+output_types = ["texto", "arquivo:pptx"]
 
 [params]
 descricao = { type = "string", description = "Descrição do projeto" }
