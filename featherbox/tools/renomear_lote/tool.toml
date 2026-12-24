@@ -1,0 +1,13 @@
+id = "renomear_lote"
+name = "Renomear em lote"
+description = "Dê nomes novos a muitos arquivos de uma vez, por regras ou com sugestões da IA, com prévia completa e desfazer."
+category = "Produtividade"
+icon = "file"
+entry = "ui:RenamePage"
+order = 110
+keywords = ["renomear", "nome", "arquivos", "lote", "pasta", "fotos", "numerar", "prefixo", "desfazer", "ia"]
+output_types = ["texto"]
+ai_model = "flash"
+
+[params]
+instrucao = { type = "string", description = "Como o usuário quer os nomes novos dos arquivos" }

@@ -692,6 +692,70 @@ def test_parameters_only_fill_the_request(open_page):
     assert page.instruction.toPlainText() == "traduza"
 
 
+# -- no Featherbox ----------------------------------------------------------
+
+
+@pytest.fixture
+def app_page(qtbot, make_services, fake_deepseek):
+    pages = []
+
+    def factory():
+        services = make_services(deepseek_base_url=fake_deepseek.url, deepseek_api_key="de-teste")
+        page = services.registry.page_class("renomear_lote")(services.tool_context("renomear_lote"))
+        qtbot.addWidget(page)
+        pages.append(page)
+        settle(qtbot, page)
+        return page
+
+    yield factory
+    for page in pages:
+        page.shutdown()
+
+
+def test_in_the_app_the_encrypted_history_survives(qtbot, app_page, folder):
+    write(folder, "a.txt", "b.txt")
+    page = app_page()
+    ready(qtbot, page, folder)
+    page.rename_button.click()
+    settle(qtbot, page)
+    assert set(born(folder)) == {"n a.txt", "n b.txt"}
+    page.shutdown()
+    again = app_page()  # outra abertura do app, sobre o mesmo banco
+    again.undo_button.click()
+    settle(qtbot, again)
+    assert born(folder) == {"a.txt": "a.txt", "b.txt": "b.txt"}
+
+
+def test_in_the_app_an_interrupted_batch_is_shown(qtbot, app_page, folder):
+    page = app_page()
+    write(folder, "a.txt")
+    batch = journal.new_batch(apply._checked(preview(folder, {"a.txt": "x.txt"})))
+    journal.Journal(page.ctx.data).begin(batch)
+    os.rename(folder / "a.txt", folder / batch.entries[0].temporary)
+    again = app_page()
+    assert not again.pending_card.isHidden()
+    again.pending_undo.click()
+    settle(qtbot, again)
+    assert born(folder) == {"a.txt": "a.txt"}
+
+
+def test_in_the_app_the_request_is_the_preview(qtbot, loop, app_page, folder, fake_deepseek):
+    write(folder, "a.txt")
+    fake_deepseek.reply = '{"nomes": [{"id": "inventado", "nome": "x"}]}'
+    page = app_page()
+    page.apply_params({"instrucao": "traduza"})
+    add(qtbot, page, folder)
+    assert fake_deepseek.requests == []
+    page.ai.run_button.click()
+    settle(qtbot, page)
+    text = page.ai.preview.toPlainText()
+    send(qtbot, loop, page)
+    (request,) = fake_deepseek.requests
+    assert [m["content"] for m in request["messages"] if m["role"] != "system"] == [text]
+    assert request["model"] == "deepseek-flash"
+    assert "não estavam na lista" in page.ai.status.text() and page.plan.changes == 0
+
+
 def test_five_thousand_files_do_not_freeze_the_screen(qtbot, open_page, folder):
     for index in range(5000):
         (folder / f"foto {index}.txt").touch()
@@ -715,5 +779,4 @@ def test_five_thousand_files_do_not_freeze_the_screen(qtbot, open_page, folder):
     timer.stop()
     assert page.status.text() == "5.000 arquivos renomeados."
     assert len(list(folder.glob("n foto *.txt"))) == 5000
-    print("maior pausa:", max(gaps))
-    assert max(gaps) < 2.5  # folga para uma máquina ocupada; a medida está no SUMMARY
+    assert max(gaps) < 2.5, max(gaps)  # folga para uma máquina ocupada; a medida está no SUMMARY
