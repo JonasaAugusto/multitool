@@ -8,24 +8,58 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import json
 import math
+import os
+import re
 import secrets
 import threading
+import unicodedata
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from featherbox_kit import media
+from featherbox_kit.files import same_file
+from featherbox_kit.programs import ProgramCancelled, ProgramError, run_program
 
 from .engine import RATE
+
+if TYPE_CHECKING:
+    from numpy import ndarray
 
 MAX_SECONDS = 3600
 MAX_CHANNELS = 8
 _FRAME = 2 * 4  # bytes de uma amostra dos dois canais, em float32
+_BLOCK = 10 * RATE  # amostras por canal lidas de cada vez
 _RAW = ("-f", "f32le")
 _NO_SPACE = "Não há espaço em disco suficiente. Libere espaço e tente de novo."
 
 Progress = Callable[[float], None]
+
+
+@dataclass(frozen=True)
+class Format:
+    title: str
+    suffix: str
+    options: tuple[str, ...]  # do ffmpeg
+
+
+FORMATS = {  # o primeiro é o padrão
+    "wav": Format("WAV de 24 bits", ".wav", ("-c:a", "pcm_s24le", "-f", "wav")),
+    "flac": Format(
+        "FLAC de 24 bits",
+        ".flac",
+        ("-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24", "-f", "flac"),
+    ),
+    # ID3 2.3: o Explorer do Windows lê nele os acentos do título.
+    "mp3": Format(
+        "MP3 a 320 kbit/s",
+        ".mp3",
+        ("-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "3", "-f", "mp3"),
+    ),
+}
 
 
 class AudioError(Exception):
@@ -46,6 +80,13 @@ class Song:
     mono: bool  # o original tem um canal só, repetido nos dois do áudio cru
     notes: tuple[str, ...]  # o que mudou em relação ao original
     excerpt: bool  # só um trecho
+
+
+@dataclass(frozen=True)
+class Saved:
+    vocals: Path
+    instrumental: Path
+    notes: tuple[str, ...]
 
 
 @contextlib.contextmanager
@@ -192,3 +233,226 @@ def _notes(info: media.Info, stream: media.Stream, seconds: float | None) -> tup
             f"{media.format_time(seconds)}. Ele pode estar incompleto."
         )
     return tuple(notes)
+
+
+# -- gravação -----------------------------------------------------------------
+def save(
+    song: Song,
+    vocals: Path,
+    voice_partial: Path,
+    instrumental_partial: Path,
+    format: str = "wav",
+    *,
+    excerpt: bool = False,
+    tools: media.Tools | None = None,
+    on_progress: Progress | None = None,
+    cancel: threading.Event | None = None,
+) -> tuple[str, ...]:
+    """Grava as duas faixas nos caminhos parciais e devolve os avisos da gravação.
+
+    ``vocals`` é a voz crua, do tamanho da música; o instrumental é o que falta para completá-la.
+    Os parciais vêm de dois ``files.saving_to``, que só devem publicá-los se esta função terminar.
+    Um arquivo que já existe é recusado. Em erro ou cancelamento, os dois são apagados.
+
+    ``excerpt=True`` confirma que se quer gravar só um trecho: dê a ele o nome de ``names`` com a
+    mesma opção.
+    """
+    kind = FORMATS[format]
+    if song.excerpt and not excerpt:
+        raise AudioError("Isto é só um trecho. Separe a música inteira antes de salvar.")
+    voice, rest = Path(voice_partial).resolve(), Path(instrumental_partial).resolve()
+    raw = song.path.with_name(f"instrumental-{secrets.token_hex(4)}.f32")
+    with _readable_errors():
+        _check_destinations(song, vocals, voice, rest, kind)
+        _check_pair(song, vocals)
+        tools = tools or media.find_tools()
+        _check_space(song, voice.parent)
+        tags = _tags(tools, song.info, cancel)
+        try:
+            _subtract(song, vocals, raw, _part(on_progress, 0, 0.2), cancel)
+            for name, source, partial, first in (
+                ("da voz", vocals, voice, 0.2),
+                ("do instrumental", raw, rest, 0.6),
+            ):
+                update = _part(on_progress, first, first + 0.4)
+                with _naming(name):
+                    _encode(tools, song, source, partial, kind, tags, update, cancel)
+        except BaseException:
+            for partial in (voice, rest):
+                with contextlib.suppress(OSError):  # o erro original vale mais que este
+                    partial.unlink(missing_ok=True)
+            raise
+        finally:
+            with contextlib.suppress(OSError):
+                raw.unlink(missing_ok=True)
+    return ()
+
+
+def _check_destinations(song: Song, vocals: Path, voice: Path, rest: Path, kind: Format) -> None:
+    if same_file(voice, rest):
+        raise AudioError("A voz e o instrumental precisam de nomes diferentes.")
+    for partial in (voice, rest):
+        if same_file(partial, song.info.path):
+            raise AudioError("O arquivo original nunca é alterado. Escolha outro destino.")
+        if any(same_file(partial, used) for used in (song.path, vocals)):
+            raise AudioError("O destino é um arquivo em uso nesta separação. Escolha outro.")
+        if os.path.lexists(partial):
+            raise AudioError("O destino já existe e não foi alterado. Escolha outro nome.")
+        if partial.suffix.lower() != kind.suffix:
+            raise AudioError(f"O destino precisa terminar em {kind.suffix}.")
+
+
+def _check_pair(song: Song, vocals: Path) -> None:
+    """Confere se música e voz têm o mesmo tamanho: sem isso, a conta sairia fora do lugar."""
+    if any(path.stat().st_size != song.samples * _FRAME for path in (song.path, vocals)):
+        raise AudioError("A voz separada não tem a duração da música. Separe de novo.")
+
+
+def _check_space(song: Song, folder: Path) -> None:
+    raw = song.samples * _FRAME
+    tracks = song.samples * 2 * 2 * 3  # duas faixas estéreo em 24 bits, o maior dos formatos
+    if folder.stat().st_dev == song.path.parent.stat().st_dev:
+        media.check_space(folder, raw + tracks)
+    else:
+        media.check_space(song.path.parent, raw)
+        media.check_space(folder, tracks)
+
+
+def _check_cancel(cancel: threading.Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise Cancelled("Operação cancelada.")
+
+
+def _part(on_progress: Progress | None, first: float, last: float) -> Progress:
+    """Andamento de uma etapa que vai de ``first`` a ``last`` do total."""
+
+    def update(fraction: float) -> None:
+        if on_progress:
+            on_progress(first + (last - first) * fraction)
+
+    return update
+
+
+@contextlib.contextmanager
+def _naming(track: str) -> Iterator[None]:
+    """Diz no erro qual das duas faixas falhou."""
+    try:
+        with _readable_errors():
+            yield
+    except Cancelled:
+        raise
+    except AudioError as error:
+        raise AudioError(
+            f"A gravação {track} falhou, e nenhuma faixa foi salva. {error}"
+        ) from error
+
+
+def _read(path: Path, start: int, count: int) -> ndarray:
+    """``count`` amostras a partir de ``start``, como ``(amostras, 2)``, sem ler o resto."""
+    import numpy as np
+
+    piece = np.fromfile(path, "<f4", 2 * count, offset=start * _FRAME)
+    if piece.size != 2 * count:
+        raise AudioError("O áudio temporário está incompleto. Separe de novo.")
+    return piece.reshape(-1, 2)
+
+
+def _subtract(
+    song: Song, vocals: Path, destination: Path, update: Progress, cancel: threading.Event | None
+) -> None:
+    """Grava o instrumental cru, por trechos."""
+    import numpy as np
+
+    with destination.open("xb") as file:
+        for start in range(0, song.samples, _BLOCK):
+            _check_cancel(cancel)
+            count = min(_BLOCK, song.samples - start)
+            rest = _read(song.path, start, count) - _read(vocals, start, count)
+            if not np.isfinite(rest).all():
+                raise AudioError(
+                    "O som tem valores inválidos. Converta-o para WAV e separe de novo."
+                )
+            file.write(rest.astype("<f4").tobytes())
+            update((start + count) / song.samples)
+
+
+def _encode(
+    tools: media.Tools,
+    song: Song,
+    source: Path,
+    partial: Path,
+    kind: Format,
+    tags: list[str],
+    update: Progress,
+    cancel: threading.Event | None,
+) -> None:
+    channels, seconds = 1 if song.mono else 2, song.samples / RATE
+    # Média dos dois lados: a voz do modelo pode não sair igual neles, e a soma continua certa.
+    filters = ("-af", "pan=mono|c0=0.5*c0+0.5*c1") if song.mono else ()
+    arguments = [
+        # Arquivo cru desta ferramenta: a lista de formatos do kit é para a mídia do usuário.
+        *("-protocol_whitelist", "file", *_RAW, "-ar", str(RATE), "-ac", "2"),
+        *("-i", str(Path(source).resolve()), "-map", "0:a:0", *filters, "-ar", str(RATE)),
+        *("-map_metadata", "-1", *tags, *kind.options, str(partial)),
+    ]
+    media.run(tools, arguments, total=seconds, on_progress=update, cancel=cancel)
+    saved = media.probe(tools, partial, cancel)
+    # O MP3 completa o último bloco, de 1152 amostras, e pode contar mais um de atraso.
+    slack = 0.05 + (2 * 1_152 / RATE if kind.suffix == ".mp3" else 0)
+    if len(saved.audios) != 1 or saved.audios[0].channels != channels:
+        raise AudioError("O arquivo saiu com outros canais e foi descartado.")
+    if abs(saved.duration - seconds) > slack:
+        raise AudioError("O arquivo saiu com outra duração e foi descartado.")
+
+
+def _tags(tools: media.Tools, info: media.Info, cancel: threading.Event | None) -> list[str]:
+    """Só título e artista do original. Sem conseguir lê-los, as faixas saem sem eles."""
+    wanted = "title,artist"
+    command = [tools.ffprobe, "-v", "error", "-select_streams", "a:0", "-of", "json"]
+    command += ["-show_entries", f"format_tags={wanted}:stream_tags={wanted}"]
+    try:
+        result = run_program(
+            [*command, *media.input_arguments(info.path)], cancel=cancel, timeout=60
+        )
+        data = json.loads(result.stdout.decode("utf-8", "replace"))
+        found = data.get("format", {}).get("tags", {})
+        if info.container == "ogg":  # nele, os dados ficam na faixa; nos outros, são o nome dela
+            found = data["streams"][0].get("tags", {})
+    except ProgramCancelled:
+        raise Cancelled("Operação cancelada.") from None
+    except (ProgramError, ValueError, LookupError):
+        return []
+    found = {key.lower(): _printable(str(value))[:300].strip() for key, value in found.items()}
+    return [
+        part
+        for key in wanted.split(",")
+        if found.get(key)
+        for part in ("-metadata", f"{key}={found[key]}")
+    ]
+
+
+# -- nomes --------------------------------------------------------------------
+def names(title: str, format: str = "wav", *, excerpt: bool = False) -> tuple[str, str]:
+    """Nomes sugeridos para a voz e o instrumental, aceitos pelo Windows."""
+    title = re.sub(r'[<>:"/\\|?*]+', " ", _printable(title))
+    title = " ".join(title.split())
+    # Em bytes, porque o limite de muitos sistemas é de 255 por nome; sobra para o resto dele.
+    title = title.encode("utf-8")[:180].decode("utf-8", "ignore").strip(" .") or "música"
+    # O Windows reserva estes nomes mesmo com extensão: "CON.x - voz.wav" ainda é o console.
+    if re.fullmatch(
+        r"(?i)con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9¹²³]", title.split(".")[0].strip()
+    ):
+        title = f"_{title}"
+    if excerpt:
+        title += " - trecho"
+    suffix = FORMATS[format].suffix
+    return f"{title} - voz{suffix}", f"{title} - instrumental{suffix}"
+
+
+def _printable(text: str) -> str:
+    """Troca por espaço quebras, controles e marcas que invertem o texto na tela."""
+    bidi = "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+    return "".join(
+        " " if char in bidi or unicodedata.category(char) in ("Cc", "Cs", "Zl", "Zp") else char
+        for char in text
+    )

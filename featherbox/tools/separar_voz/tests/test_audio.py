@@ -8,6 +8,7 @@ from __future__ import annotations
 import errno
 import functools
 import hashlib
+import json
 import subprocess
 import threading
 from pathlib import Path
@@ -16,6 +17,7 @@ import numpy as np
 import pytest
 
 from featherbox_kit import media
+from featherbox_kit.files import saving_to
 
 from .. import audio
 from ..engine import RATE
@@ -332,3 +334,248 @@ def test_cancel_while_reading(tmp_path, monkeypatch):
         audio.extract(file, folder, cancel=cancel)
     # No Windows, um ffmpeg vivo ainda seguraria o arquivo, e ele não seria apagado.
     assert not list(folder.iterdir())
+
+
+# -- gravação --
+MUSIC = ("0.4*sin(2000*t)+0.2*(random(0)-0.5)", "0.3*sin(900*t)")
+
+
+def separated(song: audio.Song, gain: float = 0.5) -> Path:
+    """Voz falsa: a música com outro volume."""
+    path = song.path.with_name("voz.f32")
+    (raw(song) * np.float32(gain)).astype("<f4").tofile(path)
+    return path
+
+
+def store(song, vocals, folder: Path, format="wav", title="a", **options):
+    """Grava como a ferramenta fará: dois ``saving_to`` publicados só no fim."""
+    voice, rest = (folder / name for name in audio.names(title, format))
+    with saving_to(voice) as first, saving_to(rest) as second:
+        notes = audio.save(song, vocals, first, second, format, **options)
+    return audio.Saved(voice, rest, notes)
+
+
+def decoded(path: Path, channels: int = 2) -> np.ndarray:
+    return np.frombuffer(ffmpeg("-i", path, "-f", "f32le", "-"), "<f4").reshape(-1, channels)
+
+
+def details(path: Path) -> dict:
+    command = [TOOLS.ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json"]
+    return json.loads(subprocess.run([*command, path], check=True, capture_output=True).stdout)
+
+
+@pytest.fixture
+def work(tmp_path) -> Path:
+    folder = tmp_path / "trabalho"
+    folder.mkdir()
+    return folder
+
+
+@pytest.fixture
+def out(tmp_path) -> Path:
+    folder = tmp_path / "saida"
+    folder.mkdir()
+    return folder
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("format", ["wav", "flac"])
+def test_the_two_tracks_add_up_to_the_song(tmp_path, work, out, format):
+    # Mais longa que um trecho de leitura, para passar pela emenda deles.
+    file = generated(tmp_path / "a.wav", *MUSIC, seconds=23.4)
+    before = digest(file)
+    song = audio.extract(file, work)
+    vocals = separated(song, 0.3)
+    done = []
+    saved = store(song, vocals, out, format, on_progress=done.append)
+    voice, rest, music = decoded(saved.vocals), decoded(saved.instrumental), decoded(file)
+    assert voice.shape == rest.shape == music.shape
+    assert np.abs(voice + rest - music).max() <= 1e-4
+    assert np.abs(voice - music * 0.3).max() <= 1e-4
+    assert saved.notes == () and done == sorted(done) and done[-1] == pytest.approx(1)
+    assert sorted(work.iterdir()) == sorted([song.path, vocals])  # o cru temporário saiu
+    assert digest(file) == before
+    stream = details(saved.vocals)["streams"][0]
+    assert int(stream.get("bits_per_raw_sample") or stream["bits_per_sample"]) == 24
+
+
+@needs_ffmpeg
+def test_mp3(tmp_path, work, out):
+    if "libmp3lame" not in encoders():
+        pytest.skip("ffmpeg sem libmp3lame")
+    song = audio.extract(generated(tmp_path / "a.wav", *MUSIC), work)
+    saved = store(song, separated(song), out, "mp3")
+    for path in (saved.vocals, saved.instrumental):
+        assert abs(len(decoded(path)) - song.samples) <= 0.05 * RATE
+        assert int(details(path)["streams"][0]["bit_rate"]) == 320_000
+    both = decoded(saved.vocals) + decoded(saved.instrumental)
+    size = min(len(both), song.samples)
+    assert np.sqrt(np.mean((both[:size] - raw(song)[:size]) ** 2)) < 0.05
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("suffix", [".flac", ".mp3", ".ogg"])
+def test_only_title_and_artist_are_copied(tmp_path, work, out, suffix):
+    if KINDS[suffix][0] not in encoders():
+        pytest.skip(f"ffmpeg sem {KINDS[suffix][0]}")
+    tags = {"title": "Canção à noite", "artist": "Zé & Cia", "comment": "segredo", "lyrics": "la"}
+    options = [part for key, value in tags.items() for part in ("-metadata", f"{key}={value}")]
+    codec = ("-c:a", *KINDS[suffix])
+    song = audio.extract(
+        generated(tmp_path / f"a{suffix}", *MUSIC, seconds=1, options=(*codec, *options)), work
+    )
+    for format in ("wav", "flac", "mp3"):
+        saved = store(song, separated(song), out, format)
+        for path in (saved.vocals, saved.instrumental):
+            text = json.dumps(details(path), ensure_ascii=False)
+            assert "Canção à noite" in text and "Zé & Cia" in text and "segredo" not in text
+
+
+@needs_ffmpeg
+def test_mono_song_gives_mono_tracks(tmp_path, work, out):
+    file = generated(tmp_path / "a.wav", MUSIC[0])
+    song = audio.extract(file, work)
+    vocals = song.path.with_name("voz.f32")
+    # O modelo pode devolver lados diferentes mesmo com a música igual nos dois.
+    (raw(song) * np.array([0.2, 0.6], np.float32)).astype("<f4").tofile(vocals)
+    saved = store(song, vocals, out)
+    voice, rest = decoded(saved.vocals, 1), decoded(saved.instrumental, 1)
+    assert details(saved.vocals)["streams"][0]["channels"] == 1
+    assert np.abs(voice + rest - decoded(file, 1)).max() <= 1e-4
+
+
+@needs_ffmpeg
+def test_excerpt_is_only_saved_when_asked(tmp_path, work, out):
+    song = audio.extract(generated(tmp_path / "a.wav", *MUSIC), work, start=1, seconds=1)
+    vocals = separated(song)
+    with pytest.raises(audio.AudioError, match="só um trecho"):
+        store(song, vocals, out)
+    assert not list(out.iterdir())
+    assert len(decoded(store(song, vocals, out, excerpt=True).vocals)) == RATE
+
+
+@needs_ffmpeg
+def test_refused_destinations(tmp_path, work, out):
+    file = generated(tmp_path / "a.wav", *MUSIC, seconds=0.5)
+    song = audio.extract(file, work)
+    vocals, free, busy = separated(song), out / "1.wav", out / "2.wav"
+    busy.write_bytes(b"de outra pessoa")
+    link = out / "3.wav"
+    link.hardlink_to(file)
+    before = {path: digest(path) for path in (file, vocals, song.path, busy)}
+    for other, reason in [
+        (free, "nomes diferentes"),
+        (file, "original nunca"),
+        (link, "original nunca"),
+        (vocals, "em uso"),
+        (song.path, "em uso"),
+        (busy, "já existe"),
+        (out / "2.mp3", "terminar em .wav"),
+    ]:
+        for pair in ((free, other), (other, free)):
+            with pytest.raises(audio.AudioError, match=reason):
+                audio.save(song, vocals, *pair, "wav")
+            assert not free.exists()
+    assert {path: digest(path) for path in before} == before
+
+
+@needs_ffmpeg
+def test_voice_of_another_size_or_invalid(tmp_path, work, out):
+    song = audio.extract(generated(tmp_path / "a.wav", *MUSIC, seconds=0.5), work)
+    vocals = separated(song)
+    data = vocals.read_bytes()
+    vocals.write_bytes(data[:-8])
+    with pytest.raises(audio.AudioError, match="duração da música"):
+        store(song, vocals, out)
+    vocals.write_bytes(np.full(song.samples * 2, np.nan, "<f4").tobytes())
+    with pytest.raises(audio.AudioError, match="valores inválidos"):
+        store(song, vocals, out)
+    assert not list(out.iterdir()) and len(list(work.iterdir())) == 2
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(("call", "track"), [(1, "da voz"), (2, "do instrumental")])
+def test_failure_says_which_track_and_leaves_nothing(tmp_path, work, out, monkeypatch, call, track):
+    file = generated(tmp_path / "a.wav", *MUSIC, seconds=0.5)
+    song = audio.extract(file, work)
+    vocals = separated(song)
+    before, real, calls = digest(file), media.run, []
+
+    def run(tools, arguments, **options):
+        calls.append(1)
+        if len(calls) == call:
+            Path(arguments[-1]).write_bytes(b"pela metade")
+            raise media.MediaError("Não há espaço em disco suficiente.")
+        return real(tools, arguments, **options)
+
+    monkeypatch.setattr(audio.media, "run", run)
+    voice, rest = out / "1.wav", out / "2.wav"
+    with pytest.raises(audio.AudioError, match=f"{track} falhou.*Libere espaço"):
+        audio.save(song, vocals, voice, rest, "wav")
+    assert not list(out.iterdir()) and len(list(work.iterdir())) == 2
+    assert digest(file) == before
+
+
+@needs_ffmpeg
+def test_no_space_for_the_temporary_file(tmp_path, work, out, monkeypatch):
+    song = audio.extract(generated(tmp_path / "a.wav", *MUSIC, seconds=0.5), work)
+    vocals = separated(song)
+
+    def full(song, vocals, destination, *_):
+        destination.write_bytes(b"pela metade")
+        raise OSError(errno.ENOSPC, "No space left", str(destination))
+
+    monkeypatch.setattr(audio, "_subtract", full)
+    with pytest.raises(audio.AudioError, match="Libere espaço"):
+        store(song, vocals, out)
+    monkeypatch.setattr(media.shutil, "disk_usage", lambda _: type("Usage", (), {"free": 10})())
+    with pytest.raises(audio.AudioError, match="espaço em disco"):
+        store(song, vocals, out)
+    assert not list(out.iterdir()) and len(list(work.iterdir())) == 2
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("call", [0, 1, 2])  # na conta, na voz e no instrumental
+def test_cancel_while_saving(tmp_path, work, out, monkeypatch, call):
+    song = audio.extract(generated(tmp_path / "a.wav", *MUSIC, seconds=30), work)
+    vocals, cancel = separated(song), threading.Event()
+    options = {}
+    if call:
+        cancel_midway(monkeypatch, cancel, call)
+    else:
+        options["on_progress"] = lambda _: cancel.set()
+    with pytest.raises(audio.Cancelled):
+        store(song, vocals, out, "flac", cancel=cancel, **options)
+    assert not list(out.iterdir()) and len(list(work.iterdir())) == 2
+
+
+# -- nomes --
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("Canção à noite", "Canção à noite"),
+        ('AC/DC: "Ao vivo"?', "AC DC Ao vivo"),
+        ("..\\..\\fora", "fora"),
+        ("a\nb\0c\u202egpj", "a b c gpj"),
+        ("fim. . ", "fim"),
+        ("CON", "_CON"),
+        ("com1.x", "_com1.x"),
+        ("Contos", "Contos"),
+        ("???", "música"),
+        ("", "música"),
+    ],
+)
+def test_names(title, expected):
+    names = (f"{expected} - voz.wav", f"{expected} - instrumental.wav")
+    assert audio.names(title, "wav") == names
+
+
+def test_names_of_an_excerpt_and_of_a_long_title():
+    assert audio.names("a", "mp3", excerpt=True)[0] == "a - trecho - voz.mp3"
+    for name in audio.names("ç🎵" * 200, "flac", excerpt=True):
+        assert len(name.encode()) <= 255 and "\ufffd" not in name
+
+
+def test_default_format_is_wav():
+    assert list(audio.FORMATS) == ["wav", "flac", "mp3"]
+    assert audio.names("a")[0].endswith(".wav")
