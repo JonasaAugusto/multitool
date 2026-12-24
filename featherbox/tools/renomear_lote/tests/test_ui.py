@@ -1,3 +1,5 @@
+import os
+import shutil
 import threading
 
 import pytest
@@ -11,7 +13,7 @@ from featherbox_kit.qt.host import StandaloneContext
 from .. import apply, cloud, journal
 from ..table import CURRENT, EXTENSION, FOLDER, NEW, STATE, USE
 from ..ui import RenamePage
-from .test_apply import before_step, born, write
+from .test_apply import before_step, born, preview, write
 
 
 @pytest.fixture(autouse=True)
@@ -442,3 +444,77 @@ def test_the_screen_says_what_happens_to_the_files(open_page):
     texts = " ".join(label.text() for label in open_page().findChildren(QLabel))
     assert "os outros programas não conseguem abrir estes arquivos" in texts
     assert "ao fechar esta janela, não dá mais para desfazer" in texts
+
+
+# -- lote interrompido ------------------------------------------------------
+
+
+@pytest.fixture
+def interrupted(folder, book):
+    """Um lote que parou com o primeiro arquivo no nome provisório."""
+    write(folder, "a.txt", "b.txt")
+    built = preview(folder, {"a.txt": "x.txt", "b.txt": "y.txt"})
+    batch = journal.new_batch(apply._checked(built))
+    journal.Journal(book).begin(batch)
+    os.rename(folder / "a.txt", folder / batch.entries[0].temporary)
+    return batch
+
+
+def test_opening_shows_the_interrupted_batch_and_touches_nothing(
+    qtbot, open_page, folder, book, interrupted
+):
+    before = born(folder)
+    page = open_page(book)
+    assert not page.pending_card.isHidden() and born(folder) == before
+    text = page.pending_list.toPlainText()
+    assert f"a.txt  →  x.txt  (agora “{interrupted.entries[0].temporary}”)" in text
+    assert "b.txt  →  y.txt  (agora “b.txt”)" in text
+    write(folder, "c.txt")
+    add(qtbot, page, folder / "c.txt")
+    type_name(qtbot, page, "c.txt", "z")
+    assert not page.rename_button.isEnabled() and "interrompida" in page.why.text()
+    page.rename()
+    assert not page.busy
+
+
+@pytest.mark.parametrize(
+    ("click", "expected"),
+    [("pending_undo", {"a.txt", "b.txt"}), ("pending_finish", {"x.txt", "y.txt"})],
+)
+def test_the_interrupted_batch_is_undone_or_finished(
+    qtbot, open_page, folder, book, interrupted, click, expected
+):
+    page = open_page(book)
+    getattr(page, click).click()
+    settle(qtbot, page)
+    assert set(born(folder)) == expected and page.pending_card.isHidden()
+    assert page.pending_status.text() and not page.pending_status.isHidden()
+    assert page.undo_button.isEnabled() == (click == "pending_finish")
+
+
+def test_an_interrupted_batch_that_cannot_fully_return(qtbot, open_page, folder, book, interrupted):
+    write(folder, "a.txt")
+    page = open_page(book)
+    page.pending_undo.click()
+    settle(qtbot, page)
+    assert "Nada foi desfeito" in page.pending_status.text() and not page.pending_card.isHidden()
+    assert not page.pending_possible.isHidden()
+    page.pending_finish.click()  # concluir continua possível
+    settle(qtbot, page)
+    assert born(folder)["x.txt"] == "a.txt" and page.pending_card.isHidden()
+
+
+def test_a_batch_from_another_computer_does_not_block(
+    qtbot, open_page, folder, book, interrupted, tmp_path
+):
+    shutil.move(folder, tmp_path / "longe")
+    other = tmp_path / "outra"
+    other.mkdir()
+    write(other, "c.txt")
+    page = open_page(book)
+    assert "Nenhum deles foi encontrado" in page.pending_text.text()
+    assert not page.pending_undo.isEnabled() and not page.pending_finish.isEnabled()
+    ready(qtbot, page, other)
+    page.rename_button.click()
+    settle(qtbot, page)
+    assert born(other) == {"n c.txt": "c.txt"} and page.pending_card.isHidden()

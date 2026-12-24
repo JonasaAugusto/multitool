@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QSpinBox,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -160,12 +161,15 @@ class RenamePage(ToolPage):
         self._worker = _Worker(self)
         self._journal = Journal(ctx.data)
         self.last: Batch | None = None  # o que "Desfazer esta renomeação" desfaz
+        self.pending: Batch | None = None  # interrompido por uma queda; espera uma decisão
+        self._reachable = False  # se algum arquivo do interrompido está neste computador
         self._fraction = 0.0
         self._cancel: threading.Event | None = None  # o da renomeação em curso
         self._moving: futures.Future | None = None
         self._timer = QTimer(self, interval=_POLL_MS)
         self._timer.timeout.connect(self._show_progress)
         for card in (
+            self._build_pending(),
             self._build_files(),
             self._build_rules(),
             self._build_preview(),
@@ -177,6 +181,30 @@ class RenamePage(ToolPage):
         self._load_history()
 
     # --- Montagem ---
+
+    def _build_pending(self) -> QWidget:
+        """Só aparece se houver um lote interrompido. Nada é recuperado sem um clique."""
+        area = QWidget()
+        layout = QVBoxLayout(area)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.pending_card = card = Card("Uma renomeação foi interrompida")
+        self.pending_text = StatusLabel()
+        self.pending_list = _list("Arquivos da renomeação interrompida")
+        self.pending_undo = button("Desfazer", "primary")
+        self.pending_undo.clicked.connect(self.undo_pending)
+        self.pending_finish = button("Concluir")
+        self.pending_finish.clicked.connect(self.finish_pending)
+        self.pending_possible = button("Desfazer só os que podem voltar")
+        self.pending_possible.clicked.connect(lambda: self.undo_pending(only_possible=True))
+        self.pending_possible.hide()
+        self.pending_status = StatusLabel()  # fora do cartão, que some quando o lote se resolve
+        card.body.addWidget(self.pending_text)
+        card.body.addWidget(self.pending_list)
+        card.body.addLayout(row(self.pending_undo, self.pending_finish, self.pending_possible))
+        card.hide()
+        layout.addWidget(card)
+        layout.addWidget(self.pending_status)
+        return area
 
     def _build_files(self) -> Card:
         card = Card("Arquivos")
@@ -440,7 +468,7 @@ class RenamePage(ToolPage):
     def rename(self) -> None:
         """Aplica a prévia que está na tela. Se a pasta mudou, nada muda e a prévia é refeita."""
         preview, data = self.plan, self.ctx.data
-        if preview is None or not preview.ready or self._locked():
+        if preview is None or self._why_not() or self._locked():
             return
 
         def work(cancel: threading.Event) -> apply.Outcome:
@@ -460,7 +488,15 @@ class RenamePage(ToolPage):
     def undo(self, batch: Batch | None, *, only_possible: bool = False) -> None:
         if batch is None or self._locked():
             return
+        self._undo(batch, only_possible, self.history_status, self.possible_button)
 
+    def undo_pending(self, _checked: bool = False, *, only_possible: bool = False) -> None:
+        if self.pending is not None and not self._locked():
+            self._undo(self.pending, only_possible, self.pending_status, self.pending_possible)
+
+    def _undo(
+        self, batch: Batch, only_possible: bool, label: StatusLabel, possible: QWidget
+    ) -> None:
         def work(cancel: threading.Event) -> apply.Outcome:
             return apply.undo(
                 batch,
@@ -471,7 +507,18 @@ class RenamePage(ToolPage):
             )
 
         moved = {entry.folder / entry.new: entry.folder / entry.old for entry in batch.entries}
-        self._move("Desfazendo…", work, self.history_status, moved, self.possible_button)
+        self._move("Desfazendo…", work, label, moved, possible)
+
+    def finish_pending(self) -> None:
+        batch = self.pending
+        if batch is None or self._locked():
+            return
+
+        def work(cancel: threading.Event) -> apply.Outcome:
+            return apply.finish(batch, self._journal, cancel=cancel, on_progress=self._advance)
+
+        moved = {entry.folder / entry.old: entry.folder / entry.new for entry in batch.entries}
+        self._move("Concluindo…", work, self.pending_status, moved)
 
     def _move(
         self,
@@ -511,9 +558,10 @@ class RenamePage(ToolPage):
                 text += " Confira abaixo como ficaram os arquivos."
             ended(text, "error")
 
-        for old in (self.status, self.history_status):
+        for old in (self.status, self.history_status, self.pending_status):
             old.clear()
-        self.possible_button.hide()
+        for offer in (self.possible_button, self.pending_possible):
+            offer.hide()
         self._fraction, self._cancel = 0.0, cancel
         self.cancel_button.setEnabled(True)
         self.cancel_button.show()
@@ -541,23 +589,57 @@ class RenamePage(ToolPage):
     # --- Histórico ---
 
     def _load_history(self) -> None:
-        def work() -> tuple[Batch | None, str]:
-            return self._journal.last(), self._journal.warning()
+        """Lê os lotes guardados e procura os arquivos do interrompido, sem mudar nada."""
 
-        def done(found: tuple[Batch | None, str]) -> None:
-            self.last, warning = found
+        def work() -> tuple[Batch | None, Batch | None, list[apply.Found], str]:
+            pending = self._journal.pending()
+            places = apply.inspect(pending) if pending else []
+            return self._journal.last(), pending, places, self._journal.warning()
+
+        def done(found: tuple[Batch | None, Batch | None, list[apply.Found], str]) -> None:
+            self.last, self.pending, places, warning = found
+            self._show_pending(places)
             self._show_history()
             if warning:
                 self.history_status.show_message(warning, "warn")
             self._refresh()
 
         def failed(error: Exception) -> None:
-            self.last = None
+            self.last = self.pending = None
+            self._show_pending([])
             self._show_history()
             self.history_status.show_message(_explain(error), "error")
             self._refresh()
 
         self._worker.submit(work, done, failed)
+
+    def _show_pending(self, places: list[apply.Found]) -> None:
+        self._reachable = any(found.place != apply.MISSING for found in places)
+        self.pending_card.setVisible(self.pending is not None)
+        if self.pending is None:
+            self.pending_list.clear()
+            return
+        text = f"Em {_when(self.pending)}, {_files(len(places))}. "
+        if self._reachable:
+            text += (
+                "Alguns podem estar com um nome provisório, como “~renomeando-…”. Escolha voltar "
+                "aos nomes originais ou terminar de renomear; até lá, nada é alterado."
+            )
+        else:
+            text += (
+                "Nenhum deles foi encontrado: a pasta pode ter mudado de lugar, ser de um disco "
+                "desconectado ou de outro computador. Você pode renomear outros arquivos."
+            )
+        self.pending_text.show_message(text, "warn")
+        lines, folder = [], None
+        for found in places:
+            entry = found.entry
+            if entry.folder != folder:
+                folder = entry.folder
+                lines.append(f"{names.visible(str(folder))}:")
+            now = f"agora “{names.visible(found.name)}”" if found.name else "não encontrado"
+            lines.append(f"    {names.visible(entry.old)}  →  {names.visible(entry.new)}  ({now})")
+        self.pending_list.setPlainText("\n".join(lines))
 
     def _show_history(self) -> None:
         batch = self.last
@@ -634,6 +716,8 @@ class RenamePage(ToolPage):
         self.rename_button.setText(f"Renomear {_files(changes)}" if changes else "Renomear")
         self.why.setText(reason)
         self.why.setVisible(free and bool(reason) and bool(lines))
+        for widget in (self.pending_undo, self.pending_finish, self.pending_possible):
+            widget.setEnabled(free and self._reachable)
         self.undo_button.setEnabled(free and self.last is not None)
         self.possible_button.setEnabled(free and self.last is not None)
         self.forget_button.setEnabled(free and self.last is not None)
@@ -642,6 +726,8 @@ class RenamePage(ToolPage):
 
     def _why_not(self) -> str:
         """Por que ainda não dá para renomear, ou ``""``."""
+        if self.pending is not None and self._reachable:
+            return "Antes, desfaça ou conclua a renomeação interrompida, no topo da tela."
         if self.plan is None:
             return "Espere a conferência dos nomes."
         blocked = sum(found.status == plan.BLOCKED for found in self.plan.rows)
