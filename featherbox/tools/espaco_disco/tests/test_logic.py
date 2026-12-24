@@ -285,8 +285,9 @@ def test_real_size_on_disk_of_a_sparse_file(tmp_path):
 
     path = write(tmp_path / "esparso.bin", 10)
     subprocess.run(["fsutil", "sparse", "setflag", str(path)], check=True, capture_output=True)
-    with open(path, "r+b") as file:
-        file.truncate(50 * 1024**2)
+    with open(path, "r+b") as file:  # truncate() gravaria zeros, que o Windows só solta depois
+        file.seek(50 * 1024**2 - 1)
+        file.write(b"x")
     root = scan(tmp_path).root
     assert root.logical == 50 * 1024**2 and root.allocated < 1024**2
     assert logic._size_on_disk(str(tmp_path / "nada")) is None
