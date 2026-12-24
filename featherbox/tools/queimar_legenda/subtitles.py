@@ -34,6 +34,7 @@ _ASS_CLOCK = re.compile(r"(\d{1,4}):(\d{1,2}):(\d{1,2})[.:,](\d{1,3})", re.ASCII
 _JOINER = "\u2060"  # sem largura: depois da barra, impede que ela e a letra seguinte virem comando
 
 _TOKEN = re.compile(rf"\\N|\\[{{}}]|\\{_JOINER}|\{{[^}}]*\}}|.", re.DOTALL)  # do texto já protegido
+_ASS_PART = re.compile(r"\{[^}]*\}|\\[Nn]|.", re.DOTALL)  # do texto de um ASS recebido
 RULER = (640, 40)  # largura da imagem e tamanho da letra em que as larguras são medidas
 _SMALLEST = 0.7  # quanto a letra de uma fala pode encolher para a palavra caber
 
@@ -450,7 +451,7 @@ def _words(text: str) -> Iterator[list[tuple[str, str]]]:
 def wide_letters(subtitle: Subtitle, width: int, height: int, size: float) -> frozenset[str]:
     """As letras a medir: as das palavras que talvez não caibam na largura da imagem."""
     if subtitle.kind == "ass":
-        return frozenset()  # o ASS tem posições e quebras próprias
+        return frozenset()  # o ASS tem posições e quebras próprias: só avisa, por ``long_words``
     room = _room(width, height, size)
     found: set[str] = set()
     for _, text in _texts(subtitle):
@@ -485,6 +486,56 @@ def _fit(text: str, widths: Mapping[str, float], room: float, points: float) -> 
             line += width
             result.append(part)
     return "".join(result)
+
+
+def long_words(ass: str, width: int, height: int) -> list[list[tuple[str, str, float]]]:
+    """Por fala do ASS, as palavras que talvez não caibam na imagem: fonte, letras e espaço.
+
+    O espaço é a largura da imagem em tamanhos da letra. Só valem o estilo e as trocas de fonte e
+    de tamanho; posição, negrito e espaço entre letras ficam de fora, por isso serve só de aviso.
+    """
+    script = _parse_ass(ass)
+    canvas = _canvas_height(script.info) * width / height
+    styles = {style.get("name", "").lstrip("*"): style for style in script.styles}
+    found = []
+    for event in script.events:
+        style = styles.get(event.fields.get("style", "").strip().lstrip("*"))
+        style = style or styles.get("Default", {})
+        font, size = style.get("fontname", ""), _positive(style.get("fontsize", ""), 18)
+        stretch = _positive(style.get("scalex", ""), 100)
+        words, word, room = [], "", math.inf
+        for part in [*_ASS_PART.findall(event.fields["text"]), " "]:
+            if part[0] == "{":
+                if re.search(r"\\p[1-9]", part):
+                    break  # daqui em diante é desenho, e não texto
+                for name, value in re.findall(r"\\(fn|fscx|fs(?![cp]))([^\\})]*)", part):
+                    if name == "fn":
+                        font = value.strip() or style.get("fontname", "")
+                    elif name == "fs":
+                        size = _positive(value, _positive(style.get("fontsize", ""), 18))
+                    else:
+                        stretch = _positive(value, _positive(style.get("scalex", ""), 100))
+            elif part in (" ", "\\N", "\\n"):
+                if len(word) > room:  # nenhuma letra comum é mais larga que o tamanho dela
+                    words.append((font.lstrip("@"), word, room))
+                word, room = "", math.inf
+            else:
+                word += part
+                room = min(room, canvas / (size * stretch / 100))
+        if words:
+            found.append(words)
+    return found
+
+
+def _positive(value: str, default: float) -> float:
+    """Número comum e maior que zero; tamanho relativo (``+2``) ou inválido vira o padrão."""
+    match = re.fullmatch(r"\s*(\d{1,6}(?:\.\d{1,6})?)\s*", value, re.ASCII)
+    return float(match[1]) if match and float(match[1]) > 0 else default
+
+
+def too_wide(word: str, widths: Mapping[str, float], room: float) -> bool:
+    marks = ("Mn", "Me", "Cf")
+    return sum(widths.get(x, 1.0) for x in word if unicodedata.category(x) not in marks) > room
 
 
 def _clock(seconds: float) -> str:

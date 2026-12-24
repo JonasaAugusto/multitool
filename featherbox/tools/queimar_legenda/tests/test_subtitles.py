@@ -274,3 +274,24 @@ def test_what_fits_is_not_changed(save):
     letters, lines = fitted(save, "abcdefghijkl", width=0.5)
     assert letters and lines == ["abcdefghijkl"]
     assert not subtitles.wide_letters(subtitles.read(save(ASS, "a.ass")), **SQUARE)
+
+
+def test_words_to_measure_in_ass():
+    head = (
+        "[Script Info]\nPlayResX: 100\nPlayResY: 100\n[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, ScaleX\nStyle: Default,Arial,10,100\n"
+        "Style: Larga,Georgia,20,200\n[Events]\nFormat: Start, End, Style, Text\n"
+    )
+
+    def words(text, style="Default"):
+        line = f"Dialogue: 0:00:01.00,0:00:02.00,{style},{text}\n"
+        return subtitles.long_words(head + line, 100, 100)
+
+    assert words("dez letras") == words("0123456789") == words("01234\\N56789 0") == []
+    assert words("a 01234567890, b") == [[("Arial", "01234567890,", 10.0)]]
+    assert words("012", "Larga") == [[("Georgia", "012", 2.5)]]
+    assert words("012", "Outra") == []  # estilo que não existe: vale o padrão
+    assert words("{\\fnX\\fs50\\fsp9}012 {\\fs}012") == [[("X", "012", 2.0)]]
+    assert words("{\\p1}m 0 0 l 0123456789012") == []
+    assert subtitles.too_wide("ab", {"a": 1.0, "b": 0.5}, 1.4)
+    assert not subtitles.too_wide("ab\u0301", {"a": 1.0, "b": 0.5}, 1.6)

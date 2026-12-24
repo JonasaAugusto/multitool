@@ -29,7 +29,8 @@ Não tem a legenda ainda? Uma transcrição de áudio que exporte SRT ou VTT ser
 - **Palavra mais larga que a imagem** (endereço, vídeo em pé, letra grande): só naquela fala, a letra diminui
   até 70% do tamanho e, se não bastar, a palavra é quebrada em mais de uma linha. O aviso sai já na prévia.
 - **Legenda ASS ou SSA** mantém os estilos dela, a menos que você peça os seus. Nela, palavra larga demais não
-  é ajustada: confira na prévia. Fontes e imagens embutidas nunca são usadas, por segurança.
+  é ajustada: há só um aviso, aproximado, e ela pode sair cortada. Confira na prévia.
+  Fontes e imagens embutidas nunca são usadas, por segurança.
 - **Em SRT e VTT** valem itálico, negrito, sublinhado e, no SRT, a cor. Do VTT se perdem posição, cores,
   estilos e nome de quem fala; do SRT, posições e efeitos escritos no texto. Há aviso.
 

@@ -289,6 +289,23 @@ def test_word_wider_than_the_image_is_not_cut(tmp_path, subtitle, shot, word, fo
     )
 
 
+@pytest.mark.parametrize("word, warned", [("desproporcionadamente", True), ("palavra", False)])
+@pytest.mark.parametrize("keep", [True, False])
+def test_wide_word_in_ass_is_told_and_not_changed(tmp_path, subtitle, shot, word, warned, keep):
+    phone = make(tmp_path / "em-pe.mp4", size="360x640", sound=())
+    lines = subtitle(
+        "[Script Info]\nPlayResX: 360\nPlayResY: 640\n\n[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, Alignment\n"
+        "Style: Default,Noto Sans,50,&H00FFFFFF,2\n\n[Events]\nFormat: Start, End, Text\n"
+        f"Dialogue: 0:00:01.00,0:00:02.00,uma {word}\n",
+        "a.ass",
+    )
+    image, notes = shot(phone, lines, size=8, keep_original=keep)
+    left, right, *_ = letters(image)
+    assert (left < 0.01 and right > 0.95) == warned  # o aviso diz o que se vê na imagem
+    assert any("pode sair cortada: 1." in note for note in notes) == warned
+
+
 @pytest.mark.parametrize(
     "source, target, codec, expected",
     [

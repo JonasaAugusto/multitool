@@ -7,6 +7,7 @@ trabalho, e o ffmpeg roda dentro dela. As funções bloqueiam: chame fora da thr
 from __future__ import annotations
 
 import contextlib
+import itertools
 import math
 import re
 import shutil
@@ -20,7 +21,7 @@ from featherbox_kit import media
 from featherbox_kit.files import same_file
 
 from . import subtitles
-from .subtitles import Subtitle
+from .subtitles import Subtitle, SubtitleError
 
 DEFAULT_FONT = "Noto Sans"
 PREVIEW_SIDE = 1280
@@ -38,6 +39,7 @@ _COPIED = {  # som que cada formato guarda sem converter
     ),
 }
 _MAX_FONT_NOTES = 5
+_MAX_FONTS = 5  # fontes de um ASS medidas para o aviso de palavra larga
 _REPEATED = 10  # vezes que cada letra é escrita para ser medida
 _FONT_LINE = re.compile(r"\] fontselect: \((.*), (\d+), (\d+)\) -> ([^,]+),")
 _GLYPH_LINE = re.compile(r"\] Glyph 0x([0-9A-Fa-f]+) not found, selecting one more font")
@@ -127,6 +129,32 @@ def _measure(
     return widths
 
 
+def _count_wide(
+    tools: media.Tools,
+    work: Path,
+    text: str,
+    size: tuple[int, int],
+    cancel: threading.Event | None,
+) -> int:
+    """Quantas falas do ASS têm palavra que, sozinha, não cabe na largura da imagem."""
+    lines = subtitles.long_words(text, *size)
+    letters: dict[str, set[str]] = {}
+    for font, word, _ in itertools.chain.from_iterable(lines):
+        if font in letters or len(letters) < _MAX_FONTS:
+            letters.setdefault(font, set()).update(word)
+    widths: dict[str, dict[str, float]] = {}
+    for font, used in letters.items():
+        with contextlib.suppress(SubtitleError):  # nome de fonte que não dá para medir
+            widths[font] = _measure(tools, work, frozenset(used), font, cancel)
+    return sum(
+        any(
+            font in widths and subtitles.too_wide(word, widths[font], room)
+            for font, word, room in words
+        )
+        for words in lines
+    )
+
+
 @contextlib.contextmanager
 def _workspace(
     tools: media.Tools,
@@ -167,6 +195,11 @@ def _workspace(
                         f"ou a palavra foi quebrada para caber: {changed}."
                     )
                 text = fitted
+            if subtitle.kind == "ass" and (wide := _count_wide(tools, work, text, size, cancel)):
+                notes.append(
+                    "Falas com palavra que parece mais larga que a imagem e pode sair cortada: "
+                    f"{wide}. Em ASS e SSA o texto não é ajustado; confira na prévia."
+                )
             (work / "legenda.ass").write_text(text, encoding="utf-8", newline="\n")
             yield work, notes
     except OSError as error:
