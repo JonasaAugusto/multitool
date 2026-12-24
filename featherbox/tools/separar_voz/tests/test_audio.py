@@ -46,10 +46,28 @@ def digest(path: Path) -> str:
     return hashlib.md5(path.read_bytes()).hexdigest()
 
 
+GENERATED: dict[tuple, bytes] = {}
+
+
 def generated(path: Path, *channels: str, rate: int = RATE, seconds: float = 4, options=()) -> Path:
-    """Arquivo com uma expressão do ffmpeg por canal."""
+    """Arquivo com uma expressão do ffmpeg por canal. O mesmo som só é gerado uma vez."""
     source = f"aevalsrc='{'|'.join(channels or (PULSE, '0'))}':s={rate}:d={seconds}"
-    ffmpeg("-f", "lavfi", "-i", source, *options, path)
+    key = (source, path.suffix, *options)
+    if key not in GENERATED:
+        ffmpeg("-f", "lavfi", "-i", source, *options, path)
+        GENERATED[key] = path.read_bytes()
+    else:
+        path.write_bytes(GENERATED[key])
+    return path
+
+
+def silence(path: Path, seconds: int) -> Path:
+    """WAV mono de 8 kHz, feito sem o ffmpeg: para os casos em que só a duração importa."""
+    with wave.open(str(path), "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(2)
+        file.setframerate(8_000)
+        file.writeframes(bytes(2 * 8_000 * seconds))
     return path
 
 
@@ -229,10 +247,11 @@ def test_excerpt_goes_at_most_to_the_end(tmp_path):
 
 
 @needs_ffmpeg
-def test_excerpt_of_a_file_longer_than_the_limit(tmp_path):
-    file = generated(tmp_path / "a.wav", "0", rate=8_000, seconds=3_700)
-    assert audio.extract(file, tmp_path, start=3_650, seconds=1).samples == RATE
-    assert "mais de 1 hora" in refused(file, tmp_path / "t", start=10)
+def test_excerpt_of_a_file_longer_than_the_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(audio, "MAX_SECONDS", 2)
+    file = generated(tmp_path / "a.wav")
+    assert audio.extract(file, tmp_path, start=2.5, seconds=1).samples == RATE
+    assert "limite" in refused(file, tmp_path / "t", start=1)
 
 
 @needs_ffmpeg
@@ -264,7 +283,8 @@ def test_file_without_sound(tmp_path):
 
 @needs_ffmpeg
 def test_more_than_one_hour(tmp_path):
-    file = generated(tmp_path / "a.wav", "0", rate=8_000, seconds=3_601)
+    assert audio.MAX_SECONDS == 3_600
+    file = silence(tmp_path / "a.wav", 3_601)
     assert "mais de 1 hora" in refused(file, tmp_path / "t")
 
 
@@ -340,7 +360,7 @@ def test_without_ffmpeg(tmp_path, monkeypatch):
 
 @needs_ffmpeg
 def test_cancel_while_reading(tmp_path, monkeypatch):
-    file = generated(tmp_path / "a.wav", "0", "0", rate=48_000, seconds=900)
+    file = silence(tmp_path / "a.wav", 1_800)
     cancel = threading.Event()
     cancel_midway(monkeypatch, cancel)
     folder = tmp_path / "t"
@@ -394,24 +414,25 @@ def out(tmp_path) -> Path:
 
 
 @needs_ffmpeg
-@pytest.mark.parametrize("format", ["wav", "flac"])
-def test_the_two_tracks_add_up_to_the_song(tmp_path, work, out, format):
+def test_the_two_tracks_add_up_to_the_song(tmp_path, work, out):
     # Mais longa que um trecho de leitura, para passar pela emenda deles.
     file = generated(tmp_path / "a.wav", *MUSIC, seconds=23.4)
     before = digest(file)
     song = audio.extract(file, work)
     vocals = separated(song, 0.3)
-    done = []
-    saved = store(song, vocals, out, format, on_progress=done.append)
-    voice, rest, music = decoded(saved.vocals), decoded(saved.instrumental), decoded(file)
-    assert voice.shape == rest.shape == music.shape
-    assert np.abs(voice + rest - music).max() <= 1e-4
-    assert np.abs(voice - music * 0.3).max() <= 1e-4
-    assert saved.notes == () and done == sorted(done) and done[-1] == pytest.approx(1)
-    assert sorted(work.iterdir()) == sorted([song.path, vocals])  # o cru temporário saiu
+    music = decoded(file)
+    for format in ("wav", "flac"):
+        done = []
+        saved = store(song, vocals, out, format, on_progress=done.append)
+        voice, rest = decoded(saved.vocals), decoded(saved.instrumental)
+        assert voice.shape == rest.shape == music.shape
+        assert np.abs(voice + rest - music).max() <= 1e-4
+        assert np.abs(voice - music * 0.3).max() <= 1e-4
+        assert saved.notes == () and done == sorted(done) and done[-1] == pytest.approx(1)
+        assert sorted(work.iterdir()) == sorted([song.path, vocals])  # o cru temporário saiu
+        stream = details(saved.vocals)["streams"][0]
+        assert int(stream.get("bits_per_raw_sample") or stream["bits_per_sample"]) == 24
     assert digest(file) == before
-    stream = details(saved.vocals)["streams"][0]
-    assert int(stream.get("bits_per_raw_sample") or stream["bits_per_sample"]) == 24
 
 
 @needs_ffmpeg
@@ -566,18 +587,18 @@ def test_cancel_while_saving(tmp_path, work, out, monkeypatch, call):
 
 # -- volume --
 @needs_ffmpeg
-@pytest.mark.parametrize("format", ["wav", "flac"])
-def test_both_tracks_are_lowered_by_the_same_gain(tmp_path, work, out, format):
+def test_both_tracks_are_lowered_by_the_same_gain(tmp_path, work, out):
+    """O ganho é aplicado antes de codificar: um caso em cada formato basta."""
     float_wav = ("-c:a", "pcm_f32le")
     file = generated(tmp_path / "a.wav", "1.3*sin(2000*t)", "0.2*sin(900*t)", options=float_wav)
     song = audio.extract(file, work)
-    saved = store(song, separated(song, 0), out, format)  # sem voz: tudo é instrumental
+    saved = store(song, separated(song, 0), out, "wav")  # sem voz: tudo é instrumental
     music, rest = raw(song), decoded(saved.instrumental)
     peak = np.abs(music).max()
     assert "2,3 dB" in saved.notes[0]
     assert np.abs(rest - music / peak).max() <= 1e-4 and not decoded(saved.vocals).any()
     # O pico pode estar só na voz: o instrumental baixa junto.
-    saved = store(song, separated(song, 0.9), out, format, title="b")
+    saved = store(song, separated(song, 0.9), out, "flac")
     voice, rest = decoded(saved.vocals), decoded(saved.instrumental)
     assert np.abs(voice + rest - music / (0.9 * peak)).max() <= 1e-4
     assert np.abs(rest - music * 0.1 / (0.9 * peak)).max() <= 1e-4
