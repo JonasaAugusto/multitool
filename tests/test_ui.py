@@ -157,10 +157,11 @@ def test_settings_page_saves_and_exports(window, services, tmp_path, monkeypatch
     assert services.settings.values.ping_interval_minutes == 4
     assert services.settings.values.theme_mode == "light"
 
-    page.key.setText("chave-de-teste")
-    page.save_key()
+    key = page.credentials.rows["deepseek_api_key"]
+    key.edit()
+    key.inputs[0].setText("chave-de-teste")
+    key.save()
     assert services.settings.get_secret("deepseek_api_key") == "chave-de-teste"
-    assert page.key.text() == ""
 
     page.password.setText("senha bem longa")
     page.password_again.setText("diferente")

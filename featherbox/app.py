@@ -7,6 +7,7 @@ import hashlib
 import multiprocessing
 import os
 import sys
+from pathlib import Path
 
 from loguru import logger
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -14,7 +15,12 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QProgressDialog, QSystemTrayIcon
 
 from featherbox import APP_NAME, __version__
-from featherbox.core.context import AppServices, create_services
+from featherbox.core.context import (
+    AppServices,
+    CredentialsUnreadableError,
+    create_services,
+    start_over_credentials,
+)
 from featherbox.core.crypto import KeyUnavailableError
 from featherbox.core.events import set_dispatcher
 from featherbox.core.log import setup_logging
@@ -206,6 +212,28 @@ def create_qt_app() -> QApplication:
     return app
 
 
+def open_data(data_dir: Path) -> AppServices | None:
+    """Abre os dados. Se só as chaves e tokens não abrem, a pessoa escolhe recomeçar ou sair."""
+    try:
+        return create_services(data_dir)
+    except CredentialsUnreadableError:
+        paths = AppPaths(data_dir)
+        if not dialogs.confirm(
+            None,
+            APP_NAME,
+            "As chaves e os tokens guardados não podem ser lidos neste computador. Nada foi "
+            f"apagado.\n\nSe você tem uma cópia de {data_dir} com o arquivo "
+            f"{paths.key_file.name} original, cancele e devolva esse arquivo.\n\nSe não, comece um "
+            f"arquivo novo: o atual ({paths.credentials.name}) fica guardado na mesma pasta, com "
+            "outro nome, e você digita as chaves de novo em Configurações.",
+            "Começar um arquivo novo",
+        ):
+            return None
+    kept = start_over_credentials(data_dir)
+    logger.info("Arquivo de chaves e tokens recomeçado; o anterior é {}", kept.name)
+    return create_services(data_dir)
+
+
 def main(argv: list[str] | None = None) -> int:
     multiprocessing.freeze_support()
     args = list(sys.argv[1:] if argv is None else argv)
@@ -222,7 +250,9 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging(AppPaths(data_dir).logs)
     sys.excepthook = _log_unhandled
     try:
-        services = create_services(data_dir)
+        services = open_data(data_dir)
+        if services is None:
+            return 1
     except KeyUnavailableError as error:
         dialogs.error(
             None,

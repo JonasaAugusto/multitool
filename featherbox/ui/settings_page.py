@@ -1,4 +1,4 @@
-"""Configurações: preferências (gravadas no DuckDB), DeepSeek e backup."""
+"""Configurações: preferências (gravadas no DuckDB), chaves e tokens e backup."""
 
 from __future__ import annotations
 
@@ -18,10 +18,17 @@ from PySide6.QtWidgets import (
 
 from featherbox.core.context import AppServices
 from featherbox.core.threads import run_in_daemon
-from featherbox.services.backup import MAX_FILE_SIZE, MIN_PASSWORD, AutoBackup, BackupError
+from featherbox.services.backup import (
+    MAX_FILE_SIZE,
+    MIN_PASSWORD,
+    AutoBackup,
+    BackupError,
+    PasswordNotKeptError,
+)
 from featherbox.services.gdrive import DriveError
 from featherbox.ui import dialogs
 from featherbox.ui.api import Card, StatusLabel, button, heading, muted, row
+from featherbox.ui.credentials_card import CredentialsCard
 
 BACKUP_FILTER_NAME = "featherbox.fbbackup.zip"
 
@@ -47,9 +54,13 @@ class SettingsPage(QWidget):
         layout.setSpacing(12)
         layout.addWidget(heading("Configurações"))
         layout.addWidget(self._preferences_card())
-        layout.addWidget(self._deepseek_card())
+        self.credentials = CredentialsCard(services)
+        self.credentials.changed.connect(self._credentials_changed)
+        layout.addWidget(self.credentials)
         layout.addWidget(self._backup_card())
-        layout.addWidget(muted(f"Dados do app: {services.paths.root}"))
+        # Espaço invisível depois de cada barra: um caminho longo quebra a linha em vez de alargar.
+        folder = str(services.paths.root).replace("\\", "\\\u200b")
+        layout.addWidget(muted(f"Dados do app: {folder}"))
         layout.addStretch(1)
         unsubscribe = auto.finished.subscribe(self._backup_finished)
         self.destroyed.connect(lambda *_: unsubscribe())
@@ -58,6 +69,12 @@ class SettingsPage(QWidget):
     def on_show(self) -> None:
         self.refresh_status()
 
+    def shutdown(self) -> None:
+        self.credentials.shutdown()
+
+    def _credentials_changed(self) -> None:
+        self._refresh_backup()
+
     # -- preferências -------------------------------------------------------
     def _preferences_card(self) -> Card:
         card = Card("Preferências")
@@ -65,7 +82,7 @@ class SettingsPage(QWidget):
         self.theme_style = _combo([("Fluent", "fluent"), ("Material", "material")])
         self.theme_mode = _combo([("Escuro", "dark"), ("Claro", "light")])
         self.sidebar = _combo([("Expandida", True), ("Recolhida", False)])
-        self.login = QCheckBox("Pedir login simbólico (não é uma proteção de segurança)")
+        self.login = QCheckBox("Pedir login simbólico")
         self.retention = QSpinBox()
         self.retention.setRange(1, 365)
         self.retention.setSuffix(" dia(s)")
@@ -76,6 +93,7 @@ class SettingsPage(QWidget):
         form.addRow("Modo", self.theme_mode)
         form.addRow("Barra lateral ao abrir", self.sidebar)
         form.addRow("Login", self.login)
+        form.addRow("", muted("O login não é uma proteção de segurança."))
         form.addRow("Retenção da Lixeira", self.retention)
         form.addRow("Intervalo do Ping", self.interval)
         card.body.addLayout(form)
@@ -124,75 +142,13 @@ class SettingsPage(QWidget):
             "Configurações salvas." if changed else "Nada mudou.", "ok" if changed else ""
         )
 
-    # -- DeepSeek -----------------------------------------------------------
-    def _deepseek_card(self) -> Card:
-        card = Card("DeepSeek (IA)")
-        card.body.addWidget(
-            muted(
-                "A chave é sua, fica cifrada neste computador e não entra no backup. Nada é "
-                "enviado sem uma ação sua."
-            )
-        )
-        self.key_state = StatusLabel()
-        card.body.addWidget(self.key_state)
-        self.key = QLineEdit()
-        self.key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.key.setPlaceholderText("Cole a nova chave")
-        card.body.addWidget(self.key)
-        save = button("Salvar chave")
-        save.clicked.connect(self.save_key)
-        remove = button("Remover chave", "danger")
-        remove.clicked.connect(self.remove_key)
-        self.test_key_button = button("Testar chave (envia uma mensagem curta)")
-        self.test_key_button.clicked.connect(self.test_key)
-        card.body.addLayout(row(save, remove, self.test_key_button))
-        self.key_result = StatusLabel()
-        card.body.addWidget(self.key_result)
-        return card
-
-    def save_key(self) -> None:
-        value = self.key.text().strip()
-        if not value:
-            self.key_result.show_message("Cole a chave antes de salvar.", "warn")
-            return
-        self.app.settings.set_secret("deepseek_api_key", value)
-        self.key.clear()
-        self.key_result.show_message("Chave salva.", "ok")
-        self.refresh_status()
-
-    def remove_key(self) -> None:
-        self.app.settings.set_secret("deepseek_api_key", None)
-        self.key_result.show_message("Chave removida do app.", "ok")
-        self.refresh_status()
-
-    def test_key(self) -> None:
-        self.test_key_button.setEnabled(False)
-        self.key_result.show_message("Testando…", "busy")
-
-        async def ping():
-            return await self.app.deepseek.chat(
-                [{"role": "user", "content": "Responda apenas: ok"}],
-                reasoning_effort="none",
-                max_tokens=5,
-            )
-
-        def done(result) -> None:
-            self.test_key_button.setEnabled(True)
-            self.key_result.show_message(f"Funcionando (modelo {result.model}).", "ok")
-
-        def failed(error: Exception) -> None:
-            self.test_key_button.setEnabled(True)
-            self.key_result.show_message(str(error), "error")
-
-        self.app.run_async(ping(), done, failed)
-
     # -- backup -------------------------------------------------------------
     def _backup_card(self) -> Card:
         card = Card("Backup")
         card.body.addWidget(
             muted(
                 "O backup é cifrado com a sua senha de recuperação. Sem ela não há como "
-                "restaurar. Chaves e tokens nunca entram no arquivo."
+                "restaurar. As chaves e os tokens do cartão acima nunca entram no arquivo."
             )
         )
         self.password_state = StatusLabel()
@@ -219,11 +175,8 @@ class SettingsPage(QWidget):
         self.backup_button.clicked.connect(self.backup_now)
         self.restore_button = button("Restaurar do Google Drive")
         self.restore_button.clicked.connect(self.restore_from_drive)
-        card.body.addLayout(
-            row(
-                self.connect_button, self.disconnect_button, self.backup_button, self.restore_button
-            )
-        )
+        card.body.addLayout(row(self.connect_button, self.disconnect_button))
+        card.body.addLayout(row(self.backup_button, self.restore_button))
         export = button("Exportar backup para arquivo")
         export.clicked.connect(self.export_file)
         load = button("Importar backup de arquivo")
@@ -234,13 +187,10 @@ class SettingsPage(QWidget):
         return card
 
     def refresh_status(self) -> None:
-        stored = self.app.settings.get_secret("deepseek_api_key")
-        if stored:
-            self.key_state.show_message("Chave configurada no app.", "ok")
-        elif self.app.env.deepseek_api_key.get_secret_value():
-            self.key_state.show_message("Usando DEEPSEEK_API_KEY do ambiente/.env.", "ok")
-        else:
-            self.key_state.show_message("Nenhuma chave configurada.")
+        self.credentials.refresh()
+        self._refresh_backup()
+
+    def _refresh_backup(self) -> None:
         has_password = self.backup.has_password
         self.password_state.show_message(
             "Senha de recuperação definida."
@@ -251,7 +201,11 @@ class SettingsPage(QWidget):
         drive = self.backup.drive
         configured, connected = drive.is_configured, drive.is_connected
         if not configured:
-            text, level = "Google Drive não configurado (veja docs/BACKUP-GOOGLE.md).", ""
+            text, level = (
+                "Google Drive sem cliente. Informe o ID e o segredo em “Chaves e tokens”, acima "
+                "(passo a passo em docs/BACKUP-GOOGLE.md).",
+                "",
+            )
         elif not connected:
             text, level = "Conta Google desconectada.", ""
         else:
@@ -372,9 +326,13 @@ class SettingsPage(QWidget):
             return
         try:
             count = self.backup.restore(data, password)
+        except PasswordNotKeptError as error:
+            message, level = str(error), "warn"
         except BackupError as error:
             self.backup_status.show_message(str(error), "error")
             return
+        else:
+            message, level = f"Backup restaurado ({count} registro(s)).", "ok"
         self.load()
-        self.backup_status.show_message(f"Backup restaurado ({count} registro(s)).", "ok")
+        self.backup_status.show_message(message, level)
         self.restored.emit()
