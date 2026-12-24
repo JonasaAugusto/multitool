@@ -299,3 +299,59 @@ def test_other_containers_become_mkv(tmp_path):
     treat(file, tmp_path, output)
     assert picture(output) == picture(file)
     assert abs(click_after_image(output) - click_after_image(file)) <= 0.005
+
+
+# -- áudio sem vídeo --
+@pytest.mark.parametrize(
+    "suffix, rate, codec",
+    [
+        (".wav", 44_100, "pcm_s24le"),
+        (".mp3", 22_050, "mp3"),
+        (".flac", 96_000, "flac"),
+        (".m4a", 44_100, "aac"),
+        (".ogg", 44_100, "vorbis"),
+        (".opus", 48_000, "opus"),
+    ],
+)
+def test_same_format_rate_and_duration(tmp_path, suffix, rate, codec):
+    file = tmp_path / f"a{suffix}"
+    extra = ("-c:a", "libvorbis") if suffix == ".ogg" else ()
+    sound(file, "-metadata", "title=Teste", *extra, source=click(2, 3, rate))
+    before, output = digest(file), tmp_path / f"b{suffix}"
+    result = treat(file, tmp_path, output, 50)
+    old, new = media.probe(TOOLS, file), media.probe(TOOLS, output)
+    [stream] = new.streams
+    assert (stream.codec, stream.channels, stream.sample_rate) == (codec, 2, rate)
+    assert abs(new.duration - old.duration) <= 0.05
+    assert len(result.notes) == (rate > RATE)  # avisa que acima de 24 kHz nada é mantido
+    places = []
+    for path in (file, output):
+        raw = ffmpeg("-i", path, "-ac", 1, "-ar", RATE, "-f", "f32le", "-")
+        places.append(onset(np.frombuffer(raw, "<f4")))
+    assert abs(places[0] - places[1]) <= RATE * 0.005
+    command = [TOOLS.ffprobe, "-v", "error", "-show_entries", "format_tags:stream_tags"]
+    assert b"Teste" in subprocess.run([*command, str(output)], capture_output=True).stdout
+    assert digest(file) == before
+
+
+def test_other_audio_formats_say_so(tmp_path):
+    file = sound(tmp_path / "a.aiff")
+    assert logic.output_suffixes(media.probe(TOOLS, file)) == (".wav", ".m4a")
+    assert "WAV" in treat(file, tmp_path, tmp_path / "b.wav").notes[0]
+    lossy = sound(tmp_path / "a.aac")
+    assert logic.output_suffixes(media.probe(TOOLS, lossy)) == (".m4a", ".wav")
+
+
+@pytest.mark.parametrize("output, layout", [("b.wav", "5.1(side)"), ("b.m4a", "5.1")])
+def test_six_channels_stay_in_place(tmp_path, output, layout):
+    tones = "|".join(f"sin({300 * n}*2*PI*t)/4" for n in range(1, 7))
+    file = sound(tmp_path / "a.wav", source=f"aevalsrc='{tones}':s=48000:d=1:c=5.1(side)")
+    treat(file, tmp_path, tmp_path / output)
+    raw = ffmpeg("-i", tmp_path / output, "-f", "f32le", "-")
+    wave = np.frombuffer(raw, "<f4").reshape(-1, 6)[RATE // 4 : RATE * 3 // 4]
+    peaks = np.argmax(np.abs(np.fft.rfft(wave, axis=0)), axis=0) * 2
+    # O quarto canal é o de graves, que o AAC limita a cerca de 120 Hz.
+    assert [peak for n, peak in enumerate(peaks) if n != 3] == [300, 600, 900, 1500, 1800]
+    command = [TOOLS.ffprobe, "-v", "error", "-show_entries", "stream=channel_layout"]
+    command += ["-of", "csv=p=0", str(tmp_path / output)]
+    assert subprocess.run(command, capture_output=True, text=True).stdout.strip() == layout

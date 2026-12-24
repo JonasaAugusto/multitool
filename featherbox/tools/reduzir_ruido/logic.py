@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import math
 import os
+import re
 import threading
 import wave
 from collections.abc import Callable, Iterator, Mapping
@@ -22,6 +23,7 @@ from typing import TYPE_CHECKING
 from featherbox_kit import media
 from featherbox_kit.files import same_file
 from featherbox_kit.processes import ProcessCancelled, ProcessError, run_process
+from featherbox_kit.programs import ProgramCancelled, ProgramError, run_program
 
 from . import dsp, model, worker
 
@@ -55,6 +57,17 @@ _VIDEO = {
     ".mts": ("mpegts", "mpegts"),
     ".m2ts": ("mpegts", "mpegts"),
 }
+# Áudio sem vídeo: formato de gravação e taxas que o codificador aceita (vazio: qualquer uma).
+_MP3_RATES = (48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000)
+_AUDIO = {
+    ".wav": ("wav", ()),
+    ".flac": ("flac", ()),
+    ".m4a": ("ipod", ()),
+    ".mp3": ("mp3", _MP3_RATES),
+    ".ogg": ("ogg", ()),
+    ".opus": ("opus", ()),
+}
+_LOSSLESS = ("flac", "alac", "wavpack", "ape", "tta")
 _AAC_RATES = (
     *(96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025),
     8_000,
@@ -424,8 +437,14 @@ def _mixed_file(
 def output_suffixes(info: media.Info) -> tuple[str, ...]:
     """Extensões em que o resultado pode ser gravado; a primeira é a sugerida."""
     suffix = info.path.suffix.lower()
-    reader, _ = _VIDEO.get(suffix, ("", ""))
-    return (suffix,) if reader and reader in info.container.split(",") else (".mkv",)
+    if info.video is not None:
+        reader, _ = _VIDEO.get(suffix, ("", ""))
+        return (suffix,) if reader and reader in info.container.split(",") else (".mkv",)
+    if suffix in _AUDIO:
+        return tuple(dict.fromkeys((suffix, ".wav", ".m4a")))
+    codec = info.audios[0].codec if info.audios else ""
+    exact = codec.startswith("pcm_") or codec in _LOSSLESS
+    return (".wav", ".m4a") if exact else (".m4a", ".wav")
 
 
 def export(
@@ -454,10 +473,14 @@ def export(
         raise NoiseError(f"O destino precisa terminar em {' ou '.join(suffixes)}.")
     with _readable_errors():
         tools = tools or media.find_tools()
-        media.check_space(partial.parent, audio.info.size + _sound_size(audio))
+        copied = audio.info.size if audio.info.video else 0
+        media.check_space(partial.parent, copied + _sound_size(audio))
+        layout = _layout(audio, tools, cancel)
         mixing = _progress(status, "Misturando")
         with _mixed_file(audio, treated, strength, mixing, cancel) as raw:
-            notes = _export_video(audio, raw, partial, tools, _progress(status, "Gravando"), cancel)
+            write = _export_video if audio.info.video else _export_audio
+            update = _progress(status, "Gravando")
+            notes = write(audio, raw, layout, partial, tools, update, cancel)
         duration = media.probe(tools, partial, cancel).duration
     return Result(partial, duration, notes)
 
@@ -466,9 +489,28 @@ def _sound_size(audio: Audio) -> int:
     return audio.samples * audio.channels * 3  # em 24 bits, o maior dos formatos
 
 
+def _layout(audio: Audio, tools: media.Tools, cancel: threading.Event | None) -> str:
+    """Posição dos alto-falantes no original, como "5.1"; vazia se ele não informa."""
+    if audio.channels <= 2:
+        return ""
+    command = [tools.ffprobe, "-v", "error", "-select_streams", str(audio.stream.index)]
+    command += ["-show_entries", "stream=channel_layout", "-of", "csv=p=0"]
+    try:
+        result = run_program(
+            [*command, *media.input_arguments(audio.info.path)], cancel=cancel, timeout=60
+        )
+    except ProgramCancelled:
+        raise Cancelled("Operação cancelada.") from None
+    except ProgramError as error:
+        raise NoiseError("Não foi possível ler os canais do som.") from error
+    found = result.stdout.decode("utf-8", "replace").split()
+    return found[0] if found and re.fullmatch(r"[a-z0-9.]+(\([a-z-]+\))?", found[0]) else ""
+
+
 def _export_video(
     audio: Audio,
     raw: Path,
+    layout: str,
     partial: Path,
     tools: media.Tools,
     update: Callable[[float], None],
@@ -476,7 +518,7 @@ def _export_video(
 ) -> tuple[str, ...]:
     subtitles = any(stream.kind == "subtitle" for stream in audio.info.streams)
     while True:
-        arguments = [*_video_arguments(audio, raw, partial, subtitles), str(partial)]
+        arguments = [*_video_arguments(audio, raw, layout, partial, subtitles), str(partial)]
         try:
             media.run(
                 tools, arguments, total=audio.info.duration, on_progress=update, cancel=cancel
@@ -490,38 +532,83 @@ def _export_video(
             subtitles = False
 
 
-def _video_arguments(audio: Audio, raw: Path, partial: Path, subtitles: bool) -> list[str]:
+def _video_arguments(
+    audio: Audio, raw: Path, layout: str, partial: Path, subtitles: bool
+) -> list[str]:
     info, stream = audio.info, audio.stream
     output = _VIDEO[partial.suffix.lower()][1]
-    sound = _opus(audio) if output == "webm" else _aac(audio)
+    codec = "libopus" if output == "webm" else "aac"
     language = ("-metadata:s:a:0", f"language={stream.language}") if stream.language else ()
     return [
         # Com -copyts, vídeo e legendas mantêm os instantes do original; o som é posto no dele.
-        *("-copyts", *media.input_arguments(info.path), *_raw_input(raw, audio.channels)),
+        *("-copyts", *media.input_arguments(info.path), *_sound_input(raw, audio, layout, codec)),
         *("-map", f"0:{info.video.index}", "-map", "1:a:0"),
         *(("-map", "0:s", "-c:s", "copy") if subtitles else ()),
         # Sem -copyinkf, os quadros de antes do primeiro quadro-chave seriam descartados.
-        *(
-            "-c:v",
-            "copy",
-            "-copyinkf:v",
-            "-af",
-            f"asetpts=PTS+{stream.start:.6f}/TB",
-            *sound,
-            *language,
-        ),
+        *("-c:v", "copy", "-copyinkf:v"),
+        *("-af", f"asetpts=PTS+{stream.start:.6f}/TB", *_encoder(audio, codec), *language),
         *("-map_metadata", "0", "-map_chapters", "0", "-f", output),
     ]
 
 
-def _aac(audio: Audio) -> tuple[str, ...]:
+def _export_audio(
+    audio: Audio,
+    raw: Path,
+    layout: str,
+    partial: Path,
+    tools: media.Tools,
+    update: Callable[[float], None],
+    cancel: threading.Event | None,
+) -> tuple[str, ...]:
+    info, stream, suffix = audio.info, audio.stream, partial.suffix.lower()
+    output, rates = _AUDIO[suffix]
+    same = stream.codec if suffix == info.path.suffix.lower() else ""
+    codec = {
+        ".wav": "pcm_s24le",
+        ".flac": "flac",
+        ".m4a": "alac" if same == "alac" else "aac",
+        ".mp3": "libmp3lame",
+        ".ogg": same if same == "flac" else "libopus" if same == "opus" else "libvorbis",
+        ".opus": "libopus",
+    }[suffix]
+    # No OGG, título e autor ficam na faixa, e não no arquivo.
+    tags = f"0:s:{stream.index}" if info.container == "ogg" else "0"
+    arguments = [
+        *(*media.input_arguments(info.path), *_sound_input(raw, audio, layout, codec)),
+        *("-map", "1:a:0", *_encoder(audio, codec, rates), "-map_metadata", tags),
+        *(("-rf64", "auto") if output == "wav" else ()),  # WAV comum não passa de 4 GB
+        *("-f", output, str(partial)),
+    ]
+    media.run(tools, arguments, total=audio.samples / dsp.RATE, on_progress=update, cancel=cancel)
+    notes = list(_left_out(audio, True))
+    if info.path.suffix.lower() not in _AUDIO:
+        notes.append(
+            f"O formato original não pode ser gravado; o resultado é {suffix[1:].upper()}."
+        )
+    return tuple(notes)
+
+
+def _sound_input(raw: Path, audio: Audio, layout: str, codec: str) -> list[str]:
+    arguments = _raw_input(raw, audio.channels)
+    if codec == "aac":
+        layout = layout.replace("(side)", "")  # mesma ordem de canais, num arranjo que o AAC nomeia
+    if layout and codec not in ("libopus", "libvorbis"):  # estes só têm os arranjos comuns
+        arguments[arguments.index("-ac") : arguments.index("-i")] = ["-ch_layout", layout]
+    return arguments
+
+
+def _encoder(audio: Audio, codec: str, rates: tuple[int, ...] = ()) -> tuple[str, ...]:
+    """Codificador, qualidade e taxa: a do original, sempre que o codificador a aceita."""
+    quality = {
+        "aac": ("-b:a", f"{max(192, 64 * audio.channels)}k"),
+        "libopus": ("-b:a", f"{max(160, 64 * audio.channels)}k"),
+        "libmp3lame": ("-q:a", "2"),
+        "libvorbis": ("-q:a", "6"),
+    }
+    rates = {"aac": _AAC_RATES, "libopus": (dsp.RATE,)}.get(codec, rates)
     rate = audio.stream.sample_rate
-    rate = rate if rate in _AAC_RATES else dsp.RATE
-    return ("-c:a", "aac", "-b:a", f"{max(192, 64 * audio.channels)}k", "-ar", str(rate))
-
-
-def _opus(audio: Audio) -> tuple[str, ...]:
-    return ("-c:a", "libopus", "-b:a", f"{max(160, 64 * audio.channels)}k", "-ar", str(dsp.RATE))
+    rate = rate if not rates or rate in rates else dsp.RATE
+    return ("-c:a", codec, *quality.get(codec, ()), "-ar", str(rate))
 
 
 def _left_out(audio: Audio, subtitles: bool) -> tuple[str, ...]:
@@ -542,4 +629,6 @@ def _left_out(audio: Audio, subtitles: bool) -> tuple[str, ...]:
         notes.append("Capa e outras faixas de vídeo ficaram de fora.")
     if any(stream.kind not in ("video", "audio", "subtitle") for stream in streams):
         notes.append("Faixas de dados, como GPS e anexos, ficaram de fora.")
+    if audio.stream.sample_rate > dsp.RATE:
+        notes.append("Sons acima de 24 kHz, que não se ouvem, ficaram de fora.")
     return tuple(notes)
