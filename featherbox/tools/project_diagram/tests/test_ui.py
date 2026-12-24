@@ -1,5 +1,7 @@
 import asyncio
 import json
+import sys
+import threading
 import time
 import xml.etree.ElementTree as ElementTree
 
@@ -211,6 +213,29 @@ def test_preview_is_not_covered_by_the_buttons(ai_page, qtbot, tmp_path, loop):
     panel = ai_page.names_ai
     qtbot.waitUntil(lambda: panel.send_button.y() > panel.preview.geometry().bottom() > 100)
     area.takeWidget()
+
+
+@pytest.mark.parametrize("with_ai", [False, True])
+def test_slow_reading_can_be_cancelled(ai_page, tmp_path, monkeypatch, loop, with_ai):
+    page = ai_page
+    module = sys.modules[type(page).__module__]
+    answered = threading.Event()  # o disco que não responde
+    monkeypatch.setattr(module.scan, "_children", lambda *_: answered.wait(20) and [])
+    page.set_folder(tmp_path)
+    reading = page.names_reading if with_ai else page.folder_reading
+    reading.slow.setInterval(10)
+    (page.read_names if with_ai else page.generate_from_folder)()
+    try:
+        assert not reading.cancel_button.isHidden() and not reading.start_button.isEnabled()
+        loop.run_until_complete(asyncio.sleep(0.05))
+        reading.slow.timeout.emit()
+        assert "demorando" in reading.status.text()
+        reading.cancel_button.click()
+        assert "cancelada" in reading.status.text() and reading.start_button.isEnabled()
+    finally:
+        answered.set()
+    _wait(loop, page)  # a resposta atrasada não muda a tela
+    assert "cancelada" in reading.status.text() and page.graph is None and page.names is None
 
 
 def test_only_one_request_at_a_time(ai_page, fake_deepseek, tmp_path, loop):

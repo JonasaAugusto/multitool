@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
-from collections.abc import Iterable
+import threading
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from featherbox_kit import cli
@@ -25,6 +27,7 @@ __all__ = ["deepseek_client", "main"]  # a tela avulsa (ui.py) usa o mesmo clien
 
 _FORMATS = ("mmd", "md")
 _Result = tuple[logic.Graph, str]  # o diagrama e os avisos para o Markdown
+SLOW_SECONDS = 5.0
 _IMAGES = ("png", "svg")
 _NO_IMAGE = "PNG e SVG são desenhados pela tela; aqui, use mmd (Mermaid) ou md (Markdown)"
 
@@ -160,16 +163,30 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+@contextmanager
+def _slow_notice() -> Iterator[None]:
+    """Avisa se a leitura demorar, mesmo parada à espera do disco ou da rede."""
+    text = "A leitura está demorando (pasta grande, de rede ou na nuvem). Ctrl+C cancela."
+    timer = threading.Timer(SLOW_SECONDS, print, (text,), {"file": sys.stderr, "flush": True})
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+
+
 def _from_folder(args: argparse.Namespace) -> logic.Graph:
-    result = scan.scan(
-        args.caminho,
-        max_depth=args.profundidade,
-        max_nodes=args.limite,
-        include_files=not args.sem_arquivos,
-        use_gitignore=not args.sem_gitignore,
-        extra=args.ignorar,
-        direction=args.direcao,
-    )
+    with _slow_notice():
+        result = scan.scan(
+            args.caminho,
+            max_depth=args.profundidade,
+            max_nodes=args.limite,
+            include_files=not args.sem_arquivos,
+            use_gitignore=not args.sem_gitignore,
+            extra=args.ignorar,
+            direction=args.direcao,
+        )
     print(f"{result.folders} pasta(s) e {result.files} arquivo(s).", file=sys.stderr)
     _warn(result.warnings)
     if result.truncated:
@@ -186,9 +203,10 @@ def _warn(warnings: Iterable[str]) -> None:
 
 
 def _from_names(args: argparse.Namespace, client: AIClient | None) -> _Result | None:
-    result = arrange.read(
-        args.caminho, depth=args.profundidade, files=not args.sem_arquivos, extra=args.ignorar
-    )
+    with _slow_notice():
+        result = arrange.read(
+            args.caminho, depth=args.profundidade, files=not args.sem_arquivos, extra=args.ignorar
+        )
     listing = arrange.listing(result, args.sem)
     request = arrange.prepare(listing, personal=not args.sem_mascara)
     if args.ver_envio:

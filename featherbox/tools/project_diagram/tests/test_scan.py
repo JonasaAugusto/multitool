@@ -180,3 +180,17 @@ def test_folder_excluded_by_the_repository_is_refused(tmp_path):
     (tmp_path / ".gitignore").write_bytes("clientes/".encode("utf-16-le"))
     with pytest.raises(logic.DiagramError, match="Não foi possível ler"):
         scan.scan(tmp_path / "clientes")
+
+
+def test_reading_stops_when_asked(tmp_path):
+    for index in range(50):
+        (tmp_path / f"{index}.txt").touch()
+    asked = []
+
+    def stop():
+        asked.append(1)
+        return len(asked) > 10
+
+    with pytest.raises(scan.ReadCancelled, match="cancelada"):
+        scan.scan(tmp_path, stop=stop)
+    assert len(asked) == 11  # para no meio de uma pasta, sem ler o resto

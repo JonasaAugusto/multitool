@@ -4,13 +4,14 @@ import json
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 from featherbox_kit.ai import Usage
 
-from .. import cli, logic, scan
+from .. import arrange, cli, logic, scan
 from .test_logic import REPLY, ChatOnly
 from .test_scan import _project
 
@@ -261,3 +262,19 @@ def test_help_warns_about_sending(capsys, args):
         cli.main(args)
     assert stop.value.code == 0
     assert "à DeepSeek" in " ".join(capsys.readouterr().out.split())
+
+
+@pytest.mark.parametrize("args", [["pasta"], ["pasta-ia", "--ver-envio"]])
+@pytest.mark.parametrize("slow", [True, False])
+def test_slow_reading_is_told(tmp_path, monkeypatch, capsys, args, slow):
+    root, real = _project(tmp_path / "proj"), scan.scan
+
+    def waiting(*values, **options):
+        time.sleep(0.3)
+        return real(*values, **options)
+
+    monkeypatch.setattr(cli, "SLOW_SECONDS", 0.05 if slow else 60)
+    monkeypatch.setattr(scan, "scan", waiting)
+    monkeypatch.setattr(arrange, "scan", waiting)
+    assert cli.main([args[0], str(root), *args[1:]]) == 0
+    assert ("está demorando" in capsys.readouterr().err) == slow

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections.abc import Callable, Coroutine, Sequence
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFontDatabase, QPainter, QPalette
 from PySide6.QtWidgets import (
     QApplication,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPlainTextEdit,
+    QPushButton,
     QSpinBox,
     QTabBar,
     QVBoxLayout,
@@ -49,6 +51,7 @@ _TEXT_PRIVACY = (
     "Vai à DeepSeek só o texto desta caixa, depois da prévia e do seu clique em “Enviar agora”. "
     "Nada das abas de pastas é enviado."
 )
+SLOW_MS = 5000
 _WAITING = "Aguardando a DeepSeek…"
 
 
@@ -62,6 +65,65 @@ _DIRECTIONS = (
 def _reason(error: Exception) -> str:
     known = isinstance(error, logic.DiagramError)
     return str(error) if known else "Falha ao ler a pasta."
+
+
+class _Reading:
+    """Leitura de pasta fora da tela: um botão que cancela e um aviso quando demora."""
+
+    def __init__(self, ctx: Any, start: QPushButton, status: StatusLabel) -> None:
+        self.ctx, self.start_button, self.status = ctx, start, status
+        self.cancel_button = button("Cancelar leitura")
+        self.cancel_button.clicked.connect(self._cancel_clicked)
+        self.cancel_button.hide()
+        self.slow = QTimer(self.cancel_button)
+        self.slow.setSingleShot(True)
+        self.slow.setInterval(SLOW_MS)
+        self.slow.timeout.connect(self._tell_slow)
+        self._stop: threading.Event | None = None  # da leitura atual; as outras são ignoradas
+
+    def run(
+        self, read: Callable[[Callable[[], bool]], scan.ScanResult], done: Callable[[Any], None]
+    ) -> asyncio.Task:
+        self.cancel()
+        self._stop = stop = threading.Event()
+        self.start_button.setEnabled(False)
+        self.cancel_button.show()
+        self.slow.start()
+        self.status.show_message("Lendo os nomes…", "busy")
+
+        def finished(result: scan.ScanResult) -> None:
+            if self._stop is stop:
+                self.cancel()
+                done(result)
+
+        def failed(error: Exception) -> None:
+            if self._stop is stop:
+                self.cancel()
+                self.status.show_message(_reason(error), "error")
+
+        return self.ctx.run_async(asyncio.to_thread(read, stop.is_set), finished, failed)
+
+    def cancel(self) -> None:
+        """Volta ao normal na hora, mesmo que o disco ainda não tenha respondido."""
+        if self._stop is None:
+            return
+        self._stop.set()
+        self._stop = None
+        self.slow.stop()
+        self.cancel_button.hide()
+        self.start_button.setEnabled(True)
+        self.status.clear()
+
+    def _cancel_clicked(self) -> None:
+        self.cancel()
+        self.status.show_message("Leitura cancelada.")
+
+    def _tell_slow(self) -> None:
+        self.status.show_message(
+            "A leitura está demorando. Pasta muito grande, de rede ou na nuvem leva mais tempo; "
+            "você pode esperar ou cancelar.",
+            "busy",
+        )
 
 
 class _View(QGraphicsView):
@@ -80,13 +142,13 @@ class DiagramPage(ToolPage):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(ctx, parent)
         self.task: asyncio.Task | None = None
-        self._reading: object | None = None
         self.graph: logic.Graph | None = None
         self.folder: Path | None = None
         self.names: scan.ScanResult | None = None  # o que foi lido na aba com IA
         self.notes = ""
 
         # QTabWidget ignora a altura dos textos com quebra de linha e corta a prévia do envio.
+        self.status = StatusLabel()
         self.tabs = QTabBar()
         self.tabs.setExpanding(False)
         self.tabs.setDrawBase(False)
@@ -97,7 +159,6 @@ class DiagramPage(ToolPage):
             self.body.addWidget(tab)
         self.tabs.currentChanged.connect(self._show_tab)
         self._show_tab(0)
-        self.status = StatusLabel()
         self.body.addWidget(self.status)
 
         result = Card("Diagrama")
@@ -156,6 +217,8 @@ class DiagramPage(ToolPage):
     def shutdown(self) -> None:
         for panel in (self.names_ai, self.text_ai):
             panel.shutdown()
+        for reading in (self.folder_reading, self.names_reading):
+            reading.cancel()
 
     # -- pasta --------------------------------------------------------------
     def _build_folder(self) -> QWidget:
@@ -190,7 +253,8 @@ class DiagramPage(ToolPage):
         layout.addLayout(row(self.include_files, self.use_gitignore))
         self.scan_button = button("Gerar diagrama", "primary")
         self.scan_button.clicked.connect(self.generate_from_folder)
-        layout.addLayout(row(self.scan_button))
+        self.folder_reading = _Reading(self.ctx, self.scan_button, self.status)
+        layout.addLayout(row(self.scan_button, self.folder_reading.cancel_button))
         layout.addWidget(
             muted(
                 "Processado só neste computador. Apenas nomes são lidos (e o conteúdo dos "
@@ -225,14 +289,11 @@ class DiagramPage(ToolPage):
             "extra": self.extra.text(),
             "direction": self.folder_direction.currentData(),
         }
-        self.scan_button.setEnabled(False)
-        self.status.show_message("Lendo a pasta…", "busy")
-        self.task = self.ctx.run_async(
-            asyncio.to_thread(scan.scan, folder, **options), self._scanned, self._failed
+        self.task = self.folder_reading.run(
+            lambda stop: scan.scan(folder, stop=stop, **options), self._scanned
         )
 
     def _scanned(self, result: scan.ScanResult) -> None:
-        self.scan_button.setEnabled(True)
         self._show(result.graph)
         text = f"{result.folders} pasta(s) e {result.files} arquivo(s)."
         warnings = list(result.warnings)
@@ -269,8 +330,9 @@ class DiagramPage(ToolPage):
         self.names_files.setChecked(True)
         self.read_button = button("Ler nomes")
         self.read_button.clicked.connect(self.read_names)
-        layout.addLayout(row(self.names_files, self.read_button))
         self.names_status = StatusLabel()
+        self.names_reading = _Reading(self.ctx, self.read_button, self.names_status)
+        layout.addLayout(row(self.names_files, self.read_button, self.names_reading.cancel_button))
         layout.addWidget(self.names_status)
         self.names_list = QListWidget()
         self.names_list.setAccessibleName("Nomes que podem ser enviados")
@@ -295,11 +357,10 @@ class DiagramPage(ToolPage):
 
     def _forget_names(self) -> None:
         self.names = None
-        self._reading = None  # uma leitura em andamento era das opções antigas
+        self.names_reading.cancel()  # uma leitura em andamento era das opções antigas
         self.names_ai.withdraw()
         self.names_list.clear()
         self.names_status.clear()
-        self.read_button.setEnabled(True)
         for widget in (self.names_list, self.all_names, self.no_names):
             widget.hide()
 
@@ -309,30 +370,18 @@ class DiagramPage(ToolPage):
             self.names_status.show_message("Escolha uma pasta primeiro.", "error")
             return
         self._forget_names()
-        self._reading = token = object()
-        self.read_button.setEnabled(False)
-        self.names_status.show_message("Lendo os nomes…", "busy")
+        folder = self.folder
         options = {
             "depth": self.names_depth.value(),
             "files": self.names_files.isChecked(),
             "extra": self.names_extra.text(),
         }
 
-        def done(result: scan.ScanResult) -> None:
-            if self._reading is token:
-                self._list_names(result)
-
-        def failed(error: Exception) -> None:
-            if self._reading is token:
-                self._forget_names()
-                self.names_status.show_message(_reason(error), "error")
-
-        self.task = self.ctx.run_async(
-            asyncio.to_thread(arrange.read, self.folder, **options), done, failed
+        self.task = self.names_reading.run(
+            lambda stop: arrange.read(folder, stop=stop, **options), self._list_names
         )
 
     def _list_names(self, result: scan.ScanResult) -> None:
-        self.read_button.setEnabled(True)
         listing = arrange.listing(result)
         if not listing.names:
             self.names_status.show_message("Nenhum nome para enviar nesta pasta.", "warn")
@@ -487,10 +536,6 @@ class DiagramPage(ToolPage):
             self.status.show_message(f"{text} Revise: a IA pode errar.", "ok")
 
     # -- resultado ----------------------------------------------------------
-    def _failed(self, error: Exception) -> None:
-        self.scan_button.setEnabled(True)
-        self.status.show_message(_reason(error), "error")
-
     def _show(
         self, graph: logic.Graph | None, warnings: Sequence[str] = (), details: str = ""
     ) -> None:

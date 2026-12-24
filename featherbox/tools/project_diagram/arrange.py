@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -68,7 +68,14 @@ class Listing:
     warnings: tuple[str, ...] = ()
 
 
-def read(folder: Path, *, depth: int = 3, files: bool = True, extra: str = "") -> ScanResult:
+def read(
+    folder: Path,
+    *,
+    depth: int = 3,
+    files: bool = True,
+    extra: str = "",
+    stop: Callable[[], bool] = lambda: False,
+) -> ScanResult:
     """Lê os nomes para este fim: o .gitignore vale sempre e a leitura tem limite."""
     return scan(
         folder,
@@ -77,6 +84,7 @@ def read(folder: Path, *, depth: int = 3, files: bool = True, extra: str = "") -
         files_per_folder=FILES_PER_FOLDER,
         max_nodes=MAX_NAMES,
         extra=extra,
+        stop=stop,
     )
 
 

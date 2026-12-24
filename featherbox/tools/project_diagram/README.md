@@ -17,6 +17,10 @@ Gera um diagrama [Mermaid](https://mermaid.js.org/) para documentar um projeto, 
 - Opções: profundidade, limite de itens, orientação, incluir arquivos (até 8 por pasta, o resto é
   resumido) e padrões extras a ignorar.
 
+- A leitura corre fora da tela e pode ser cancelada; depois de 5 segundos, um aviso diz que ela está
+  demorando. Um disco de rede que não responde é abandonado, e a tela volta na hora. Na linha de
+  comando, Ctrl+C cancela. No código, passe `stop=` a `scan.scan` ou `arrange.read`.
+
 ## De uma pasta, com IA (DeepSeek, modelo Flash)
 
 Desenha a arquitetura provável a partir dos **nomes** de pastas e arquivos.

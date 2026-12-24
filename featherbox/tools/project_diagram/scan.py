@@ -6,7 +6,7 @@ import codecs
 import os
 import re
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -179,10 +179,20 @@ def _repository_rules(root: Path) -> tuple[str, list[Rule]]:
     return relative, rules
 
 
-def _children(folder: Path) -> list[tuple[str, bool]]:
+class ReadCancelled(DiagramError):
+    """Quem chamou desistiu da leitura."""
+
+
+def _check(stop: Callable[[], bool]) -> None:
+    if stop():
+        raise ReadCancelled("Leitura cancelada.")
+
+
+def _children(folder: Path, stop: Callable[[], bool]) -> list[tuple[str, bool]]:
     found = []
     with os.scandir(folder) as entries:
         for entry in entries:
+            _check(stop)
             try:
                 # Atalhos e junções não são seguidos: evitam ciclos e fuga da pasta escolhida.
                 if entry.is_symlink() or os.path.isjunction(entry.path):
@@ -212,7 +222,9 @@ def scan(
     use_gitignore: bool = True,
     extra: str = "",
     direction: str = "LR",
+    stop: Callable[[], bool] = lambda: False,
 ) -> ScanResult:
+    """``stop`` é consultada a cada item, e True encerra a leitura com ``ReadCancelled``."""
     root = Path(root)
     if not root.is_dir():
         raise DiagramError("Escolha uma pasta existente.")
@@ -250,13 +262,14 @@ def scan(
             )  # sem as regras, nada do que há dentro aparece
             continue
         try:
-            children = _children(folder)
+            children = _children(folder, stop)
         except OSError:
             if folder == root:
                 raise DiagramError("Sem permissão para ler a pasta.") from None
             continue
         shown_files = hidden_files = 0
         for name, is_dir in children:
+            _check(stop)
             path = relative + name
             if _builtin_ignored(name, is_dir):
                 continue
