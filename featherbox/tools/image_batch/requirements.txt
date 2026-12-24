@@ -1,1 +1,6 @@
 pillow==13.0.0
+# Fundo e recorte no assunto, neste computador (U²-Net).
+numpy==2.5.4
+onnxruntime==1.31.1
+# Só para baixar o modelo.
+httpx==0.28.1
