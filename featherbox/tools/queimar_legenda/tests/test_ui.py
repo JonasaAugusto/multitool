@@ -195,18 +195,16 @@ def test_missing_libass_is_explained(page, monkeypatch):
 
 # -- estilo --
 def test_ass_keeps_its_own_style_unless_asked(page, tmp_path):
-    fields = (page.font_box, page.size_box, page.position_box)
-
     async def scenario():
         page.open_files([write(tmp_path / "a.ass", ASS)])
         await until(lambda: page.subtitle)
         assert not page.keep.isHidden() and page.keep.isChecked()
-        assert not any(field.isEnabled() for field in fields)
+        assert page.choices.isHidden()
         page.keep.click()
-        assert all(field.isEnabled() for field in fields) and not page.style_chosen().keep_original
+        assert not page.choices.isHidden() and not page.style_chosen().keep_original
         page.open_files([write(tmp_path / "a.srt", SRT)])
         await until(lambda: page.subtitle)
-        assert page.keep.isHidden() and all(field.isEnabled() for field in fields)
+        assert page.keep.isHidden() and not page.choices.isHidden()
 
     asyncio.run(scenario())
 
@@ -385,7 +383,8 @@ def test_whole_path_with_hard_names(page, context, files, folder, monkeypatch):
         page.quality_box.setCurrentIndex(2)
         page.format_box.setCurrentIndex(1)
         page.burn_button.click()
-        assert not page.burn_button.isEnabled() and not page.cancel_button.isHidden()
+        assert not page.burn_button.isEnabled() and not page.next.isEnabled()
+        assert not page.cancel_button.isHidden()
         assert not page.drop.isEnabled() and not page.style_card.isEnabled()
         await until(lambda: not page.task)
         watcher.cancel()

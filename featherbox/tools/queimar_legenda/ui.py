@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QLabel,
     QProgressBar,
+    QWidget,
 )
 
 from featherbox_kit import media
@@ -190,7 +191,9 @@ class BurnPage(ToolPage):
         for text, value in (("Embaixo", "base"), ("Em cima", "topo")):
             self.position_box.addItem(text, value)
         self.position_box.currentIndexChanged.connect(self._style_changed)
-        form = QFormLayout()
+        self.choices = QWidget()  # some quando vale o estilo do arquivo
+        form = QFormLayout(self.choices)
+        form.setContentsMargins(0, 0, 0, 0)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
         for text, field in (
             ("Fonte", self.font_box),
@@ -200,13 +203,13 @@ class BurnPage(ToolPage):
             field.setMinimumWidth(320 if field is self.font_box else 130)
             field.setAccessibleName(text)
             form.addRow(text, field)
-        card.body.addLayout(form)
         self.example = muted("")
-        card.body.addWidget(self.example)
+        form.addRow(self.example)
+        card.body.addWidget(self.choices)
         self.body.addWidget(card)
 
     def _build_preview(self) -> None:
-        self.preview_card = card = Card("Prévia")
+        card = Card("Prévia")
         self.picture = _Picture()
         self.previous = button("Fala anterior")
         self.next = button("Próxima fala")
@@ -402,8 +405,7 @@ class BurnPage(ToolPage):
     def _style_changed(self) -> None:
         own = self.subtitle is not None and self.subtitle.kind == "ass"
         self.keep.setVisible(own)
-        for field in (self.font_box, self.size_box, self.position_box):
-            field.setEnabled(not (own and self.keep.isChecked()))
+        self.choices.setVisible(not (own and self.keep.isChecked()))
         size = self.size_box.value()
         self.example.setText(
             f"Exemplo: {size:.1f}% dá letras de {1080 * size / 100:.0f} pixels de altura num vídeo "
@@ -590,7 +592,8 @@ class BurnPage(ToolPage):
         self.stop_reading.setVisible(self._reading is not None)
         self.suggest.setVisible(self.suggestion is not None and self._reading is None)
         looking = self._looking is not None or self._wait.isActive()
-        ready = bool(self.tools and self.video and self.subtitle)
+        busy = self._busy()
+        ready = bool(self.tools and self.video and self.subtitle) and not busy
         self.stop_looking.setVisible(looking)
         self.look_again.setVisible(ready and not looking and not self._seen)
         cues = self.subtitle.cues if self.subtitle else ()
@@ -601,13 +604,10 @@ class BurnPage(ToolPage):
             self.cue_label.setText(f"Fala {self._cue + 1} de {len(cues)}: {start} a {end}")
         else:
             self.cue_label.clear()
-        busy = self._busy()
         self.burn_button.setEnabled(self._seen and not looking and not busy)
         self.cancel_button.setVisible(busy)
-        for widget in (self.drop, self.style_card, self.preview_card):
+        for widget in (self.drop, self.suggest, self.style_card, self.quality_box, self.format_box):
             widget.setEnabled(not busy)
-        for field in (self.quality_box, self.format_box):
-            field.setEnabled(not busy)
 
     def _tick(self) -> None:
         """Leitura e prévia não informam porcentagem: aparece o tempo decorrido."""
