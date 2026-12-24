@@ -1,9 +1,11 @@
 """Configurações do usuário, guardadas na tabela config do DuckDB.
 
-Três espaços de nomes:
+Dois espaços de nomes:
 - setting.*: preferências visíveis na tela de Configurações (entram no backup);
-- secret.*: segredos cifrados com a chave local (NUNCA entram no backup);
 - state.*:  estado interno deste computador (sessão, ID do arquivo no Drive etc.).
+
+Os segredos ficam em chaves.sqlite3 (NUNCA entram no backup). Um secret.* aqui é de uma versão
+antiga e ainda não foi levado para lá.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from typing import Any, Literal
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from featherbox.core.credentials import LEGACY, CredentialError, CredentialStore
 from featherbox.core.crypto import Cipher, CryptoError
 from featherbox.core.db import Database
 from featherbox.core.events import Event
@@ -31,9 +34,10 @@ class AppSettings(BaseModel):
 
 
 class SettingsService:
-    def __init__(self, db: Database, cipher: Cipher) -> None:
+    def __init__(self, db: Database, cipher: Cipher, credentials: CredentialStore) -> None:
         self._db = db
         self._cipher = cipher
+        self._credentials = credentials
         self.changed = Event()  # emit(set_de_chaves_alteradas)
         self._values = self._load()
 
@@ -82,20 +86,22 @@ class SettingsService:
 
     # -- segredos -----------------------------------------------------------
     def get_secret(self, name: str) -> str | None:
-        raw = self._read(f"secret.{name}")
-        if raw is None:
-            return None
+        pending = self._read(LEGACY + name)
+        if pending is not None:  # a migração não pôde ser feita nesta abertura
+            try:
+                return self._cipher.decrypt(pending)
+            except (CryptoError, ValueError):
+                logger.warning("Segredo antigo ilegível com a chave atual: {}", name)
         try:
-            return self._cipher.decrypt(raw)
-        except CryptoError:
-            logger.warning("Segredo ilegível com a chave atual: {}", name)
+            return self._credentials.get(name)
+        except CredentialError as error:
+            logger.warning("Segredo indisponível ({}): {}", name, error)
             return None
 
     def set_secret(self, name: str, value: str | None) -> None:
-        if value:
-            self._write(f"secret.{name}", self._cipher.encrypt(value))
-        else:
-            self._delete(f"secret.{name}")
+        """Levanta CredentialError, com a mensagem para mostrar, se não der para gravar."""
+        self._credentials.put(name, value or "")
+        self._delete(LEGACY + name)  # senão o valor antigo venceria na próxima abertura
 
     # -- estado interno -----------------------------------------------------
     def get_state(self, name: str, default: Any = None) -> Any:

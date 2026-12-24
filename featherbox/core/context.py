@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine
+import os
+from collections.abc import Callable, Coroutine, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from functools import cached_property
@@ -13,6 +14,7 @@ from weakref import WeakSet
 
 from loguru import logger
 
+from featherbox.core.credentials import SERVICES, CredentialStore, migrate
 from featherbox.core.crypto import (
     Cipher,
     CryptoError,
@@ -26,7 +28,7 @@ from featherbox.core.env import EnvConfig, load_env
 from featherbox.core.events import Event
 from featherbox.core.manifest import ToolManifest
 from featherbox.core.net import use_system_certificates
-from featherbox.core.paths import AppPaths, default_data_dir
+from featherbox.core.paths import AppPaths, default_data_dir, install_dir
 from featherbox.core.registry import ToolRegistry
 from featherbox.core.settings import AppSettings, SettingsService
 from featherbox.core.staging import Artifact, StagingError, TrashService
@@ -248,13 +250,17 @@ class AppServices:
         cipher: Cipher,
         db: Database,
         registry: ToolRegistry,
+        credentials: CredentialStore,
+        env_files: Sequence[Path] = (),
     ) -> None:
         self.paths = paths
         self.env = env
         self.cipher = cipher
         self.db = db
         self.registry = registry
-        self.settings = SettingsService(db, cipher)
+        self.credentials = credentials
+        self._env_files = env_files  # do que vale mais para o que vale menos
+        self.settings = SettingsService(db, cipher, credentials)
         self.trash = TrashService(db, cipher, paths.staging, paths.temp)
         self.hub = Hub()
         self._contexts: dict[str, ToolContext] = {}
@@ -267,16 +273,36 @@ class AppServices:
     def deepseek(self) -> DeepSeekClient:
         from featherbox.services.deepseek import DeepSeekClient
 
-        def api_key() -> str:
-            stored = self.settings.get_secret("deepseek_api_key")
-            return stored or self.env.deepseek_api_key.get_secret_value()
-
         return DeepSeekClient(
-            api_key,
+            lambda: self.resolve("deepseek_api_key")[0],
             base_url=self.env.deepseek_base_url,
             missing_key="Informe sua chave da DeepSeek em Configurações "
             "(ou DEEPSEEK_API_KEY no .env).",
         )
+
+    def resolve(self, id: str) -> tuple[str, str]:
+        """Valor em uso e de onde vem: "app", "ambiente", ".env" ou "" se não houver.
+
+        Vale a guardada no app, depois a variável de ambiente e, por último, os arquivos .env.
+        """
+        if stored := self.settings.get_secret(id):
+            return stored, "app"
+        name = next((service.env for service in SERVICES if service.id == id), "")
+        if not name:
+            return "", ""
+        variable = os.environ.get(name, "")
+        if id in type(self.env).model_fields:  # já lido na abertura, com a mesma prioridade
+            value = getattr(self.env, id)
+            value = value if isinstance(value, str) else value.get_secret_value()
+            if not value:
+                return "", ""
+            return value, "ambiente" if value == variable else ".env"
+        if variable:
+            return variable, "ambiente"
+        for file in self._env_files:
+            if value := _dotenv(file).get(name.lower()):
+                return value, ".env"
+        return "", ""
 
     @cached_property
     def search(self) -> SmartSearch:
@@ -373,6 +399,7 @@ class AppServices:
             task.cancel()
         if "search" in self.__dict__:
             self.search.close()
+        self.credentials.close()
         self.db.close()
 
 
@@ -381,11 +408,26 @@ _ENCRYPTED = """SELECT payload FROM tool_data
     UNION ALL SELECT value FROM config WHERE key LIKE 'secret.%'"""
 
 
-def _check_key(db: Database, cipher: Cipher) -> None:
+_WRONG_KEY = "A chave guardada na pasta de dados não abre estes dados."
+
+
+def _dotenv(file: Path) -> dict[str, str | None]:
+    from dotenv import dotenv_values
+
+    try:
+        return {name.lower(): value for name, value in dotenv_values(file).items()}
+    except (OSError, ValueError):
+        logger.warning("Não foi possível ler um arquivo .env")
+        return {}
+
+
+def _check_key(db: Database, cipher: Cipher, opens_credentials: bool | None) -> None:
     """Recusa a chave que não abre nada do que está gravado: o app trataria tudo como perdido."""
+    if opens_credentials:
+        return
     for limit in (" LIMIT 1", ""):  # quase sempre o primeiro basta
         tokens = db.execute(_ENCRYPTED + limit)
-        if not tokens:
+        if not tokens and opens_credentials is None:
             return
         for (token,) in tokens:
             try:
@@ -393,7 +435,15 @@ def _check_key(db: Database, cipher: Cipher) -> None:
             except (CryptoError, ValueError):
                 continue
             return
-    raise KeyUnavailableError("A chave guardada na pasta de dados não abre estes dados.")
+    raise KeyUnavailableError(_WRONG_KEY)
+
+
+def _migrate_secrets(db: Database, cipher: Cipher, credentials: CredentialStore) -> None:
+    try:
+        migrate(db, cipher, credentials)
+    except Exception as error:
+        # O app abre mesmo assim: o que não foi levado continua no banco e é lido de lá.
+        logger.warning("Credenciais antigas ainda não migradas ({})", type(error).__name__)
 
 
 def create_services(
@@ -405,20 +455,31 @@ def create_services(
 ) -> AppServices:
     use_system_certificates()
     paths = AppPaths(Path(data_dir) if data_dir else default_data_dir()).ensure()
-    if paths.database.exists() and not paths.key_file.exists():
+    has_data = paths.database.exists() or paths.credentials.exists()
+    if has_data and not paths.key_file.exists():
         # Uma chave nova não abriria estes dados, e a original pode ainda ser devolvida.
         raise KeyUnavailableError(f"Falta o arquivo {paths.key_file.name} na pasta de dados.")
     cipher = Cipher(load_or_create_data_key(paths.key_file, protector or DpapiProtector()))
-    db = Database(paths.database, extensions_dir=paths.extensions)
+    credentials = CredentialStore(paths.credentials, cipher)
+    db = None
     try:
-        _check_key(db, cipher)
+        opens_credentials = credentials.opens()
+        if opens_credentials is False and not paths.database.exists():
+            raise KeyUnavailableError(_WRONG_KEY)  # antes de criar um banco com a chave errada
+        db = Database(paths.database, extensions_dir=paths.extensions)
+        _check_key(db, cipher, opens_credentials)
+        _migrate_secrets(db, cipher, credentials)
+        return AppServices(
+            paths,
+            env if env is not None else load_env(paths),
+            cipher,
+            db,
+            registry or ToolRegistry(),
+            credentials,
+            (paths.root / ".env", install_dir() / ".env") if env is None else (),
+        )
     except BaseException:
-        db.close()
+        credentials.close()
+        if db is not None:
+            db.close()
         raise
-    return AppServices(
-        paths,
-        env if env is not None else load_env(paths),
-        cipher,
-        db,
-        registry or ToolRegistry(),
-    )

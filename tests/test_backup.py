@@ -430,10 +430,8 @@ def test_connect_and_disconnect(make_services):
     assert seen["host"] == "127.0.0.1" and seen["timeout_seconds"]
     stored = services.settings.get_secret("google_token")
     assert "segredo-do-cliente" not in stored
-    assert (
-        SECRETS[1]
-        not in services.db.execute("SELECT value FROM config WHERE key='secret.google_token'")[0][0]
-    )
+    assert SECRETS[1].encode() not in services.paths.credentials.read_bytes()
+    assert not services.db.execute("SELECT 1 FROM config WHERE key LIKE 'secret.%'")
     revoked = []
     drive.disconnect(revoke=revoked.append)
     assert revoked == [SECRETS[1]] and not drive.is_connected

@@ -135,7 +135,8 @@ def test_secrets_and_tool_data_are_encrypted_on_disk(make_services):
     services.trash.create("qr_code", "nome-confidencial.txt", b"x")
     path = services.paths.database
     services.shutdown()
-    raw = b"".join(p.read_bytes() for p in path.parent.glob("featherbox.duckdb*") if p.is_file())
+    files = [*path.parent.glob("featherbox.duckdb*"), services.paths.credentials]
+    raw = b"".join(file.read_bytes() for file in files)
     for text in (b"sk-segredo", b"conteudo-confidencial", b"nome-confidencial"):
         assert text not in raw
     again = make_services()

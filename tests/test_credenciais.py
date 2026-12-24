@@ -4,17 +4,24 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import shutil
 import sqlite3
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
 import pytest
 from loguru import logger
 
-from featherbox.core import credentials
-from featherbox.core.credentials import CredentialError, CredentialStore
-from featherbox.core.crypto import Cipher
+from conftest import FakeProtector, make_env
+from featherbox.core import context, credentials
+from featherbox.core.context import create_services
+from featherbox.core.credentials import SERVICES, CredentialError, CredentialStore
+from featherbox.core.crypto import Cipher, KeyUnavailableError
 from featherbox.core.log import redact, setup_logging
+from featherbox.services.backup import BackupManager
 
 # Inventados e montados por partes, para o verificador de segredos não os confundir com reais.
 AI_KEY = "-".join(("sk", "inventada", "0123456789"))
@@ -80,6 +87,30 @@ def assert_absent(folder: Path, *texts: str) -> None:
         content = file.read_bytes()
         for text in texts:
             assert not any(form in content for form in forms(text)), file.name
+
+
+def old_profile(make_services, name: str = "dados", values: dict | None = None, **env) -> Path:
+    """Pasta de dados como a v0.1 a deixava: segredos no DuckDB e nenhum chaves.sqlite3."""
+    services = make_services(name, **env)
+    write_old(services, OLD if values is None else values)
+    services.tool_context("snippets").data.add("snippets", {"title": "Guardado"})
+    root = services.paths.root
+    services.shutdown()
+    assert not (root / "chaves.sqlite3").exists()
+    return root
+
+
+def write_old(services, values: dict) -> None:
+    for name, value in values.items():
+        services.db.execute(
+            "INSERT INTO config (key, value) VALUES (?, ?)",
+            [f"secret.{name}", services.cipher.encrypt(value)],
+        )
+
+
+def leftovers(services) -> list[str]:
+    rows = services.db.execute("SELECT key FROM config WHERE starts_with(key, 'secret.')")
+    return sorted(key for (key,) in rows)
 
 
 # -- armazém ------------------------------------------------------------------
@@ -218,6 +249,65 @@ def _garbage(path: Path) -> None:
     path.write_bytes(b"isto nao e um banco " * 400)
 
 
+def _overwritten(path: Path) -> None:
+    data = path.read_bytes()
+    path.write_bytes(data[:4096] + b"\xff" * (len(data) - 4096))
+
+
+def _cut(path: Path) -> None:
+    path.write_bytes(path.read_bytes()[:5000])
+
+
+def _foreign(path: Path) -> None:
+    path.unlink()
+    edit(path, ("CREATE TABLE fotos (id)",))
+
+
+def _trigger(path: Path) -> None:
+    edit(path, ("CREATE TRIGGER t AFTER DELETE ON credentials BEGIN SELECT 1; END",))
+
+
+def _columns(path: Path) -> None:
+    edit(path, ("ALTER TABLE credentials DROP COLUMN service",))
+
+
+def _newer(path: Path) -> None:
+    edit(path, ("PRAGMA user_version = 2",))
+
+
+@pytest.mark.parametrize(
+    "damage", [_garbage, _overwritten, _cut, _foreign, _trigger, _columns, _newer]
+)
+def test_damaged_file_is_kept_and_the_app_opens(make_services, damage, messages):
+    services = make_services()
+    services.settings.set_secret("deepseek_api_key", AI_KEY)
+    for number in range(20):
+        services.credentials.add_other(f"n{number}", "x" * 500)
+    services.tool_context("snippets").data.add("snippets", {"title": "Guardado"})
+    path = services.paths.credentials
+    services.shutdown()
+    damage(path)
+    before = path.read_bytes()
+
+    services = make_services()
+    assert not services.credentials.available
+    assert services.settings.get_secret("deepseek_api_key") is None
+    assert len(services.tool_context("snippets").data.items("snippets")) == 1
+    expected = "mais nova" if damage is _newer else "danificado"
+    with pytest.raises(CredentialError, match=expected):
+        services.settings.set_secret("deepseek_api_key", AI_KEY)
+    with pytest.raises(CredentialError, match=expected):
+        services.credentials.items()
+    assert expected in services.credentials.problem and path.read_bytes() == before
+
+    kept = services.credentials.start_over()
+    assert kept.read_bytes() == before and kept != path and services.credentials.available
+    services.settings.set_secret("deepseek_api_key", AI_KEY)
+    services.shutdown()
+    assert make_services().settings.get_secret("deepseek_api_key") == AI_KEY
+    assert AI_KEY not in "".join(messages)
+
+
 def test_starting_over_does_not_apply_the_old_journal(store):
     _garbage(store.path)
     assert not store.available
@@ -298,3 +388,262 @@ def test_log_hides_the_keys_of_every_service():
     tail = "abcdefghij0123456789ABCDEFGHIJ01234"
     for prefix in ("AIza", "sk-", "sk-proj-", "sk-ant-api03-", "sk-or-v1-", "GOCSPX-"):
         assert tail[:12] not in redact(f"falhou com {prefix}{tail} no pedido")
+
+
+# -- ligação ao app -------------------------------------------------------------
+def test_old_profile_keeps_everything_without_doing_anything(make_services, messages):
+    root = old_profile(make_services)
+    services = make_services()
+    assert {name: services.settings.get_secret(name) for name in OLD} == OLD
+    assert {name: services.credentials.get(name) for name in OLD} == OLD
+    assert leftovers(services) == []
+    assert len(services.tool_context("snippets").data.items("snippets")) == 1
+    services.shutdown()
+    assert_absent(root, *OLD.values())
+    again = make_services()
+    assert {name: again.settings.get_secret(name) for name in OLD} == OLD
+    text = "".join(messages)
+    assert "arquivo próprio: 3" in text and not any(value in text for value in OLD.values())
+
+
+CHILD = """
+import os, sqlite3, sys
+from pathlib import Path
+from featherbox.core import credentials
+from featherbox.core.crypto import Cipher
+from featherbox.core.db import Database
+
+root, key, limit = Path(sys.argv[1]), sys.argv[2].encode(), int(sys.argv[3])
+steps = 0
+
+def step():
+    global steps
+    steps += 1
+    if steps == limit:
+        os._exit(77)
+
+class Counted(sqlite3.Connection):
+    def execute(self, *args):
+        step()
+        return super().execute(*args)
+
+connect, run = sqlite3.connect, Database.execute
+db = Database(root / "featherbox.duckdb")
+sqlite3.connect = lambda *a, **k: connect(*a, factory=Counted, **k)
+
+def execute(self, *args):
+    step()
+    return run(self, *args)
+
+Database.execute = execute
+cipher = Cipher(key)
+credentials.migrate(db, cipher, credentials.CredentialStore(root / "chaves.sqlite3", cipher))
+step()
+os._exit(0)
+"""
+
+
+@pytest.mark.parametrize("part", range(4))
+def test_crash_before_any_step_loses_and_repeats_nothing(make_services, tmp_path, part):
+    """O processo morre de verdade antes de cada comando, nos dois bancos, até não faltar nenhum."""
+    old = old_profile(make_services, "antigo")
+    key = FakeProtector().unprotect((old / "chave-dados.dpapi").read_bytes()).decode()
+    script = tmp_path / "migrar.py"
+    script.write_text(CHILD, "utf-8")
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[1])}
+    crashes, limit = 0, part + 1
+    while True:
+        name = f"queda-{limit}"
+        shutil.copytree(old, tmp_path / name)
+        command = [sys.executable, str(script), str(tmp_path / name), key, str(limit)]
+        done = subprocess.run(command, env=env, capture_output=True, timeout=60)
+        assert done.returncode in (0, 77), done.stderr.decode(errors="replace")
+        services = make_services(name)
+        assert {n: services.settings.get_secret(n) for n in OLD} == OLD, limit
+        assert sorted(item.id for item in services.credentials.items()) == sorted(OLD), limit
+        assert leftovers(services) == [], limit
+        services.shutdown()
+        assert_absent(tmp_path / name, *OLD.values())
+        if done.returncode == 0:
+            break
+        crashes += 1
+        limit += 4
+    assert crashes >= 5
+
+
+@pytest.mark.parametrize("failure", ["danificado", "não grava", "relê outra coisa"])
+def test_when_the_new_file_fails_the_old_place_still_answers(make_services, monkeypatch, failure):
+    root = old_profile(make_services)
+    with monkeypatch.context() as patch:
+        if failure == "danificado":
+            _garbage(root / "chaves.sqlite3")
+        elif failure == "não grava":
+            patch.setattr(CredentialStore, "_seal", _refuse)
+        else:
+            patch.setattr(CredentialStore, "get", lambda self, id: None)
+        services = make_services()
+        assert {name: services.settings.get_secret(name) for name in OLD} == OLD
+        assert leftovers(services) == sorted(f"secret.{name}" for name in OLD)
+        if failure != "relê outra coisa":
+            with pytest.raises(CredentialError):
+                services.settings.set_secret("deepseek_api_key", "nova")
+            assert services.settings.get_secret("deepseek_api_key") == AI_KEY
+        services.shutdown()
+    if failure == "danificado":
+        (root / "chaves.sqlite3").unlink()
+    services = make_services()
+    assert {name: services.credentials.get(name) for name in OLD} == OLD
+    assert leftovers(services) == []
+
+
+def _refuse(*args):
+    raise sqlite3.OperationalError("disco cheio")
+
+
+def test_changing_a_key_that_could_not_be_moved_is_final(make_services, monkeypatch):
+    old_profile(make_services)
+    with monkeypatch.context() as patch:
+        patch.setattr(context, "migrate", _refuse)
+        services = make_services()
+    services.settings.set_secret("deepseek_api_key", "nova")
+    services.settings.set_secret("google_token", None)
+    services.shutdown()
+    services = make_services()
+    assert services.settings.get_secret("deepseek_api_key") == "nova"
+    assert services.settings.get_secret("google_token") is None
+    assert services.settings.get_secret("backup_key") == DERIVED
+
+
+def test_unreadable_old_secret_stays_and_does_not_stop_the_others(make_services):
+    old_profile(make_services)
+    services = make_services("dados")
+    write_old(services, OLD)
+    services.db.execute(
+        "UPDATE config SET value = 'estragado' WHERE key = 'secret.deepseek_api_key'"
+    )
+    services.credentials.delete("deepseek_api_key")
+    services.shutdown()
+    services = make_services()
+    assert leftovers(services) == ["secret.deepseek_api_key"]
+    assert services.settings.get_secret("deepseek_api_key") is None
+    assert services.settings.get_secret("google_token") == TOKEN
+    services.settings.set_secret("deepseek_api_key", AI_KEY)
+    assert services.settings.get_secret("deepseek_api_key") == AI_KEY and not leftovers(services)
+
+
+def test_key_typed_in_the_old_version_wins(make_services):
+    old_profile(make_services)
+    services = make_services()
+    write_old(services, {"deepseek_api_key": "digitada-na-antiga"})
+    services.shutdown()
+    services = make_services()
+    assert services.credentials.get("deepseek_api_key") == "digitada-na-antiga"
+    assert services.credentials.get("google_token") == TOKEN and leftovers(services) == []
+
+
+@pytest.mark.parametrize("with_database", [True, False])
+@pytest.mark.parametrize("damage", ["ausente", "de outro perfil", "ilegível"])
+def test_only_credentials_and_no_right_key(make_services, damage, with_database):
+    services = make_services()
+    services.settings.set_secret("deepseek_api_key", AI_KEY)
+    paths, other = services.paths, make_services("outro").paths.key_file
+    services.shutdown()
+    if not with_database:
+        paths.database.unlink()
+    original = paths.key_file.read_bytes()
+    if damage == "ausente":
+        paths.key_file.unlink()
+    else:
+        paths.key_file.write_bytes(other.read_bytes() if damage == "de outro perfil" else b"lixo")
+
+    def content():
+        return {file.name: file.read_bytes() for file in paths.root.iterdir() if file.is_file()}
+
+    before = content()
+    for _ in range(2):
+        with pytest.raises(KeyUnavailableError) as caught:
+            make_services()
+        assert str(caught.value)
+    assert content() == before
+    paths.key_file.write_bytes(original)
+    assert make_services().settings.get_secret("deepseek_api_key") == AI_KEY
+
+
+def test_second_instance_does_not_disturb_the_first(make_services, tmp_path):
+    services = make_services()
+    services.settings.set_secret("deepseek_api_key", AI_KEY)
+    code = (
+        "import sys\nfrom conftest import FakeProtector, make_env\n"
+        "from featherbox.core.context import create_services\n"
+        "create_services(sys.argv[1], protector=FakeProtector(), env=make_env())\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[1])}
+    command = [sys.executable, "-c", code, str(services.paths.root)]
+    done = subprocess.run(command, env=env, capture_output=True, timeout=60)
+    assert done.returncode == 1 and AI_KEY.encode() not in done.stderr
+    services.settings.set_secret("deepseek_api_key", "outra-chave")
+    assert services.settings.get_secret("deepseek_api_key") == "outra-chave"
+
+
+def test_backup_has_no_credentials_and_restoring_keeps_the_local_ones(make_services):
+    origin, target = make_services("origem"), make_services("destino")
+    for services in (origin, target):
+        for service in SERVICES:
+            services.settings.set_secret(service.id, f"{service.id}-de-{services.paths.root.name}")
+        services.credentials.add_other("Nome livre", AI_KEY)
+    manager = BackupManager(origin)
+    manager.set_password("senha de teste longa", n=2**12)
+    derived = origin.settings.get_secret("backup_key")
+    data, collected = manager.export(), json.dumps(manager._collect())
+    for text in (derived, AI_KEY, "Nome livre", *(f"{s.id}-de-origem" for s in SERVICES)):
+        assert text not in collected and not any(form in data for form in forms(text))
+
+    BackupManager(target).restore(data, "senha de teste longa")
+    for service in SERVICES:
+        expected = derived if service.id == "backup_key" else f"{service.id}-de-destino"
+        assert target.settings.get_secret(service.id) == expected
+    assert [i.label for i in target.credentials.items() if i.service == "outra"] == ["Nome livre"]
+
+
+# -- de onde vem o valor em uso ---------------------------------------------------
+def test_priority_is_app_then_environment_then_env_files(tmp_path, monkeypatch):
+    for service in SERVICES:
+        monkeypatch.delenv(service.env or "SEM_NOME", raising=False)
+    root, program = tmp_path / "dados", tmp_path / "programa"
+    root.mkdir()
+    program.mkdir()
+    monkeypatch.setattr(context, "install_dir", lambda: program)
+    monkeypatch.setattr("featherbox.core.env.install_dir", lambda: program)
+    names = [service for service in SERVICES if service.env]
+
+    def resolved() -> set:
+        services = create_services(root, protector=FakeProtector())
+        try:
+            assert services.resolve("google_token") == services.resolve("backup_key") == ("", "")
+            return {services.resolve(service.id) for service in names}
+        finally:
+            services.shutdown()
+
+    def write(folder: Path, value: str) -> None:
+        (folder / ".env").write_text("".join(f"{s.env}={value}\n" for s in names), "utf-8")
+
+    assert resolved() == {("", "")}
+    write(program, "do-programa")
+    assert resolved() == {("do-programa", ".env")}
+    write(root, "dos-dados")
+    assert resolved() == {("dos-dados", ".env")}
+    for service in names:
+        monkeypatch.setenv(service.env, "do-ambiente")
+    assert resolved() == {("do-ambiente", "ambiente")}
+    services = create_services(root, protector=FakeProtector())
+    for service in names:
+        services.settings.set_secret(service.id, "do-app")
+    services.shutdown()
+    assert resolved() == {("do-app", "app")}
+
+
+def test_shutdown_releases_the_file(tmp_path):
+    services = create_services(tmp_path / "d", protector=FakeProtector(), env=make_env())
+    services.settings.set_secret("openai_api_key", AI_KEY)
+    services.shutdown()
+    services.paths.credentials.unlink()

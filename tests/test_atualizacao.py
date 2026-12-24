@@ -3,6 +3,9 @@
 As duas versões abrem a mesma pasta de dados. Se um teste daqui falhar, a mudança de formato exige
 migração, uma versão nova de ``SCHEMA_VERSION`` ou de ``backup.VERSION`` e um caminho de volta
 escrito nas notas da versão. Não troque só o valor esperado.
+
+As chaves e os tokens são a exceção: a v0.3 os leva para chaves.sqlite3, que a antiga não lê. Quem
+voltar a ela os informa de novo (ver tests/test_credenciais.py).
 """
 
 from __future__ import annotations
