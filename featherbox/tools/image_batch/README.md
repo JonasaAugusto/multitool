@@ -1,9 +1,15 @@
 # Imagens em lote (`image_batch`)
 
-Recorta, redimensiona, aplica marca d'água e converte várias imagens de uma vez, offline.
+Recorta, redimensiona, aplica marca d'água, converte e tira o fundo de várias imagens de uma vez, neste
+computador. Só o download do modelo que separa o assunto usa a internet, e só a pedido.
 
-- **Ordem das operações:** orientação EXIF, recorte, tamanho, marca d'água, formato.
-- **Recorte:** por proporção (centralizado) ou cortando pixels de cada borda.
+- **Ordem das operações:** orientação EXIF, fundo, recorte, tamanho, marca d'água, formato.
+- **Fundo:** transparente ou trocado por uma cor. JPG, BMP e GIF não guardam transparência: com eles
+  no lote e "manter o original", tudo sai em PNG, e a tela e a linha de comando avisam antes.
+- **Recorte:** por proporção (no centro da imagem ou no assunto, com folga) ou cortando pixels de cada
+  borda.
+- **Prévia e lote:** a prévia mostra uma imagem antes do lote; o lote mostra o andamento e pode ser
+  cancelado, sem deixar arquivo. Imagem com erro ou sem assunto claro é listada, e as outras seguem.
 - **Tamanho:** caber em largura x altura (sem ampliar, a menos que marcado), tamanho exato ou
   percentual.
 - **Marca d'água:** texto (com contorno para contraste) ou imagem; 9 posições ou repetida;
@@ -13,7 +19,32 @@ Recorta, redimensiona, aplica marca d'água e converte várias imagens de uma ve
   para a área temporária; use Salvar. **Os originais nunca são alterados**, e o Salvar da tela
   recusa gravar por cima deles. EXIF/GPS não são copiados (só o perfil de cor).
 - **Parâmetros pré-configuráveis:** `largura`, `altura`, `formato`, `marca`.
-- **Dependências:** `Pillow` (MIT-CMU), em `requirements.txt`; extra `pip install .[image_batch]`.
+- **Dependências:** `Pillow` (MIT-CMU). Só para o fundo e o recorte no assunto: `numpy`
+  (BSD-3-Clause) e `onnxruntime` (MIT); só para baixar o modelo: `httpx` (BSD-3-Clause). Estão em
+  `requirements.txt`; extra `pip install .[image_batch]`.
+
+## Modelos do assunto
+
+| Opção | Modelo | Download | Por imagem | Pico de memória |
+|---|---|---|---|---|
+| `rapido` | U²-Net-p | 4,6 MB | 0,2 a 0,6 s | 329 MB |
+| `melhor` | U²-Net | 176 MB | 0,4 a 1,1 s | 531 MB |
+
+Medido num processador de 12 núcleos, com imagens pequenas e outros programas abertos. Um PNG de 100
+megapixels com transparência chegou a 1,2 e 1,4 GB. A memória não cresce com o tamanho do lote.
+
+**Licença:** o autor diz que os modelos seguem a Apache-2.0 do repositório, mas recomenda conferir
+também a do conjunto de fotos de treino, o DUTS, cuja página não indica uma licença. Decida se isso
+serve ao seu uso, sobretudo o comercial. Detalhes em [LICENCAS.md](LICENCAS.md).
+
+**Limites:**
+
+- O contorno vem de uma máscara de 320 x 320 pontos: cabelo fino, pelo, vidro e detalhe pequeno
+  ficam suaves ou somem, e pode sobrar um pouco da cor do fundo antigo na borda. Confira a prévia.
+- Assunto da cor do fundo pode sair cortado; vários objetos em destaque contam como um só.
+- Imagem em que o assunto ocupa menos de 0,1% ou mais de 98% fica de fora, como não identificada.
+- Textura ou ruído muito colorido pode ser tomado por assunto, mais no modelo rápido.
+- Se o assunto não couber na proporção pedida, ele é cortado e a imagem aparece com aviso.
 
 ## Usar em outro projeto
 
@@ -56,6 +87,30 @@ interrompe um lote de várias. `run_batch` troca um resultado de mesmo nome que 
 use uma pasta de saída vazia, separada dos originais. Limites: 500 imagens por lote e 100
 megapixels por imagem.
 
+Para tirar o fundo ou recortar no assunto, separe-o antes com `background.masks`, que usa um processo
+à parte: o programa precisa da guarda `if __name__ == "__main__":`.
+
+```python
+import threading
+from pathlib import Path
+
+from featherbox_kit.download import Progress
+from image_batch import background
+from image_batch.logic import Options, run_batch
+
+if __name__ == "__main__":
+    model, folder = background.MODELS["rapido"], background.default_models_dir()
+    if background.locate(folder, model) is None:  # pergunte ao usuário antes de baixar
+        background.download(folder, model, Progress(), threading.Event())
+    photos = sorted(Path("fotos").glob("*.jpg"))
+    options = Options(background="transparent", format="png", crop="subject", aspect=(4, 5))
+    masks = background.masks(photos, model, folder)  # por imagem: a máscara ou o motivo da falha
+    result = run_batch(photos, options, Path("prontas"), masks=masks)
+    print(result.path, result.errors, result.warnings)
+```
+
+`masks` e `run_batch` aceitam `cancel`, um `threading.Event`, e então levantam `ProcessCancelled`.
+
 A marca em texto usa Arial, Segoe UI ou DejaVu Sans, a primeira que o sistema tiver. Sem nenhuma
 delas, usa a fonte do Pillow, que não tem acentos.
 
@@ -64,8 +119,14 @@ Pela linha de comando:
 ```text
 python -m image_batch.cli foto.jpg --largura 1200 --saida menor.jpg
 python -m image_batch.cli fotos --proporcao 1:1 --marca "Minha loja" --formato webp --saida prontas.zip
+python -m image_batch.cli --baixar-modelo --modelo-fundo rapido
+python -m image_batch.cli fotos --fundo transparente --saida sem-fundo.zip
+python -m image_batch.cli fotos --fundo "#ffffff" --recorte assunto --proporcao 4:5 --folga 10 --saida loja.zip
 python -m image_batch.cli --help
 ```
+
+Sem o modelo, `--fundo` e `--recorte assunto` param com código 1 e informam tamanho e licença; nada é
+baixado sem `--baixar-modelo`. Escreva a cor entre aspas: em vários terminais, `#` inicia comentário.
 
 Uma pasta vale pelas imagens que estão diretamente nela. Arquivos com problema são informados no
 stderr, e o código de saída só é 1 se nenhuma imagem foi gerada. Um arquivo existente só é trocado
