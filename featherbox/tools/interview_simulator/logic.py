@@ -90,6 +90,11 @@ class Score:
     quote: str  # o que a IA diz que o candidato falou
     quote_ok: bool  # o trecho foi achado na resposta
 
+    @property
+    def unverified(self) -> bool:
+        """Tem nota, mas sem trecho conferido: aparece, e não entra na média."""
+        return self.value is not None and not self.quote_ok
+
 
 @dataclass(frozen=True)
 class Turn:
@@ -196,8 +201,8 @@ def _unverified(quote: str) -> str:
 
 
 def average(scores: Sequence[Score]) -> Decimal | None:
-    """Média dos critérios com nota, com uma casa; None se nenhum tiver."""
-    values = [score.value for score in scores if score.value is not None]
+    """Média das notas com trecho conferido, com uma casa; None se não houver nenhuma."""
+    values = [score.value for score in scores if score.value is not None and score.quote_ok]
     if not values:
         return None
     return (Decimal(sum(values)) / len(values)).quantize(Decimal("0.1"), ROUND_HALF_UP)
@@ -491,8 +496,7 @@ def render_scores(scores: Sequence[Score]) -> str:
         return ""
     out = []
     for score in scores:
-        value = "sem nota" if score.value is None else f"{score.value} de {MAX_SCORE}"
-        out.append(f"{LABELS[score.criterion]}: {value}")
+        out.append(f"{LABELS[score.criterion]}: {render_value(score)}")
         if score.reason:
             out.append(f"  Motivo: {score.reason}")
         elif score.value is not None:
@@ -505,11 +509,23 @@ def render_scores(scores: Sequence[Score]) -> str:
     return "\n".join([*out, render_average(scores), OPINION])
 
 
+def render_value(score: Score) -> str:
+    if score.value is None:
+        return "sem nota"
+    return f"{score.value} de {MAX_SCORE}{' (não conferida)' if score.unverified else ''}"
+
+
 def render_average(scores: Sequence[Score]) -> str:
+    """A média, quantos critérios contaram e quantas notas ficaram fora por falta de trecho."""
     value = average(scores)
-    count = sum(score.value is not None for score in scores)
+    left_out = sum(score.unverified for score in scores)
+    count = sum(score.value is not None for score in scores) - left_out
     shown = "sem nota" if value is None else str(value).replace(".", ",")
-    return f"Média: {shown} ({count} de {len(CRITERIA)} critérios)"
+    text = f"Média: {shown} ({count} de {len(CRITERIA)} critérios)"
+    if not left_out:
+        return text
+    notes = "1 nota não conferida" if left_out == 1 else f"{left_out} notas não conferidas"
+    return f"{text}. Fora da média: {notes}."
 
 
 def render_summary(summary: Summary) -> str:

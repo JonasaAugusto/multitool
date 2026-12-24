@@ -67,12 +67,34 @@ def test_no_scores_at_all(data):
 
 def test_average():
     def scores(*values):
-        return [logic.Score("clareza", value, "", "", False) for value in values]
+        return [logic.Score("clareza", value, "", "", True) for value in values]
 
     assert logic.average(scores(7, 8, None, 6)) == Decimal("7.0")
     assert "Média: 7,0 (3 de 4 critérios)" in logic.render_scores(scores(7, 8, None, 6))
     assert str(logic.average(scores(7, 7, 8, 7))) == "7.3"  # 7,25 sobe
     assert logic.average(scores(None)) is None and logic.average([]) is None
+
+
+def test_score_without_checked_quote_stays_out_of_the_average():
+    changed = {"clareza": {"value": 10, "quote": "Ganhei um prêmio nacional"}}
+    scores = tuple(parse(notes(**changed))[0].values())
+    assert scores[0].value == 10 and scores[0].unverified  # aparece, mas não conta
+    text = logic.render_scores(scores)
+    assert logic.average(scores) == Decimal("7.0")
+    assert "Clareza: 10 de 10 (não conferida)" in text
+    assert "Média: 7,0 (3 de 4 critérios). Fora da média: 1 nota não conferida." in text
+
+    changed["exemplos"] = {"quote": ""}
+    changed["conteudo"] = {"value": None, "quote": ""}  # sem nota não é nota que ficou fora
+    scores = tuple(parse(notes(**changed))[0].values())
+    assert "Média: 7,0 (1 de 4 critérios). Fora da média: 2 notas não conferidas." in (
+        logic.render_average(scores)
+    )
+    scores = tuple(parse(notes(), ["Nunca disse nada disso."])[0].values())
+    assert logic.average(scores) is None
+    assert logic.render_average(scores) == (
+        "Média: sem nota (0 de 4 critérios). Fora da média: 4 notas não conferidas."
+    )
 
 
 @pytest.mark.parametrize(

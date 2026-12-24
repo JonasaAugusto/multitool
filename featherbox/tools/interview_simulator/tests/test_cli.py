@@ -171,7 +171,8 @@ def test_scores_after_each_answer_and_at_the_end(typed, capsys):
     client = Script(FIRST, {**NEXT, "notas": invented}, {**FINAL, "notas": notes()})
     assert cli.main(["Vaga"], client) == 0
     out, err = capsys.readouterr()
-    assert f"Média: 7,0 (3 de 4 critérios)\n{logic.OPINION}" in out
+    left_out = "Fora da média: 1 nota não conferida."
+    assert f"Média: 7,0 (2 de 4 critérios). {left_out}\n{logic.OPINION}" in out
     assert f"Média: 7,0 (4 de 4 critérios)\n{logic.OPINION}" in out
     assert "Trecho não conferido: “Fui eleito o melhor do ano”" in out
     assert "Aviso: Clareza: a IA citou algo que você não disse" in err

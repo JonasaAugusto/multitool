@@ -26,9 +26,10 @@ A conferência é feita no código, não pela IA:
 
 - Nota que falta, fora de 0 a 10, em texto ou quebrada (7,5) é recusada: o critério fica "sem nota",
   com aviso. Nada é completado nem arredondado. Critério repetido ou inventado é ignorado, com aviso.
-- A média é calculada aqui, só com os critérios que têm nota, e diz quantos são.
+- A média é calculada aqui, só com as notas de trecho conferido. Ela diz quantos critérios contaram e
+  quantas notas ficaram fora.
 - O trecho citado é procurado na sua resposta. Se não estiver lá, se for curto demais (menos de 12
-  letras e números) ou se a IA não citar nenhum, aparece como "não conferido". A nota continua na
+  letras e números) ou se a IA não citar nenhum, a nota aparece como "não conferida" e fica fora da
   média. Achar o trecho prova que você disse aquilo, não que a nota é justa.
 
 ## Usar em outro projeto
