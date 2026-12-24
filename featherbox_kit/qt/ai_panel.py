@@ -11,6 +11,19 @@ Uso típico na tela::
     def shutdown(self):
         self.ai.shutdown()
 
+Com prévia, o botão da ação só mostra o que sairia; quem envia é o "Enviar agora"::
+
+    protected = protect(self.text.toPlainText())
+    messages = logic.messages(protected.text)
+    self.ai.propose(
+        sending([messages], [protected]),
+        lambda: logic.ask(self.ctx.ai, self.ctx.ai_model, messages),  # as mesmas mensagens
+        self._show,
+    )
+
+O pedido usa as listas já montadas, nunca a tela de novo. Ligue ``withdraw`` a toda mudança da
+entrada (texto, arquivo, opção), para a prévia nunca ficar velha.
+
 O painel nunca envia nada sozinho e não conhece o fornecedor: quem o cria escreve os textos.
 """
 
@@ -19,19 +32,79 @@ from __future__ import annotations
 import asyncio
 import logging
 import traceback
-from collections.abc import Callable, Coroutine
-from typing import Any
+import unicodedata
+from collections.abc import Callable, Coroutine, Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
-from PySide6.QtWidgets import QVBoxLayout, QWidget
+from PySide6.QtWidgets import QPlainTextEdit, QVBoxLayout, QWidget
 
 from ..ai import AIError, Usage
 from .widgets import StatusLabel, button, muted, row
 
+if TYPE_CHECKING:
+    from ..outgoing import Sending
+
 _log = logging.getLogger(__name__)
+
+LIMITS = (
+    "Nomes de pessoas e endereços não são reconhecidos: se houver algum, ele aparece abaixo e "
+    "será enviado. Leia o texto antes de enviar."
+)
+# Tipo do marcador: singular, plural e se é feminino. Outro tipo aparece com o próprio nome.
+_KINDS = {
+    "EMAIL": ("e-mail", "e-mails", False),
+    "CPF": ("CPF", "CPFs", False),
+    "CNPJ": ("CNPJ", "CNPJs", False),
+    "TELEFONE": ("telefone", "telefones", False),
+    "CEP": ("CEP", "CEPs", False),
+    "CARTAO": ("cartão", "cartões", False),
+    "PIX": ("chave Pix", "chaves Pix", True),
+    "SENHA": ("senha", "senhas", True),
+    "CHAVE": ("chave de acesso", "chaves de acesso", True),
+    "TOKEN": ("token", "tokens", False),
+}
 
 
 def _number(value: int) -> str:
     return f"{value:,}".replace(",", ".")
+
+
+def _masked(counts: Mapping[str, int]) -> str:
+    names, feminine = [], True
+    for kind, count in counts.items():
+        singular, plural, is_feminine = _KINDS.get(kind, (kind, kind, False))
+        names.append(f"{_number(count)} {singular if count == 1 else plural}")
+        feminine = feminine and is_feminine
+    if not names:
+        return "Nada foi trocado por marcadores."
+    subject = " e ".join(filter(None, (", ".join(names[:-1]), names[-1])))
+    verb = "trocada" if feminine else "trocado"
+    if sum(counts.values()) == 1:
+        return f"{subject} foi {verb} por um marcador."
+    return f"{subject} foram {verb}s por marcadores."
+
+
+def _hidden_characters(text: str) -> int:
+    """Os que a caixa não mostra, menos o que une emojis."""
+    return sum(unicodedata.category(char) == "Cf" and char != "\u200d" for char in text)
+
+
+def _read_only(name: str, height: int) -> QPlainTextEdit:
+    box = QPlainTextEdit()
+    box.setReadOnly(True)
+    box.setTabChangesFocus(True)
+    box.setAccessibleName(name)
+    box.setMinimumHeight(height)
+    return box
+
+
+@dataclass(frozen=True)
+class _Proposal:
+    factory: Callable[[], Coroutine[Any, Any, Any]]
+    on_done: Callable[[Any], None]
+    on_error: Callable[[Exception], None] | None
+    waiting: str
 
 
 class AIPanel(QWidget):
@@ -48,6 +121,7 @@ class AIPanel(QWidget):
         super().__init__(parent)
         self.ctx = ctx
         self._task: asyncio.Task | None = None
+        self._proposal: _Proposal | None = None
         self.run_button = button(action, "primary", icon)
         self.cancel_button = button("Cancelar")
         self.cancel_button.clicked.connect(self.cancel)
@@ -60,8 +134,114 @@ class AIPanel(QWidget):
         layout.setSpacing(10)
         layout.addWidget(muted(privacy))
         layout.addLayout(row(self.run_button, self.cancel_button))
+        layout.addWidget(self._build_preview())
         layout.addWidget(self.status)
         layout.addWidget(self.usage)
+
+    def _build_preview(self) -> QWidget:
+        self.summary = muted("")
+        self.warning = StatusLabel()
+        self.preview = _read_only("Texto que será enviado", 180)
+        self.instructions_button = button("Ver instruções")
+        self.instructions_button.clicked.connect(self._toggle_instructions)
+        self.instructions = _read_only("Instruções que também serão enviadas", 120)
+        self.send_button = button("Enviar agora", "primary")
+        self.send_button.clicked.connect(self.send_now)
+        self.back_button = button("Voltar")
+        self.back_button.clicked.connect(self._go_back)
+        for item in (self.send_button, self.back_button, self.instructions_button):
+            item.setAutoDefault(False)  # numa janela de diálogo, Enter não envia
+        self.preview_box = QWidget()
+        layout = QVBoxLayout(self.preview_box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        for widget in (self.summary, self.warning, self.preview):
+            layout.addWidget(widget)
+        layout.addLayout(row(self.send_button, self.back_button, self.instructions_button))
+        layout.addWidget(self.instructions)
+        self.summary.hide()
+        self.instructions.hide()
+        self.preview_box.hide()
+        return self.preview_box
+
+    def propose(
+        self,
+        sending: Sending,
+        coroutine_factory: Callable[[], Coroutine[Any, Any, Any]],
+        on_done: Callable[[Any], None],
+        on_error: Callable[[Exception], None] | None = None,
+        *,
+        waiting: str = "Enviando à DeepSeek…",
+    ) -> None:
+        """Mostra o que sairia do computador e espera o "Enviar agora". Não envia nada.
+
+        Monte ``sending`` com as mesmas mensagens que ``coroutine_factory`` envia. Uma proposta nova
+        toma o lugar da anterior; com um pedido em andamento, não faz nada.
+        """
+        if self._task is not None:
+            return
+        self._proposal = _Proposal(coroutine_factory, on_done, on_error, waiting)
+        self.status.clear()
+        self.show_usage(None)
+        self.preview.setPlainText(sending.text)
+        self.summary.setText(self._describe(sending))
+        self.summary.show()
+        self.warning.show_message(self._limits(sending), "warn")
+        self.instructions.setPlainText(sending.instructions)
+        self._show_instructions(False)
+        self.instructions_button.setVisible(bool(sending.instructions))
+        self.run_button.setEnabled(False)
+        self.preview_box.show()
+        self.back_button.setFocus()
+
+    def send_now(self) -> asyncio.Task | None:
+        """Envia o que está na prévia, uma vez só. Devolve None se não há prévia aberta."""
+        proposal = self._proposal
+        if proposal is None:
+            return None
+        self.withdraw()
+        task = self.start(proposal.factory, proposal.on_done, proposal.on_error, proposal.waiting)
+        self.cancel_button.setFocus()
+        return task
+
+    def withdraw(self) -> None:
+        """Fecha a prévia sem enviar. Sem prévia aberta, não faz nada."""
+        if self._proposal is None:
+            return
+        self._proposal = None
+        self.preview_box.hide()
+        self.preview.clear()
+        self.instructions.clear()
+        self.run_button.setEnabled(True)
+
+    def _go_back(self) -> None:
+        self.withdraw()
+        self.run_button.setFocus()
+
+    def _toggle_instructions(self) -> None:
+        self._show_instructions(self.instructions.isHidden())
+
+    def _show_instructions(self, visible: bool) -> None:
+        self.instructions.setVisible(visible)
+        self.instructions_button.setText("Ocultar instruções" if visible else "Ver instruções")
+
+    def _describe(self, sending: Sending) -> str:
+        count = sending.requests
+        requests = "1 pedido" if count == 1 else f"{_number(count)} pedidos"
+        lines = [
+            _masked(sending.masked),
+            f"{requests}, entrada: até cerca de {_number(sending.tokens)} tokens.",
+            "A resposta é cobrada à parte e só é conhecida no fim.",
+        ]
+        if count > 1:
+            lines.append("As linhas “--- Pedido 1 de …” só separam os pedidos: não são enviadas.")
+        return "\n".join(lines)
+
+    def _limits(self, sending: Sending) -> str:
+        hidden = _hidden_characters(sending.text)
+        if not hidden:
+            return LIMITS
+        return f"{LIMITS}\nCaracteres invisíveis no texto, que também saem: {_number(hidden)}."
 
     def start(
         self,
@@ -78,6 +258,7 @@ class AIPanel(QWidget):
         """
         if self._task is not None:
             return None
+        self.withdraw()
 
         async def request() -> Any:
             return await coroutine_factory()
@@ -131,6 +312,7 @@ class AIPanel(QWidget):
 
     def shutdown(self) -> None:
         """A tela vai fechar: cancela sem mexer mais nos widgets."""
+        self._proposal = None
         task, self._task = self._task, None
         if task is not None and not task.get_loop().is_closed():
             task.cancel()
