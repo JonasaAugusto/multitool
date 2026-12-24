@@ -7,6 +7,7 @@ As bibliotecas do Google são importadas só quando o backup é usado.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 from collections.abc import Callable
@@ -15,6 +16,7 @@ from typing import Any
 from loguru import logger
 
 from featherbox.core.context import AppServices
+from featherbox.core.credentials import CredentialError
 
 SCOPES = ["https://www.googleapis.com/auth/drive.file"]
 FOLDER_NAME = "Featherbox Backup"
@@ -65,23 +67,31 @@ class GoogleDrive:
     # -- conta --------------------------------------------------------------
     @property
     def is_configured(self) -> bool:
-        env = self.app.env
-        return bool(env.google_client_id and env.google_client_secret.get_secret_value())
+        return all(self._client())
+
+    def _client(self) -> tuple[str, str]:
+        """ID e segredo do cliente, guardados no app ou vindos do ambiente e do .env."""
+        return (
+            self.app.resolve("google_client_id")[0],
+            self.app.resolve("google_client_secret")[0],
+        )
 
     @property
     def is_connected(self) -> bool:
         return self.app.settings.get_secret(_TOKEN) is not None
 
     def _client_config(self) -> dict:
-        if not self.is_configured:
+        client_id, client_secret = self._client()
+        if not (client_id and client_secret):
             raise NotConfiguredError(
-                "Defina GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET no .env (veja "
-                "docs/BACKUP-GOOGLE.md) e reabra o app."
+                "Informe o ID e o segredo do cliente Google em Configurações, em “Chaves e "
+                "tokens”, ou defina GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET no .env e reabra o app "
+                "(veja docs/BACKUP-GOOGLE.md)."
             )
         return {
             "installed": {
-                "client_id": self.app.env.google_client_id,
-                "client_secret": self.app.env.google_client_secret.get_secret_value(),
+                "client_id": client_id,
+                "client_secret": client_secret,
                 "auth_uri": AUTH_URI,
                 "token_uri": TOKEN_URI,
                 "redirect_uris": ["http://localhost"],
@@ -111,7 +121,10 @@ class GoogleDrive:
         granted = getattr(credentials, "granted_scopes", None)
         if granted and not set(SCOPES) <= set(granted):
             raise DriveError("A permissão de acesso aos arquivos do app não foi concedida.")
-        self._store(credentials)
+        try:
+            self._store(credentials)
+        except CredentialError as error:
+            raise DriveError(str(error)) from error
 
     def disconnect(self, revoke: Callable[[str], None] | None = None) -> None:
         stored = self.app.settings.get_secret(_TOKEN)
@@ -122,10 +135,13 @@ class GoogleDrive:
                     (revoke or _revoke)(token)
                 except Exception as error:
                     logger.warning("Não foi possível revogar no Google ({})", type(error).__name__)
-        self.app.settings.set_secret(_TOKEN, None)
+        try:
+            self.app.settings.set_secret(_TOKEN, None)
+        except CredentialError as error:
+            raise DriveError(str(error)) from error
 
     def _store(self, credentials: Any) -> None:
-        # O client_secret não é copiado para o banco: vem sempre do .env.
+        # O client_secret não entra no token: é lido de novo a cada uso, do app ou do .env.
         data = {"refresh_token": credentials.refresh_token, "token": credentials.token}
         expiry = getattr(credentials, "expiry", None)
         if expiry:
@@ -181,14 +197,17 @@ class GoogleDrive:
         except Exception as error:
             raise self._translate(error) from error
         if getattr(credentials, "refresh_token", None):
-            self._store(credentials)  # guarda o access token renovado
+            # O access token renovado é só economia: sem ele, o próximo uso pede outro.
+            with contextlib.suppress(CredentialError):
+                self._store(credentials)
         return result
 
     def _translate(self, error: Exception) -> DriveError:
         name = type(error).__name__
         logger.warning("Falha no Google Drive ({}, HTTP {})", name, _status(error))
         if name == "RefreshError" and "invalid_grant" in str(error):
-            self.app.settings.set_secret(_TOKEN, None)
+            with contextlib.suppress(CredentialError):
+                self.app.settings.set_secret(_TOKEN, None)
             return NotConnectedError(
                 "O acesso ao Google expirou ou foi revogado. Conecte a conta novamente."
             )

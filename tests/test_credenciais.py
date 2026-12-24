@@ -21,6 +21,7 @@ from featherbox.core.context import create_services
 from featherbox.core.credentials import SERVICES, CredentialError, CredentialStore
 from featherbox.core.crypto import Cipher, KeyUnavailableError
 from featherbox.core.log import redact, setup_logging
+from featherbox.services import gdrive
 from featherbox.services.backup import BackupManager
 
 # Inventados e montados por partes, para o verificador de segredos não os confundir com reais.
@@ -640,6 +641,44 @@ def test_priority_is_app_then_environment_then_env_files(tmp_path, monkeypatch):
         services.settings.set_secret(service.id, "do-app")
     services.shutdown()
     assert resolved() == {("do-app", "app")}
+
+
+def test_google_client_can_come_from_the_app(make_services):
+    services = make_services()
+    drive = gdrive.GoogleDrive(services)
+    assert not drive.is_configured
+    with pytest.raises(gdrive.NotConfiguredError) as caught:
+        drive._client_config()
+    assert "Chaves e tokens" in str(caught.value) and ".env" in str(caught.value)
+    services.settings.set_secret("google_client_id", "id-inventado")
+    services.settings.set_secret("google_client_secret", "segredo-inventado")
+    installed = drive._client_config()["installed"]
+    assert drive.is_configured
+    assert (installed["client_id"], installed["client_secret"]) == (
+        "id-inventado",
+        "segredo-inventado",
+    )
+
+
+def test_google_reports_when_the_token_cannot_be_kept(make_services):
+    services = make_services(google_client_id="x", google_client_secret="y")
+    services.settings.set_secret("google_token", TOKEN)
+    path = services.paths.credentials
+    services.shutdown()
+    _garbage(path)
+    services = make_services(google_client_id="x", google_client_secret="y")
+
+    class Credentials:
+        refresh_token, token, granted_scopes = "r", "t", gdrive.SCOPES
+
+    class Flow:
+        def run_local_server(self, **kwargs):
+            return Credentials()
+
+    drive = gdrive.GoogleDrive(services, flow_factory=lambda *args: Flow())
+    for action in (drive.connect, drive.disconnect):
+        with pytest.raises(gdrive.DriveError, match="danificado"):
+            action()
 
 
 def test_shutdown_releases_the_file(tmp_path):
