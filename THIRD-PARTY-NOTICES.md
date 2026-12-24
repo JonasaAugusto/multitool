@@ -178,6 +178,7 @@ terceiros, quem converteu só mudou o formato do arquivo.
 | Real-ESRGAN `realesr-general-x4v3` | Xintao Wang ([Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)) | BSD-3-Clause | conversão de terceiro para ONNX: [Heliosoph/realesrgan-onnx](https://huggingface.co/Heliosoph/realesrgan-onnx/tree/488e5dda07333179f229a6205d92135eea4c25e9) @ `488e5dda` | ampliar_imagem |
 | Real-ESRGAN `RealESRGAN_x4plus` | Xintao Wang ([Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)) | BSD-3-Clause | conversão de terceiro para ONNX: [SceneWorks/real-esrgan-onnx](https://huggingface.co/SceneWorks/real-esrgan-onnx/tree/09f741bac80a246b407da3ee902bf5f3291b602f) @ `09f741ba` | ampliar_imagem |
 | DPDFNet `dpdfnet2_48khz_hr` | Ceva: Rika, Sapir e Gus ([DPDFNet](https://github.com/ceva-ip/DPDFNet)) | Apache-2.0 | do autor: [Ceva-IP/DPDFNet](https://huggingface.co/Ceva-IP/DPDFNet/tree/dd6818d00f50c836fed43a6243ebe49116de5964) @ `dd6818d0` | reduzir_ruido |
+| Silero VAD 6.2.3 (`silero_vad_16k_op15.onnx`) | Silero Team ([silero-vad](https://github.com/snakers4/silero-vad)) | MIT | do autor, já em ONNX: [snakers4/silero-vad](https://github.com/snakers4/silero-vad/tree/5cd7945676eb32225748052e2e6a0580e4686a08/src/silero_vad/data) @ `5cd79456` | interview_simulator |
 
 ## O que não é distribuído
 
