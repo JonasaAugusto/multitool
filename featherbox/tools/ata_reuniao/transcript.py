@@ -4,6 +4,7 @@ O arquivo é de terceiros. Fala nenhuma some em silêncio: o que não dá para e
 horário continua no texto, e o que é deixado de fora aparece em `warnings`, com a linha.
 """
 
+import html
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -55,6 +56,13 @@ _TIMING = re.compile(rf"({_CUE_TIME})\s*-->\s*({_CUE_TIME})(?![0-9:.,])(.*)", re
 _BROKEN_TIMING = re.compile(r"[0-9]{1,3}[:.,;]\S*\s*-{1,3}>")
 _NUMBER = re.compile(r"[0-9]{1,9}")
 _SRT_SETTING = re.compile(r"[XY][12]:-?[0-9]+")
+_VTT_SETTING = re.compile(r"(?:vertical|line|position|size|align|region):\S+")
+_VTT_HEADER = re.compile(r"(?:Kind|Language)\s*:.*|X-TIMESTAMP-MAP\s*=.*", re.IGNORECASE)
+_VTT_TAG = re.compile(
+    r"</?(?:[ibuc]|ruby|rt|lang)(?:\.[^\s<>]*)?(?:\s[^<>]*)?>|<(?:[0-9]+:)?[0-9]+:[0-9]{2}\.[0-9]{3}>"
+)
+_VTT_VOICE = re.compile(r"<v(?:\.[^\s<>]*)?(?:\s([^<>]*))?>|</v>")
+_ENTITY = re.compile(r"&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
 _SRT_TAG = re.compile(r"</?(?:[ibu]|font(?:\s[^<>]*)?)>|\{\\[^{}]*\}", re.IGNORECASE)
 _CONTROL = re.compile(r"[\x01-\x08\x0e-\x1b\x7f]")
 
@@ -95,11 +103,12 @@ def parse(text: str, name: str = "") -> Transcript:
     warnings = _Warnings()
     if "\ufffd" in text:
         warnings.add("O arquivo tem caracteres ilegíveis; confira os trechos com \ufffd.")
-    cues = _read_cues(rows, warnings)
+    cues = _read_cues(rows, kind, warnings)
     lines = _number(cues, warnings)
     if not lines:
         raise TranscriptError("Não encontrei nenhuma fala neste arquivo.")
-    return Transcript(lines, name, kind, warnings=warnings.result())
+    speakers = _marked(lines)
+    return Transcript(lines, name, kind, speakers, bool(speakers), warnings.result())
 
 
 class _Warnings:
@@ -150,6 +159,19 @@ def _clean(text: str) -> str:
     return " ".join(text.split())
 
 
+def _unescape(text: str) -> str:
+    return _ENTITY.sub(lambda match: html.unescape(match[0]), text)
+
+
+def _person(name: str) -> str:
+    """Nome numa linha só e sem os sinais que o formato editável usa em volta dele."""
+    return _clean(name.translate(str.maketrans("[]:", "()-")))
+
+
+def _marked(lines: Iterable[Line]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(line.speaker for line in lines if line.speaker))
+
+
 def _seconds(mark: str) -> float | None:
     """Segundos de "[h:]mm:ss[.mmm]", ou None se minuto ou segundo não existe."""
     whole, _, fraction = mark.replace(",", ".").partition(".")
@@ -161,6 +183,9 @@ def _seconds(mark: str) -> float | None:
 
 
 def _kind(rows: list[str], name: str) -> str:
+    first = next(row for row in rows if row)
+    if first.split(None, 1)[0] == "WEBVTT" or name.lower().endswith(".vtt"):
+        return "vtt"
     return "srt"
 
 
@@ -186,11 +211,14 @@ def _number(cues: Iterable[_Cue], warnings: _Warnings) -> tuple[Line, ...]:
     return tuple(lines)
 
 
-def _read_cues(rows: list[str], warnings: _Warnings) -> list[_Cue]:
-    """Falas de SRT. Só uma linha de tempo começa outra fala; linha vazia não corta o texto."""
+def _read_cues(rows: list[str], kind: str, warnings: _Warnings) -> list[_Cue]:
+    """Falas de SRT e VTT. Só linha de tempo começa outra fala; linha vazia não corta o texto."""
     timings = [_TIMING.fullmatch(row) for row in rows]
+    if kind == "vtt":
+        rows = _without_blocks(rows, timings, warnings)
     cues: list[_Cue] = []
     current: _Cue | None = None
+    setting = _VTT_SETTING if kind == "vtt" else _SRT_SETTING
     numbered = _is_numbered(rows, timings)
     last_number = 0
     for index, row in enumerate(rows):
@@ -204,9 +232,14 @@ def _read_cues(rows: list[str], warnings: _Warnings) -> list[_Cue]:
             if after_gap or int(row) == last_number + 1:
                 last_number = int(row)
                 continue
+        if following and kind == "vtt" and after_gap and not _NUMBER.fullmatch(row):
+            # Pela norma é o identificador da fala, mas pode ser texto mal separado.
+            if " " in row or not any(char.isdigit() for char in row):
+                warnings.add(f"Linha {index + 1}: nome do trecho deixado de fora.")
+            continue
         timing = timings[index]
         if timing is not None:
-            current = _timed_cue(index + 1, timing, warnings)
+            current = _timed_cue(index + 1, timing, setting, warnings)
             cues.append(current)
             continue
         after_number = index > 0 and _NUMBER.fullmatch(rows[index - 1]) is not None
@@ -219,9 +252,57 @@ def _read_cues(rows: list[str], warnings: _Warnings) -> list[_Cue]:
             current = _Cue(index + 1, None, None, [])
             cues.append(current)
         current.parts.append(row)
+    if kind == "vtt":
+        return [voice for cue in cues for voice in _voices(cue)]
     for cue in cues:
         cue.parts = [_SRT_TAG.sub("", " ".join(cue.parts))]
     return cues
+
+
+def _without_blocks(
+    rows: list[str], timings: list[re.Match[str] | None], warnings: _Warnings
+) -> list[str]:
+    """Esvazia cabeçalho, estilo e comentário do VTT, sem mudar o número das linhas."""
+    kept = list(rows)
+    block = ""
+    started = False
+    notes = 0
+    for index, row in enumerate(rows):
+        opens = index == 0 or not rows[index - 1]
+        if not row:
+            block = ""
+        elif timings[index] is not None:
+            block = ""
+            started = True
+        elif opens and not started and row.split(None, 1)[0] == "WEBVTT":
+            block = "header"
+            kept[index] = ""
+        elif opens and not started and row in ("STYLE", "REGION"):
+            block = "style"
+        elif opens and row.split(None, 1)[0] == "NOTE":
+            block = "note"
+            notes += 1
+        if block in ("style", "note") or (block == "header" and _VTT_HEADER.fullmatch(row)):
+            kept[index] = ""
+    if notes:
+        warnings.add(f"Comentários do arquivo (NOTE) deixados de fora: {notes}.")
+    return kept
+
+
+def _voices(cue: _Cue) -> list[_Cue]:
+    """Separa a fala por pessoa marcada com <v>; só essa marca diz quem falou."""
+    text = _VTT_TAG.sub("", " ".join(cue.parts))
+    found: list[_Cue] = []
+    speaker = ""
+    position = 0
+    for mark in _VTT_VOICE.finditer(text):
+        found.append(_Cue(cue.row, cue.start, cue.end, [text[position : mark.start()]], speaker))
+        speaker = _person(_unescape(mark[1] or ""))
+        position = mark.end()
+    found.append(_Cue(cue.row, cue.start, cue.end, [text[position:]], speaker))
+    for voice in found:
+        voice.parts = [_unescape(voice.parts[0])]
+    return [voice for voice in found if voice.parts[0].strip()] or found[:1]
 
 
 def _is_numbered(rows: list[str], timings: list[re.Match[str] | None]) -> bool:
@@ -234,10 +315,12 @@ def _is_numbered(rows: list[str], timings: list[re.Match[str] | None]) -> bool:
     return with_number * 2 >= total
 
 
-def _timed_cue(row: int, timing: re.Match[str], warnings: _Warnings) -> _Cue:
+def _timed_cue(
+    row: int, timing: re.Match[str], setting: re.Pattern[str], warnings: _Warnings
+) -> _Cue:
     start, end = _seconds(timing[1]), _seconds(timing[2])
     rest = timing[3].split()
-    text = "" if all(_SRT_SETTING.fullmatch(item) for item in rest) else " ".join(rest)
+    text = "" if all(setting.fullmatch(item) for item in rest) else " ".join(rest)
     if start is None:
         warnings.add(f"Linha {row}: esse horário não existe; a fala ficou sem horário.")
         return _Cue(row, None, None, [timing[0]])
