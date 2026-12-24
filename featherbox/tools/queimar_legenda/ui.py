@@ -1,0 +1,208 @@
+"""Tela da legenda gravada na imagem: a prévia sai do mesmo desenho que vai para o vídeo."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from pathlib import Path
+
+from PySide6.QtCore import QTimer
+
+from featherbox_kit import media
+from featherbox_kit.files import FileError
+from featherbox_kit.qt.widgets import (
+    Card,
+    FileDropArea,
+    StatusLabel,
+    ToolPage,
+    button,
+    muted,
+    row,
+)
+
+from . import logic, subtitles
+
+_log = logging.getLogger(__name__)
+_VIDEOS = ("mp4", "m4v", "mov", "mkv", "webm", "ts", "mts", "m2ts", "avi", "flv", "wmv", "mpg")
+_VIDEOS += ("mpeg", "3gp")
+_KINDS = {"srt": "SRT", "vtt": "VTT", "ass": "ASS"}
+
+
+def _explain(error: Exception) -> str:
+    """Mensagem para o usuário; de um erro inesperado, só o tipo vai para o log."""
+    if isinstance(error, logic.BurnError | media.MediaError | FileError):
+        return str(error)
+    _log.error("Falha inesperada na legenda: %s", type(error).__name__)
+    if isinstance(error, OSError):
+        return "Não foi possível ler ou gravar o arquivo. Confira a pasta e a permissão."
+    return "Erro inesperado. Tente de novo."
+
+
+def _beside(video: Path) -> Path | None:
+    """Legenda com o mesmo nome do vídeo, na pasta dele."""
+    options = (video.with_suffix(suffix) for suffix in subtitles.SUFFIXES)
+    return next((path for path in options if path.is_file()), None)
+
+
+class BurnPage(ToolPage):
+    def __init__(self, ctx, parent=None) -> None:
+        super().__init__(ctx, parent)
+        self.tools: media.Tools | None = None  # só depois de conferir o ffmpeg e o libass
+        self.video: Path | None = None
+        self.subtitle: logic.Subtitle | None = None
+        self.subtitle_path: Path | None = None
+        self.suggestion: Path | None = None
+        self.task: asyncio.Task | None = None  # gravação em andamento
+        self._checking = False
+        self._reading: object | None = None  # leitura que ainda interessa; outra resposta é velha
+
+        self._build_files()
+        self.body.addStretch(1)
+        self._update_buttons()
+
+    # -- montagem -------------------------------------------------------------
+    def _build_files(self) -> None:
+        card = Card("Arquivos")
+        self.support = StatusLabel()
+        self.retry = button("Verificar de novo", icon="refresh")
+        self.retry.clicked.connect(self.check_tools)
+        self.retry.hide()
+        self.drop = FileDropArea(
+            "Arraste o vídeo e a legenda aqui, juntos ou um de cada vez, ou clique para escolher",
+            (*_VIDEOS, *subtitles.SUFFIXES),
+            multiple=True,
+        )
+        self.drop.files_selected.connect(self.open_files)
+        self.video_label = muted("Vídeo: nenhum. O original nunca é alterado.")
+        self.subtitle_label = muted("Legenda: nenhuma. Pode ser .srt, .vtt, .ass ou .ssa.")
+        self.suggest = button("", icon="file")
+        self.suggest.clicked.connect(self._use_suggestion)
+        self.read_status = StatusLabel()
+        self.stop_reading = button("Cancelar leitura", icon="stop")
+        self.stop_reading.clicked.connect(self.cancel_reading)
+        for widget in (self.support, self.drop, self.video_label, self.subtitle_label):
+            card.body.addWidget(widget)
+        card.body.insertLayout(2, row(self.retry))
+        card.body.addWidget(self.read_status)
+        card.body.addLayout(row(self.suggest, self.stop_reading))
+        self.body.addWidget(card)
+
+    # -- ffmpeg ---------------------------------------------------------------
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        QTimer.singleShot(0, self, self.check_tools)
+
+    def check_tools(self) -> None:
+        """Confere o ffmpeg e o libass sem travar a tela; depois de achados, não repete."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return  # a janela ainda não está em execução
+        if self.tools or self._checking:
+            return
+        self._checking = True
+        self.retry.setEnabled(False)
+
+        def done(tools: media.Tools) -> None:
+            self.tools = tools
+            finish("")
+
+        def finish(problem: str) -> None:
+            self._checking = False
+            self.support.show_message(problem, "error")
+            self.retry.setVisible(bool(problem))
+            self.retry.setEnabled(True)
+            self._update_buttons()
+
+        self.ctx.run_async(
+            asyncio.to_thread(logic.check_support), done, lambda error: finish(_explain(error))
+        )
+
+    # -- arquivos -------------------------------------------------------------
+    def open_files(self, paths: list[Path]) -> None:
+        """O primeiro vídeo e a primeira legenda da lista; o que não vier continua como está."""
+        if self._busy():
+            return
+        self.check_tools()
+        texts = [path for path in map(Path, paths) if path.suffix.lower() in subtitles.SUFFIXES]
+        videos = [path for path in map(Path, paths) if path not in texts]
+        if videos:
+            self._set_video(videos[0], look=not texts)
+        if texts:
+            self._read_subtitle(texts[0])
+        self._update_buttons()
+
+    def _set_video(self, path: Path, *, look: bool) -> None:
+        self.video, self.suggestion = path, None
+        self.video_label.setText(f"Vídeo: {path.name}")
+        if look:
+
+            def found(subtitle: Path | None) -> None:
+                if self.video == path and subtitle and subtitle != self.subtitle_path:
+                    self.suggestion = subtitle
+                    self.suggest.setText(f"Usar {subtitle.name}".replace("&", "&&"))
+                    self._update_buttons()
+
+            # Sem resposta da pasta, só não há sugestão.
+            self.ctx.run_async(asyncio.to_thread(_beside, path), found, lambda _: None)
+
+    def _use_suggestion(self) -> None:
+        if self.suggestion:
+            self.open_files([self.suggestion])
+
+    def _read_subtitle(self, path: Path) -> None:
+        self.subtitle = self.subtitle_path = self.suggestion = None
+        self.subtitle_label.setText(f"Legenda: {path.name}")
+        self.read_status.show_message("Lendo a legenda…", "busy")
+        ticket = self._reading = object()
+
+        def done(subtitle: logic.Subtitle) -> None:
+            if self._reading is ticket:
+                self._reading = None
+                self._show_subtitle(path, subtitle)
+
+        def failed(error: Exception) -> None:
+            if self._reading is ticket:
+                self._reading = None
+                self._no_subtitle(_explain(error), "error")
+
+        self.ctx.run_async(asyncio.to_thread(logic.read_subtitle, path), done, failed)
+
+    def cancel_reading(self) -> None:
+        if self._reading is not None:
+            self._reading = None
+            self._no_subtitle("Leitura cancelada.")
+
+    def _no_subtitle(self, text: str, level: str = "") -> None:
+        self.subtitle_label.setText("Legenda: nenhuma. Pode ser .srt, .vtt, .ass ou .ssa.")
+        self.read_status.show_message(text, level)
+        self._update_buttons()
+
+    def _show_subtitle(self, path: Path, subtitle: logic.Subtitle) -> None:
+        self.subtitle, self.subtitle_path = subtitle, path
+        total = len(subtitle.cues)
+        self.subtitle_label.setText(
+            f"Legenda: {path.name}\n{_KINDS[subtitle.kind]}, {total} "
+            f"{'fala' if total == 1 else 'falas'}, texto em {subtitle.encoding}."
+        )
+        self.read_status.clear()
+        self._update_buttons()
+
+    # -- estado ---------------------------------------------------------------
+    def _busy(self) -> bool:
+        return self.task is not None
+
+    def _update_buttons(self) -> None:
+        self.stop_reading.setVisible(self._reading is not None)
+        self.suggest.setVisible(self.suggestion is not None and self._reading is None)
+
+    def shutdown(self) -> None:
+        self._reading = None
+
+
+if __name__ == "__main__":  # python -m queimar_legenda.ui
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    raise SystemExit(
+        run_page(BurnPage, StandaloneContext("queimar_legenda"), title="Queimar legenda no vídeo")
+    )
