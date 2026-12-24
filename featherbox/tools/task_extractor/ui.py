@@ -80,6 +80,7 @@ class TaskExtractorPage(ToolPage):
         self.table.verticalHeader().hide()
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setMinimumSectionSize(90)  # em tela estreita, rola em vez de espremer
         for column in (0, 4, _CHECK):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
         self.table.setWordWrap(True)
@@ -259,6 +260,8 @@ class TaskExtractorPage(ToolPage):
             text = f"Trecho da mensagem: “{task.source}”"
         else:
             text = "Origem não conferida: a IA não indicou um trecho que esteja na mensagem."
+        if task and task.issues:
+            text += f"\nConferir: {'; '.join(task.issues)}."
         self.source.setText(text)
         self.source.setVisible(bool(text))
         self.checked_button.setVisible(bool(self._tasks))

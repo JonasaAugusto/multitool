@@ -125,7 +125,7 @@ def highlighted(page):
 
 def test_selected_task_shows_and_highlights_its_source(five):
     five.table.setCurrentCell(0, 0)
-    assert "“Mande a nota para”" in five.source.text()
+    assert "“Mande a nota para”" in five.source.text() and "Conferir: " in five.source.text()
     assert highlighted(five) == ["Mande a nota para"]  # com emojis antes
     five.table.setCurrentCell(4, 1)
     assert highlighted(five) == ["E o logo?"]
