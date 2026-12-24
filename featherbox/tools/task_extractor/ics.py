@@ -68,6 +68,19 @@ def to_ics(tasks: Sequence[Task], *, now: datetime) -> tuple[bytes, tuple[Task, 
     return "".join(f"{_fold(line)}\r\n" for line in lines).encode("utf-8"), tuple(left_out)
 
 
+def report(tasks: Sequence[Task], left_out: Sequence[Task]) -> str:
+    """O que entrou, o que ficou de fora e quantos dos que entraram ainda pedem conferência."""
+    inside = [task for task in tasks if due_date(task.due)]
+    text = f"No calendário: {len(inside)} tarefa(s)."
+    if left_out:
+        names = "; ".join(task.title for task in left_out[:10])
+        more = f" e mais {len(left_out) - 10}" if len(left_out) > 10 else ""
+        text += f" Sem data, ficaram de fora {len(left_out)}: {names}{more}."
+    if doubts := sum(bool(task.issues) for task in inside):
+        text += f" Ainda por conferir no arquivo: {doubts}."
+    return text
+
+
 def _key(task: Task) -> str:
     return repr((task.title, task.priority, task.due, task.owner, task.details, task.source))
 

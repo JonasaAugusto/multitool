@@ -296,14 +296,19 @@ def locate(source: str, text: str) -> tuple[int, int] | None:
     return _Finder(source).find(text)
 
 
+def _priority_issue(text: str) -> str:
+    known = not text or text.lower() in (*PRIORITIES, "media")
+    return "" if known else f"prioridade “{text}” não reconhecida"
+
+
 def _read_task(item: dict[str, Any], today: date) -> Task:
     """Lê o que a IA mandou; o que veio errado fica na tarefa, com o problema em palavras."""
     issues = []
     title, priority = _clean(item.get("titulo")), _clean(item.get("prioridade"))
     if not title:
         issues.append("tarefa sem título")
-    if priority and priority.lower() not in (*PRIORITIES, "media"):
-        issues.append(f"prioridade “{priority}” não reconhecida")
+    if issue := _priority_issue(priority):
+        issues.append(issue)
     if item.get(_ALTERED):
         issues.append("a IA alterou um dado mascarado")
     due = _clean(item.get("prazo"))
@@ -448,6 +453,26 @@ _ABOUT = {"title": "tarefa sem título", "priority": "prioridade ", "due": ("pra
 
 def _is_about(issue: str, name: str) -> bool:
     return name in _ABOUT and issue.startswith(_ABOUT[name])
+
+
+def edit(task: Task, name: str, value: str, today: date) -> Task:
+    """A tarefa com um campo corrigido pelo usuário; só os problemas desse campo são refeitos."""
+    value = _clean(value)
+    if value == getattr(task, name):
+        return task
+    issue = ""
+    if name == "title" and not value:
+        value, issue = NO_TITLE, "tarefa sem título"
+    elif name == "priority":
+        value, issue = normalize_priority(value), _priority_issue(value)
+    elif name == "due":
+        issue = check_due(value, today)
+    kept = [item for item in task.issues if not _is_about(item, name)]
+    return replace(task, **{name: value}, issues=(*kept, *filter(None, [issue])))
+
+
+def day(value: date) -> str:
+    return f"{value:%d/%m/%Y} ({_WEEKDAYS[value.weekday()]})"
 
 
 def _merge(lists: Sequence[Sequence[Task]]) -> list[Task]:

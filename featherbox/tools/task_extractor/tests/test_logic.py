@@ -415,3 +415,20 @@ def test_tasks_on_the_border():
     # sem trecho não dá para saber; longe uma da outra, são duas
     assert logic.REPEATED in border([whole], [{"title": "Enviar o contrato"}])[1].issues
     assert border([whole], [whole | {"span": (50, 80)}])[1].issues == ()
+
+
+def test_editing_a_field_checks_only_that_field():
+    today = date(2026, 1, 5)
+    task = one("A", "inventado aqui", "sexta")
+    assert task.issues == ("prazo a confirmar", logic.NOT_FOUND)
+    assert logic.edit(task, "due", " 09/01/2026 ", today).issues == (logic.NOT_FOUND,)
+    assert "data inexistente" in logic.edit(task, "due", "2026-02-31", today).issues
+    assert logic.edit(task, "due", "", today).issues == (logic.NOT_FOUND,)
+    assert logic.edit(task, "owner", "Ana", today).issues == task.issues
+    assert logic.edit(task, "title", "A", today) is task
+    empty = logic.edit(task, "title", " ", today)
+    assert empty.title == logic.NO_TITLE and "tarefa sem título" in empty.issues
+    assert "tarefa sem título" not in logic.edit(empty, "title", "B", today).issues
+    urgent = logic.edit(task, "priority", "urgente", today)
+    assert urgent.priority == "média" and any("urgente" in issue for issue in urgent.issues)
+    assert logic.edit(urgent, "priority", "alta", today).issues == task.issues
