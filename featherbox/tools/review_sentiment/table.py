@@ -1,4 +1,4 @@
-"""Leitura de CSV, só com a biblioteca padrão."""
+"""Leitura e gravação de CSV, só com a biblioteca padrão."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 
-from .logic import InputError, show_number
+from .logic import UNCLASSIFIED, InputError, Report, show_number
 
 MAX_BYTES = 5_000_000
 MAX_ROWS = 20_000  # linhas do arquivo, contando as vazias
@@ -19,6 +19,7 @@ _DELIMITERS = ";,\t"
 _SAMPLE = 200  # linhas usadas para achar o separador
 _NAMES = {";": "ponto e vírgula", ",": "vírgula", "\t": "tabulação"}
 _NUMBER = re.compile(r"[+-]?\d+(?:[.,]\d+)*%?")
+_FORMULA = ("=", "+", "-", "@", "＝", "＋", "－", "＠")
 
 
 class TableError(InputError):
@@ -175,3 +176,58 @@ def _doubtful(names: tuple[str, ...]) -> bool:
         or not any(cells)
         or (len(cells) == 1 and len(cells[0].split()) > 3)
     )
+
+
+# -- gravação ------------------------------------------------------------------
+def write(report: Report, source: Selection | None = None) -> bytes:
+    """CSV para o Excel em português: UTF-8 com BOM e ponto e vírgula.
+
+    Com ``source``, todas as linhas e colunas do arquivo, na ordem, mais "sentimento" e "temas".
+    Sem ele: número, comentário, sentimento e temas. Célula que a planilha leria como fórmula
+    recebe um apóstrofo na frente; o resto do texto não muda.
+    """
+    themes: dict[int, dict[str, None]] = {}
+    for theme in (*report.positives, *report.negatives):
+        for number in theme.ids:
+            themes.setdefault(number, {})[theme.name] = None
+    found = [
+        (label or UNCLASSIFIED, " | ".join(themes.get(number, ())))
+        for number, label in enumerate(report.labels, 1)
+    ]
+    if source is None:
+        header = ["id", "comentario", "sentimento", "temas"]
+        rows = [
+            [str(number), review, *result]
+            for number, (review, result) in enumerate(zip(report.reviews, found, strict=True), 1)
+        ]
+    else:
+        if source.reviews != report.reviews:
+            raise ValueError("O relatório não é deste arquivo.")
+        columns = source.table.columns
+        names = [*(source.table.header or ())]
+        names += columns[len(names) :]
+        header = [*names, _unused("sentimento", columns), _unused("temas", columns)]
+        results = dict(zip(source.lines, found, strict=True))
+        rows = [
+            [*row, *[""] * (len(columns) - len(row)), *results.get(index, (UNCLASSIFIED, ""))]
+            for index, row in enumerate(source.table.rows)
+        ]
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
+    writer.writerows([_safe(cell) for cell in row] for row in (header, *rows))
+    return buffer.getvalue().encode("utf-8-sig", "replace")
+
+
+def _unused(name: str, columns: tuple[str, ...]) -> str:
+    taken = {column.casefold() for column in columns}
+    result, number = name, 2
+    while result in taken:
+        result, number = f"{name} {number}", number + 1
+    return result
+
+
+def _safe(cell: str) -> str:
+    """Um número com sinal fica como está: a planilha não o executa."""
+    if cell[:1] in ("\t", "\r", "\n") or cell.lstrip().startswith(_FORMULA):
+        return cell if _NUMBER.fullmatch(cell) else "'" + cell
+    return cell
