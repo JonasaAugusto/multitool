@@ -152,7 +152,7 @@ Pela linha de comando:
 python -m project_diagram.cli pasta meu-projeto --profundidade 2 --formato md --saida mapa.md
 python -m project_diagram.cli pasta-ia meu-projeto --sem clientes/ --ver-envio
 python -m project_diagram.cli pasta-ia meu-projeto --sem clientes/ --formato md --saida mapa.md
-python -m project_diagram.cli descricao descricao.txt --direcao TD --uso
+python -m project_diagram.cli descricao descricao.txt --direcao TD --uso --sim
 ```
 
 - `pasta` não usa IA nem rede. As opções são as da tela: `--direcao`, `--profundidade`, `--limite`,
@@ -160,7 +160,8 @@ python -m project_diagram.cli descricao descricao.txt --direcao TD --uso
 - `pasta-ia` envia os nomes à DeepSeek. `--sem` tira um nome, ou uma pasta com o que há dentro, e pode
   se repetir; um nome que não está na lista é erro, e nada sai. A conferência vai para o stderr.
 - `--ver-envio`, em `pasta-ia` e `descricao`, mostra o texto exato e sai sem enviar nem pedir chave.
-  Sem ele, o comando envia direto. `--sem-mascara` libera os dados pessoais, nunca os segredos.
+  Sem ele, o comando mostra o mesmo texto e pergunta antes de enviar. Em scripts, use `--sim`, que
+  envia sem perguntar; sem terminal e sem `--sim`, nada sai. `--sem-mascara` libera os dados pessoais, nunca os segredos.
 - `descricao` envia o texto do arquivo à DeepSeek, com a chave na variável de ambiente
   `DEEPSEEK_API_KEY`; o nome do arquivo não é enviado. `--modelo` troca o modelo e
   `DEEPSEEK_BASE_URL` muda o endereço da API.

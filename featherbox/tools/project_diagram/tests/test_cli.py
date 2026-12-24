@@ -107,7 +107,9 @@ def test_images_are_refused_with_the_reason(tmp_path, monkeypatch, client, capsy
 
 @pytest.mark.parametrize("args,direction", [([], "LR"), (["--direcao", "TD"], "TD")])
 def test_description(source, client, capsysbinary, args, direction):
-    assert cli.main(["descricao", source, "--modelo", "outro", "--uso", *args], client) == 0
+    assert (
+        cli.main(["descricao", source, "--modelo", "outro", "--uso", "--sim", *args], client) == 0
+    )
     out, err = capsysbinary.readouterr()
     graph = logic.parse_graph({**json.loads(REPLY), "direction": direction}).graph
     assert out.decode("utf-8") == logic.to_mermaid(graph)
@@ -119,7 +121,7 @@ def test_description(source, client, capsysbinary, args, direction):
 
 def test_description_from_standard_input_to_file(monkeypatch, tmp_path, client, capsys):
     target = tmp_path / "diagrama.md"
-    args = ["descricao", "-", "--formato", "md", "--saida", str(target)]
+    args = ["descricao", "-", "--sim", "--formato", "md", "--saida", str(target)]
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(TEXT.encode()), "cp1252"))
     assert cli.main(args, client) == 0
     assert target.read_bytes().startswith(b"## Arquitetura\n\n```mermaid\nflowchart LR\n")
@@ -140,7 +142,9 @@ def test_description_errors(tmp_path, source, client, capsys):
     assert not client.calls
     target = tmp_path / "d.mmd"
     for reply, expected in (("{}", "formato de um diagrama"), ("x", "JSON válido")):
-        assert cli.main(["descricao", source, "--saida", str(target)], ChatOnly(reply)) == 1
+        assert (
+            cli.main(["descricao", source, "--sim", "--saida", str(target)], ChatOnly(reply)) == 1
+        )
         assert expected in capsys.readouterr().err and not target.exists()
 
 
@@ -178,7 +182,7 @@ def test_names_preview_sends_nothing_and_needs_no_key(tmp_path, capsys):
 def test_names_are_sent_and_the_answer_is_checked(tmp_path, capsys):
     root = _project(tmp_path / "Cliente Sigiloso")
     client = _names_reply("src/", "inventado/")
-    args = ["pasta-ia", str(root), "--sem", "outro/", "--formato", "md", "--uso"]
+    args = ["pasta-ia", str(root), "--sem", "outro/", "--formato", "md", "--uso", "--sim"]
     assert cli.main([*args, "--direcao", "LR", "--modelo", "outro-modelo"], client) == 0
     out, err = capsys.readouterr()
     assert len(client.calls) == 1 and client.calls[0][1] == "outro-modelo"
@@ -205,6 +209,41 @@ def test_names_errors_send_nothing(tmp_path, capsys):
     with pytest.raises(SystemExit) as stop:
         cli.main(["pasta-ia", str(root), "--sem-gitignore"], client)
     assert stop.value.code == 2
+
+
+class Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+@pytest.mark.parametrize("mode", ["pasta-ia", "descricao"])
+@pytest.mark.parametrize("typed,sent", [("s\n", 1), ("SIM\n", 1), ("n\n", 0), ("\n", 0), ("", 0)])
+def test_sending_asks_first(tmp_path, monkeypatch, source, capsys, mode, typed, sent):
+    root = _project(tmp_path / "Cliente Sigiloso")
+    client = _names_reply("src/")
+    monkeypatch.setattr(sys, "stdin", Terminal(typed))
+    code = cli.main([mode, str(root) if mode == "pasta-ia" else source], client)
+    out, err = capsys.readouterr()
+    assert len(client.calls) == sent and code == (0 if sent else 1) and bool(out) == bool(sent)
+    assert "[s/N]" in err and "Sigiloso" not in err
+    assert ('"src/main.py"' if mode == "pasta-ia" else TEXT) in err
+    if sent:  # o que foi mostrado é o que saiu
+        assert client.calls[0][0][1]["content"] in err
+    else:
+        assert "nada foi enviado" in err
+
+
+@pytest.mark.parametrize("mode", ["pasta-ia", "descricao"])
+def test_without_a_person_only_the_explicit_option_sends(
+    tmp_path, monkeypatch, source, capsys, mode
+):
+    target = str(_project(tmp_path / "proj")) if mode == "pasta-ia" else source
+    client = _names_reply("src/")
+    monkeypatch.setattr(sys, "stdin", io.StringIO("s\n"))  # um "s" vindo de um arquivo não vale
+    assert cli.main([mode, target], client) == 1
+    assert "--sim" in capsys.readouterr().err and not client.calls
+    assert cli.main([mode, target, "--sim"], client) == 0
+    assert "[s/N]" not in capsys.readouterr().err and len(client.calls) == 1
 
 
 def test_description_preview_is_masked(tmp_path, client, capsys):

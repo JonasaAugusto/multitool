@@ -37,6 +37,38 @@ def _format(value: str) -> str:
     return value
 
 
+def _add_yes(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--sim",
+        action="store_true",
+        help="envia sem mostrar a prévia nem perguntar; para uso em scripts",
+    )
+
+
+def _confirm(args: argparse.Namespace, request: logic.Request) -> None:
+    """Mostra no stderr o texto exato e só volta se a pessoa disser sim."""
+    if args.sim:
+        return
+    if not sys.stdin.isatty():
+        raise logic.DiagramError(
+            "não há quem confirme o envio, e nada foi enviado. Confira com --ver-envio e use --sim."
+        )
+    sending = request.sending()
+    masked = ", ".join(f"{kind} {count}" for kind, count in sending.masked.items()) or "nenhum"
+    print(
+        f"Texto que será enviado:\n{sending.text}\n\nMascarados: {masked}. Nomes de pessoas e "
+        "endereços não são reconhecidos: confira.\n"
+        f"Tokens de entrada: cerca de {sending.tokens} (estimativa); a resposta é cobrada à parte. "
+        "As instruções enviadas junto aparecem com --ver-envio.\n"
+        "Enviar à DeepSeek? [s/N] ",
+        end="",
+        file=sys.stderr,
+        flush=True,
+    )
+    if sys.stdin.readline().strip().lower() not in ("s", "sim"):
+        raise logic.DiagramError("envio não confirmado; nada foi enviado.")
+
+
 def _add_result(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--formato",
@@ -109,6 +141,7 @@ def _parser() -> argparse.ArgumentParser:
     names.add_argument("--sem-arquivos", action="store_true", help="envia só os nomes das pastas")
     add_ai(names, "os nomes das pastas e dos arquivos")
     add_preview(names)
+    _add_yes(names)
     _add_result(names)
 
     text = modes.add_parser(
@@ -122,6 +155,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     add_ai(text, "os textos da descrição")
     add_preview(text)
+    _add_yes(text)
     _add_result(text)
     return parser
 
@@ -161,7 +195,10 @@ def _from_names(args: argparse.Namespace, client: AIClient | None) -> _Result | 
         _warn(listing.warnings)
         show_sending(request.sending())
         return None
-    answer = asyncio.run(arrange.arrange(client_or_env(client), args.modelo, request, args.direcao))
+    client = client_or_env(client)  # sem chave, nem pergunta
+    _warn(listing.warnings)
+    _confirm(args, request)
+    answer = asyncio.run(arrange.arrange(client, args.modelo, request, args.direcao))
     if args.uso:
         show_usage(answer.usage, answer.model)
     _warn(answer.warnings)
@@ -175,7 +212,9 @@ def _from_text(args: argparse.Namespace, client: AIClient | None) -> _Result | N
     if args.ver_envio:
         show_sending(request.sending())
         return None
-    answer = asyncio.run(logic.describe(client_or_env(client), args.modelo, request, args.direcao))
+    client = client_or_env(client)  # sem chave, nem pergunta
+    _confirm(args, request)
+    answer = asyncio.run(logic.describe(client, args.modelo, request, args.direcao))
     if args.uso:
         show_usage(answer.usage, answer.model)
     _warn(answer.warnings)
