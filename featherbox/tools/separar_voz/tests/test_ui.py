@@ -21,6 +21,7 @@ from PySide6.QtCore import QTime
 from PySide6.QtWidgets import QApplication, QLabel
 
 from featherbox_kit import media
+from featherbox_kit.qt import dialogs
 from featherbox_kit.qt.host import StandaloneContext
 
 from .. import audio, catalog, logic, ui
@@ -173,6 +174,34 @@ def held(monkeypatch):
         return calls
 
     return hold
+
+
+@pytest.fixture
+def separated(loaded, loop):
+    """A tela com a música inteira separada."""
+    try_excerpt(loop, loaded)
+    loaded.whole_button.click()
+    finish(loop, loaded)
+    return loaded
+
+
+@pytest.fixture
+def output(tmp_path, monkeypatch):
+    """A pasta escolhida ao salvar; ``fake_save`` grava sem o ffmpeg."""
+    folder = tmp_path / "saida"
+    folder.mkdir()
+    monkeypatch.setattr(dialogs, "ask_directory", lambda *_: str(folder))
+    monkeypatch.setattr(dialogs, "confirm", lambda *_: pytest.fail("perguntou sem motivo"))
+
+    def fake_save(_song, _vocals, voice, rest, format, *, excerpt, on_progress, cancel):
+        assert not excerpt
+        voice.write_text(f"voz {format}")
+        rest.write_text(f"instrumental {format}")
+        on_progress(1.0)
+        return ("Aviso da gravação.",)
+
+    monkeypatch.setattr(audio, "save", fake_save)
+    return folder
 
 
 def finish(loop, page):
@@ -537,3 +566,100 @@ def test_windows_plays_without_blocking(monkeypatch):
     ui._play(Path("a.wav"))
     ui._stop_playing()
     assert calls == [("a.wav", 7), (None, 0)]
+
+
+# -- gravação ------------------------------------------------------------------
+VOICE, REST = "Canção - voz.wav", "Canção - instrumental.wav"
+
+
+def contents(folder):
+    return {path.name: path.read_text() for path in folder.iterdir()}
+
+
+def test_saves_both_tracks_with_the_names_shown_before(separated, loop, output, song):
+    original = song.read_bytes()
+    assert VOICE in separated.names_label.text() and REST in separated.names_label.text()
+    separated.save_button.click()
+    finish(loop, separated)
+    assert contents(output) == {VOICE: "voz wav", REST: "instrumental wav"}
+    message = separated.saving.message.text()
+    assert str(output) in message and "Aviso da gravação." in message and test_logic.NOTE in message
+    separated.format.setCurrentIndex(separated.format.findData("flac"))
+    assert "Canção - voz.flac" in separated.names_label.text()
+    separated.save_button.click()
+    finish(loop, separated)
+    assert contents(output)["Canção - voz.flac"] == "voz flac"
+    assert song.read_bytes() == original
+
+
+def test_an_excerpt_cannot_be_saved(loaded, loop, output):
+    assert (
+        loaded.save_button.text() == "Salvar as duas faixas" and not loaded.save_button.isEnabled()
+    )
+    try_excerpt(loop, loaded)
+    assert loaded.save_button.text() == "Para salvar, separe a música inteira"
+    assert not loaded.save_button.isEnabled() and loaded.names_label.isHidden()
+    loaded.save()
+    assert loaded.job is None and not contents(output)
+
+
+def test_asks_before_replacing(separated, loop, output, monkeypatch):
+    (output / REST).write_text("de antes")
+    questions, answers = [], [False, True]
+
+    def confirm(_parent, _title, text, _action):
+        questions.append(text)
+        return answers.pop(0)
+
+    monkeypatch.setattr(dialogs, "confirm", confirm)
+    separated.save()
+    assert separated.job is None and contents(output) == {REST: "de antes"}
+    separated.save()
+    finish(loop, separated)
+    assert contents(output) == {VOICE: "voz wav", REST: "instrumental wav"}
+    assert REST in questions[0] and VOICE not in questions[0]
+
+
+def test_never_writes_over_the_original(separated, loop, output, monkeypatch):
+    (output / VOICE).write_text("a música")
+    separated.info = media.Info(output / VOICE, "wav", 0.0, 1.0, 1, (stream(2),))
+    monkeypatch.setattr(audio, "names", lambda *_: (VOICE, REST))
+    separated.save()
+    assert separated.job is None and "original nunca" in separated.saving.message.text()
+    assert contents(output) == {VOICE: "a música"}
+
+
+def test_giving_up_on_the_folder_saves_nothing(separated, monkeypatch):
+    monkeypatch.setattr(dialogs, "ask_directory", lambda *_: "")
+    separated.save()
+    assert separated.job is None and separated.saving.message.isHidden()
+
+
+def test_tells_which_track_was_saved_when_the_second_fails(separated, loop, output, monkeypatch):
+    save = audio.save
+
+    def intruder(*arguments, **options):
+        (output / REST).write_text("chegou depois")  # outro programa, durante a gravação
+        return save(*arguments, **options)
+
+    monkeypatch.setattr(audio, "save", intruder)
+    separated.save()
+    finish(loop, separated)
+    assert f"A voz foi salva em {VOICE}, mas o instrumental não" in separated.saving.message.text()
+    assert contents(output) == {VOICE: "voz wav", REST: "chegou depois"}
+    assert separated.save_button.isEnabled()  # dá para tentar em outra pasta
+
+
+def test_cancelling_the_recording_leaves_nothing(separated, loop, output, monkeypatch):
+    def slow(_song, _vocals, voice, _rest, _format, *, cancel, **_options):
+        voice.write_text("pela metade")
+        assert cancel.wait(20)
+        raise audio.Cancelled("Operação cancelada.")
+
+    monkeypatch.setattr(audio, "save", slow)
+    separated.save()
+    wait(loop, lambda: list(output.iterdir()))
+    separated.saving.cancel_button.click()
+    finish(loop, separated)
+    assert not list(output.iterdir()) and separated.saving.message.text().startswith("Cancelado")
+    assert separated.save_button.isEnabled()

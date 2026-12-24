@@ -28,6 +28,7 @@ from featherbox_kit.qt.widgets import (
     StatusLabel,
     ToolPage,
     button,
+    dialogs,
     muted,
     row,
 )
@@ -260,6 +261,17 @@ class SeparationPage(ToolPage):
         card.body.addLayout(row(*self.listen_buttons.values(), self.stop_button))
         self.sound_message = StatusLabel()
         card.body.addWidget(self.sound_message)
+        self.format = QComboBox()
+        self.format.setAccessibleName("Formato das faixas")
+        for name, kind in audio.FORMATS.items():
+            self.format.addItem(kind.title, name)
+        self.format.currentIndexChanged.connect(self._update)
+        self.save_button = button("", "primary", "save")
+        self.save_button.clicked.connect(self.save)
+        card.body.addLayout(row(self.save_button, self.format))
+        self.names_label = muted("")
+        card.body.addWidget(self.names_label)
+        self.saving = _Progress(card, "gravação", self.cancel)
         card.body.addWidget(
             muted(
                 "A música e as faixas ficam numa pasta temporária, apagada ao trocar de arquivo ou "
@@ -276,6 +288,7 @@ class SeparationPage(ToolPage):
         self._drop_result()
         self._estimates.clear()
         self.separation.message.clear()
+        self.saving.message.clear()
         self.info = None
         self.file_label.setText(path.name)
         self.file_status.show_message("Lendo o arquivo…", "busy")
@@ -433,6 +446,54 @@ class SeparationPage(ToolPage):
         if not event.spontaneous():  # outra ferramenta foi aberta; minimizar não conta
             self.stop_sound()
 
+    # -- gravação -------------------------------------------------------------
+    def _names(self) -> tuple[str, str]:
+        return audio.names(self.info.path.stem, self.format.currentData())
+
+    def save(self) -> None:
+        """Pergunta a pasta e grava as duas faixas direto nela."""
+        result = self._current()
+        if self.job is not None or result is None or result.start is not None:
+            return
+        source, message = self.info.path, self.saving.message
+        chosen = dialogs.ask_directory(self, str(source.parent))
+        if not chosen:
+            return
+        message.clear()
+        voice, instrumental = (Path(chosen) / name for name in self._names())
+        existing = [path.name for path in (voice, instrumental) if path.exists()]
+        try:
+            logic.check_outputs(source, voice, instrumental, replace=bool(existing))
+        except (logic.SeparationError, FileError, OSError) as error:
+            message.show_message(_explain(error), "error")
+            return
+        if existing and not dialogs.confirm(
+            self, "Trocar arquivos", "Já existe na pasta:\n" + "\n".join(existing), "Trocar"
+        ):
+            return
+        job, kind = _Job("Salvando as faixas", self.saving), self.format.currentData()
+
+        async def work() -> audio.Saved:
+            with result.in_use():
+                return await _in_thread(
+                    job.cancel,
+                    logic.save,
+                    result.separated,
+                    voice,
+                    instrumental,
+                    format=kind,
+                    replace=bool(existing),
+                    status=job.status,
+                    cancel=job.cancel,
+                )
+
+        def done(saved: audio.Saved) -> None:
+            text = f"Salvo em {voice.parent}:\n{saved.vocals.name}\n{saved.instrumental.name}"
+            message.show_message("\n".join([text, *saved.notes]), "ok")
+            self.ctx.notify(self.ctx.manifest.name, "A voz e o instrumental foram salvos.")
+
+        self._begin(job, work(), done)
+
     # -- trabalho -------------------------------------------------------------
     def _begin(
         self,
@@ -473,6 +534,8 @@ class SeparationPage(ToolPage):
         self._update()
         if focused:
             choices = (self.listen_buttons["musica"], self.whole_button, self.test_button)
+            if job.progress is self.saving:
+                choices = (self.save_button,)
             next((choice for choice in choices if choice.isEnabled()), self.drop).setFocus()
 
     def cancel(self) -> None:
@@ -564,6 +627,17 @@ class SeparationPage(ToolPage):
             control.setEnabled(current is not None)
         self.stop_button.setVisible(_can_play())
         self.stop_button.setEnabled(self._request is not None)
+        whole = current is not None and current.start is None
+        self.save_button.setText(
+            "Para salvar, separe a música inteira"
+            if current is not None and not whole
+            else "Salvar as duas faixas"
+        )
+        self.save_button.setEnabled(free and whole)
+        self.format.setEnabled(free)
+        self.names_label.setVisible(whole)
+        if whole:
+            self.names_label.setText("Serão criados:\n" + "\n".join(self._names()))
         if self.model_card is not None:
             self.model_card.remove_button.setEnabled(free)
         if free:
