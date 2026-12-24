@@ -8,6 +8,8 @@ from pathlib import Path
 from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import QApplication
 
+from . import theme_images
+
 
 @dataclass(frozen=True)
 class Palette:
@@ -93,6 +95,9 @@ _PALETTES = {
     ),
 }
 
+# Caixa de seleção desabilitada: discreta, mas com 3:1 sobre o fundo dos quatro temas.
+_DISABLED = "#858585"
+
 _current = _PALETTES[("fluent", "dark")]
 
 
@@ -142,6 +147,38 @@ def _common_qss(p: Palette) -> str:
     """
 
 
+def _fluent_boxes(p: Palette) -> str:
+    """Caixas de seleção. O Fusion tira a borda da cor do fundo, e num cartão ela some."""
+    glyph = "dark" if QColor(p.accent_text).lightness() < 128 else "light"
+
+    def every(states: str, items: bool = True) -> str:
+        kinds = ["QCheckBox", "QGroupBox", *(["QAbstractItemView"] if items else [])]
+        return ", ".join(f"{kind}::indicator{states}" for kind in kinds)
+
+    return f"""
+    {every("")} {{
+        width: 14px; height: 14px; border: 1px solid {p.muted}; border-radius: 3px;
+        background: {p.input};
+    }}
+    {every(":checked")}, {every(":indeterminate")} {{
+        background: {p.accent}; border-color: {p.accent};
+    }}
+    {every(":checked")} {{ image: url(:/featherbox/check-{glyph}.svg); }}
+    {every(":indeterminate")} {{ image: url(:/featherbox/partial-{glyph}.svg); }}
+    /* A linha do título é mais baixa que a caixa de 16 pixels, que sairia cortada. */
+    QGroupBox::indicator {{ width: 12px; height: 12px; margin-top: 1px; }}
+    QCheckBox::indicator:focus {{
+        width: 12px; height: 12px; border: 2px solid {p.accent};
+    }}
+    QCheckBox::indicator:checked:focus, QCheckBox::indicator:indeterminate:focus {{
+        border-color: {p.text};
+    }}
+    QAbstractItemView::indicator:selected {{ border-color: {p.accent_text}; }}
+    {every(":disabled")} {{ border-color: {_DISABLED}; background: transparent; }}
+    {every(":checked:disabled")}, {every(":indeterminate:disabled")} {{ background: {_DISABLED}; }}
+    """
+
+
 def _fluent_qss(p: Palette) -> str:
     return f"""
     QWidget {{ color: {p.text}; font-size: 13px; }}
@@ -179,7 +216,7 @@ def _fluent_qss(p: Palette) -> str:
     QMenu::item {{ padding: 6px 22px; }}
     QMenu::item:selected {{ background: {p.accent}; color: {p.accent_text}; }}
     QHeaderView::section {{ background: {p.card}; border: none; padding: 6px; }}
-    QCheckBox::indicator, QRadioButton::indicator {{ width: 16px; height: 16px; }}
+    QRadioButton::indicator {{ width: 16px; height: 16px; }}
     QScrollBar:vertical {{ background: transparent; width: 10px; }}
     QScrollBar::handle:vertical {{ background: {p.border}; border-radius: 4px; min-height: 30px; }}
     QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
@@ -192,12 +229,45 @@ def _fluent_qss(p: Palette) -> str:
 
 
 def _material_extra_qss(p: Palette) -> str:
+    # Linha selecionada numa janela sem foco: o qt-material usa a cor comum sobre o fundo tingido.
+    selected = "".join(
+        f"QTableView::indicator:enabled:{state}:selected "
+        f"{{ image: url(icon:/primary/checkbox_{state}_invert.svg); }}\n"
+        for state in ("unchecked", "checked", "indeterminate")
+    )
     return f"""
+    {selected}
     QPushButton[role="primary"] {{ background: {p.accent}; color: {p.accent_text}; }}
     QPushButton[role="danger"] {{ color: {p.danger}; border-color: {p.danger}; }}
     QLineEdit, QSpinBox, QComboBox {{ color: {p.text}; }}
     QPlainTextEdit, QTextEdit {{ color: {p.text}; }}
+    QGroupBox::indicator {{ width: 28px; height: 28px; }}
     """
+
+
+def _write_material_boxes(folder: Path, p: Palette) -> None:
+    """Redesenha as caixas de seleção que o qt-material acabou de gerar.
+
+    As dele têm traço fora da grade de pixels e, desabilitadas, quase a cor do fundo.
+    """
+    marks = {
+        "unchecked": "",
+        "checked": '<path fill="{0}" d="M9 9h10v10H9z"/>',
+        "indeterminate": '<path fill="{0}" d="M9 19V9h10z"/>',
+    }
+    # "_invert" é a da linha selecionada, que tem o fundo tingido.
+    colors = (
+        ("primary", "", p.accent),
+        ("primary", "_invert", p.text),
+        ("disabled", "", _DISABLED),
+    )
+    for state, mark in marks.items():
+        for kind, suffix, color in colors:
+            body = '<rect x="5" y="5" width="18" height="18" rx="2" fill="none" stroke="{0}" '
+            body = (body + 'stroke-width="2"/>' + mark).format(color)
+            (folder / kind / f"checkbox_{state}{suffix}.svg").write_text(
+                f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28">{body}</svg>', "utf-8"
+            )
 
 
 def _qt_palette(p: Palette) -> QPalette:
@@ -237,6 +307,7 @@ def apply_theme(app: QApplication, style: str, mode: str, cache_dir: Path) -> Pa
             invert_secondary=mode == "light",
             parent=str(cache_dir.resolve()),
         )
+        _write_material_boxes(cache_dir, p)
         app.setPalette(_qt_palette(p))
         app.setStyleSheet(app.styleSheet() + _common_qss(p) + _material_extra_qss(p))
     else:
@@ -246,5 +317,6 @@ def apply_theme(app: QApplication, style: str, mode: str, cache_dir: Path) -> Pa
         font.setPixelSize(13)
         app.setFont(font)
         app.setPalette(_qt_palette(p))
-        app.setStyleSheet(_fluent_qss(p) + _common_qss(p))
+        theme_images.register()
+        app.setStyleSheet(_fluent_qss(p) + _fluent_boxes(p) + _common_qss(p))
     return p
