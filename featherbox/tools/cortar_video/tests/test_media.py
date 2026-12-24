@@ -359,3 +359,16 @@ def test_sound_only_file(tmp_path):
     ffmpeg("-f", "lavfi", "-i", "sine=d=1", tmp_path / "a.wav")
     with pytest.raises(logic.CutError, match="não tem vídeo"):
         logic.open_source(tmp_path / "a.wav")
+
+
+def test_the_check_has_real_progress(videos, tmp_path):
+    seen = []
+
+    class Watcher(logic.Status):
+        def __setattr__(self, name, value):
+            super().__setattr__(name, value)
+            if name == "fraction" and self.stage == "Conferindo":
+                seen.append(value)
+
+    cut(videos("mp4"), tmp_path / "a.mp4", status=Watcher())
+    assert seen == sorted(seen) and seen[0] == 0 and seen[-1] == 1

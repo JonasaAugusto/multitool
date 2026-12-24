@@ -330,8 +330,7 @@ def _copy_cut(
                 raise CutError(f"{error} Se continuar, use o corte exato.") from error
             subtitles = False
             notes = ("As legendas ficaram de fora: este formato não permite copiá-las.",)
-    _progress(status, "Conferindo")
-    _check(source, plan, partial, subtitles, tools, cancel)
+    _check(source, plan, partial, subtitles, tools, _progress(status, "Conferindo"), cancel)
     return notes
 
 
@@ -380,6 +379,7 @@ def _check(
     partial: Path,
     subtitles: bool,
     tools: media.Tools,
+    update: Callable[[float], None],
     cancel: threading.Event | None,
 ) -> None:
     """Recusa a saída que não tenha exatamente a imagem do trecho, ou que tenha som de fora dele.
@@ -397,7 +397,10 @@ def _check(
 
     maps = _maps(subtitles)
     until = ("-to", f"{plan.end + 1:.6f}")
-    original = _content(tools, source.info.path, maps, until, source.info.start, cancel)
+    length = min(plan.end + 1, source.info.duration)  # esta leitura é quase toda a espera
+    original = _content(
+        tools, source.info.path, maps, until, source.info.start, cancel, length, update
+    )
     # Sem isto, o que uma lista de edição esconde ficaria de fora também da conferência.
     everything = ("-ignore_editlist", "1") if "mp4" in info.container else ()
     result = _content(tools, partial, maps, everything, 0.0, cancel)
@@ -438,6 +441,8 @@ def _content(
     before: Sequence[str],
     origin: float,
     cancel: threading.Event | None,
+    total: float = 0.0,
+    update: Callable[[float], None] | None = None,
 ) -> list[list[_Packet]]:
     """Instante e resumo criptográfico de cada pacote, por faixa, na ordem do arquivo."""
     with tempfile.TemporaryDirectory(prefix="corte-", ignore_cleanup_errors=True) as folder:
@@ -450,6 +455,8 @@ def _content(
                 *("-c", "copy", "-copyinkf", "-copyts", "-avoid_negative_ts", "disabled"),
                 *("-f", "framehash", "-hash", "sha256", str(listing)),
             ],
+            total=total,
+            on_progress=update,
             cancel=cancel,
         )
         bases: dict[int, float] = {}
