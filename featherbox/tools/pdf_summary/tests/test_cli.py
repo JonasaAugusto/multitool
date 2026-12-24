@@ -1,4 +1,5 @@
 import io
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -8,11 +9,13 @@ import pytest
 
 from featherbox_kit.ai import Usage
 
-from .. import cli, digest, logic, spending
+from .. import cli, digest, logic, pages, spending
 from .test_blocks import make_document
 from .test_digest import FACTS, Scripted, honest
 from .test_fetch import PUBLIC, respond
 from .test_logic import ChatOnly, make_pdf
+from .test_ocr import FakeOcr
+from .test_pages import SCAN, lines, pdf
 
 PACKAGE = cli.__name__.rpartition(".")[0]
 ROOT = Path(__file__).parents[PACKAGE.count(".") + 2]
@@ -100,7 +103,10 @@ def test_internal_addresses_are_refused(url, client, capsys):
 
 def test_only_text_needs_no_key(source, client, monkeypatch, capsysbinary):
     assert cli.main([source, "--so-texto"]) == 0
-    assert capsysbinary.readouterr() == (b"Conteudo do documento de teste\n", b"")
+    assert capsysbinary.readouterr() == (
+        "--- Página 1 ---\nConteudo do documento de teste\n".encode(),
+        b"",
+    )
     data = io.BytesIO("ação\x1b[31m".encode())
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(data, "cp1252"))
     assert cli.main(["-", "--so-texto"], client) == 0
@@ -163,7 +169,14 @@ def test_bad_reply(source, capsys):
 
 
 def test_usage_errors_and_help(source, capsys):
-    for args in ([], [source, "--url", "site.test"]):
+    wrong = (
+        [],
+        [source, "--url", "site.test"],
+        [source, "--paginas", "2"],
+        [source, "--pergunta", "x", "--juntar"],
+        [source, "--so-texto", "--pergunta", "x"],
+    )
+    for args in wrong:
         with pytest.raises(SystemExit) as stop:
             cli.main(args)
         assert stop.value.code == 2
@@ -229,3 +242,86 @@ def test_interrupted_keeps_what_arrived(five, source, capsys):
     assert cli.main([source, "--sim"], client) == 1
     out, err = capsys.readouterr()
     assert out.count("## Página") == 2 and "Cancelado" in err and len(client.calls) == 3
+
+
+def test_ocr_reads_the_scans_and_without_it_they_are_named(tmp_path, client, monkeypatch, capsys):
+    file = tmp_path / "misto.pdf"
+    file.write_bytes(pdf(lines("Capa"), SCAN, SCAN))
+    ocr = FakeOcr()
+    read = pages.read_scans
+    monkeypatch.setattr(pages, "read_scans", lambda *a, **k: read(*a, **k, extract=ocr))
+    assert cli.main([str(file), "--so-texto"]) == 0
+    out, err = capsys.readouterr()
+    assert "--- Página 3 (digitalizada, sem reconhecimento) ---" in out
+    assert "ainda sem reconhecimento: 2 a 3" in err and "--ocr" in err and not ocr.calls
+    assert cli.main([str(file), "--so-texto", "--ocr", "--paginas", "1,3"]) == 0
+    out, err = capsys.readouterr()
+    assert ocr.calls == [[3]] and "Página 2" not in out
+    assert "--- Página 3 (reconhecida por OCR) ---\nTexto da folha 3" in out
+    assert cli.main([str(file), "--ocr", "--sim"], client) == 0
+    assert "Texto da folha 2" in sent_texts(client)[0]
+    assert "Texto reconhecido de imagem" in capsys.readouterr().err
+
+
+def answered(text):
+    good = {"texto": "São 12 dias.", "citacoes": [{"pagina": 2, "trecho": FACTS[1]}]}
+    return json.dumps({"encontrado": True, "afirmacoes": [good, {"texto": "Há multa."}]})
+
+
+def test_question_with_page_and_quote(five, source, capsys):
+    client = Scripted(answered)
+    args = [source, "--pergunta", "Qual o prazo?", "--paginas", "2,4-5"]
+    assert cli.main([*args, "--ver-envio"]) == 0
+    out, err = capsys.readouterr()
+    assert FACTS[1] in out and FACTS[0] not in out and "páginas 2, 4 a 5" in err
+    assert "Custo máximo" in err and not client.calls
+    assert cli.main([*args, "--sim", "--uso"], client) == 0
+    out, err = capsys.readouterr()
+    assert out.startswith("# Qual o prazo?\n") and f"página 2: “{FACTS[1]}”" in out
+    assert "- Há multa.\n  - Aviso: sem trecho que comprove" in out
+    assert "Tokens: entrada 10" in err and len(client.calls) == 1
+    assert cli.main([*args[:2], "Prazo?", "--paginas", "9", "--sim"], client) == 1
+    assert "não tem a página 9" in capsys.readouterr().err and len(client.calls) == 1
+
+
+def joining(text):
+    if "Junte as partes" not in text:
+        return honest(text)
+    return json.dumps({"titulo": "Contrato", "resumo": "Tudo junto.", "pontos": []})
+
+
+def test_joining_is_one_more_confirmed_request(five, source, monkeypatch, capsys):
+    client = Scripted(joining)
+    monkeypatch.setattr(sys, "stdin", Terminal("s\nn\n"))
+    assert cli.main([source, "--juntar"], client) == 0
+    out, err = capsys.readouterr()
+    assert len(client.calls) == 5 and err.count("Enviar à DeepSeek?") == 2
+    assert "não foram juntadas" in err and "Resumo único" not in out and out.count("## Pág") == 5
+    monkeypatch.setattr(sys, "stdin", Terminal("s\ns\n"))
+    assert cli.main([source, "--juntar"], client) == 0
+    out, err = capsys.readouterr()
+    assert len(client.calls) == 11 and "## Resumo único" in out
+    assert client.calls[10][1]["content"] in err
+
+
+def test_failed_joining_keeps_the_parts(five, source, capsys):
+    client = Scripted(lambda text: "ruim" if "Junte as partes" in text else honest(text))
+    assert cli.main([source, "--juntar", "--sim"], client) == 1
+    out, err = capsys.readouterr()
+    assert out.count("## Página") == 5 and "não foram juntadas" in err
+
+
+def test_progress_file_asks_only_for_what_is_missing(five, source, tmp_path, capsys):
+    saved = tmp_path / "andamento.json"
+    args = [source, "--sim", "--andamento", str(saved)]
+    client = Scripted(lambda text: "ruim" if "cláusula 3 " in text else honest(text))
+    assert cli.main(args, client) == 1 and len(client.calls) == 5
+    client = Scripted(honest)
+    capsys.readouterr()
+    assert cli.main([*args, "--ver-envio"]) == 0
+    assert FACTS[2] in (out := capsys.readouterr().out) and FACTS[0] not in out
+    assert cli.main(args, client) == 0 and len(client.calls) == 1
+    assert capsys.readouterr().out.count("## Página") == 5
+    assert cli.main(args, client) == 0 and len(client.calls) == 1  # nada a pedir
+    assert cli.main([*args, "--foco", "multas"], client) == 1
+    assert "outro foco" in capsys.readouterr().err and len(client.calls) == 1
