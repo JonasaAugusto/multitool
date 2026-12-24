@@ -25,6 +25,7 @@ from featherbox.ui.branding import app_icon
 from featherbox.ui.home import HomePage
 from featherbox.ui.login import LoginPage
 from featherbox.ui.sidebar import Sidebar
+from featherbox_kit.handoff import FileOffer, HandoffError
 
 _SESSION = "session_active"
 
@@ -77,6 +78,7 @@ class MainWindow(QMainWindow):
             services.hub.signals_changed.subscribe(
                 lambda: self.sidebar.set_signals(services.hub.signals)
             ),
+            services.set_file_delivery(self._deliver_file),
         ]
         self.refresh_trash_count()
         self.open_home()
@@ -166,6 +168,37 @@ class MainWindow(QMainWindow):
                 # A ferramenta já está aberta; só a pré-configuração falhou.
                 logger.exception("Falha ao pré-configurar a ferramenta {}", tool_id)
         return page
+
+    def _deliver_file(self, tool_id: str, offer: FileOffer) -> None:
+        """Abre a ferramenta e entrega o arquivo. Se não der certo, volta à tela anterior."""
+        name = self.app.registry.get(tool_id).name
+        previous = self.stack.currentWidget()
+        try:
+            page = self.open_tool(tool_id)
+            area = self.pages.get(f"tool:{tool_id}")
+            if area is None or area.widget() is not page:  # veio a página de erro
+                raise HandoffError(f"Não foi possível abrir “{name}”.")
+            if not hasattr(page, "receive_file"):
+                raise HandoffError(f"“{name}” não recebe arquivos.")
+            page.receive_file(offer)
+        except HandoffError:
+            self._go_back(previous)
+            raise
+        except Exception as error:
+            # Só o tipo: a mensagem do erro pode trazer o caminho do arquivo.
+            logger.error("A ferramenta {} não recebeu o arquivo: {}", tool_id, type(error).__name__)
+            self._go_back(previous)
+            raise HandoffError(f"“{name}” não conseguiu receber o arquivo.") from None
+
+    def _go_back(self, previous: QWidget) -> None:
+        current = self.stack.currentWidget()
+        self.stack.setCurrentWidget(previous)
+        if current is not previous and current not in self.pages.values():
+            self.stack.removeWidget(current)  # página de erro, que ninguém mais vai ver
+            current.deleteLater()
+        for key, area in self.pages.items():
+            if area is previous:
+                self.sidebar.set_current(key)
 
     def _create_tool(self, tool_id: str) -> QWidget:
         page_class = self.app.registry.page_class(tool_id)

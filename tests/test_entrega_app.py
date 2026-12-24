@@ -6,10 +6,13 @@ import sys
 import uuid
 
 import pytest
+from loguru import logger
 
 from featherbox import export
 from featherbox.core.manifest import ManifestError, load_manifest
 from featherbox.core.registry import ToolRegistry
+from featherbox.services.backup import AutoBackup, BackupManager
+from featherbox.ui.main_window import MainWindow
 from featherbox_kit.handoff import FileOffer, HandoffError
 
 
@@ -166,3 +169,128 @@ def test_released_origin_sends_nothing(make_app, sound):
     ctx.release()
     assert not ctx.can_send("audio")
     ctx.send_file("audio", sound, "som.m4a")
+
+
+# --- Janela --------------------------------------------------------------------------------------
+
+REFUSES = PAGE.replace(
+    "        self.offers.append(offer)\n",
+    '        raise HandoffError("Termine o trabalho atual primeiro.")\n',
+).replace("from PySide6", "from featherbox_kit.handoff import HandoffError\nfrom PySide6")
+BREAKS = PAGE.replace(
+    "        self.offers.append(offer)\n",
+    '        raise RuntimeError(f"falhou com {offer.path} {offer.name}")\n',
+)
+NO_METHOD = PAGE.replace("def receive_file", "def other")
+FAILS_TO_OPEN = PAGE.replace("        self.ctx = ctx\n", '        raise RuntimeError("interno")\n')
+FAILS_TO_SHOW = PAGE + '\n    def on_show(self):\n        raise RuntimeError("interno")\n'
+
+
+@pytest.fixture
+def make_window(qtbot, make_app):
+    created = []
+
+    def factory(page, origin=PAGE):
+        services = make_app(origem=("", origin), destino=(accepts(), page))
+        window = MainWindow(services, AutoBackup(BackupManager(services)))
+        window.allow_close = True
+        qtbot.addWidget(window)
+        created.append(window)
+        return window
+
+    yield factory
+    for window in created:
+        window.shutdown()
+
+
+@pytest.fixture
+def log():
+    lines = []
+    # Mesmas opções de core/log.py; só o nível é mais detalhado.
+    options = {"level": "TRACE", "backtrace": False, "diagnose": False}
+    sink = logger.add(lambda line: lines.append(str(line)), **options)
+    yield lines
+    logger.remove(sink)
+
+
+def shown(window):
+    """Chave da tela à vista."""
+    current = window.stack.currentWidget()
+    return next((key for key, area in window.pages.items() if area is current), None)
+
+
+def test_receiver_opens_with_the_file_and_starts_nothing(make_window, sound, tmp_path, log):
+    window = make_window(PAGE)
+    origin = window.open_tool("origem")
+    assert origin.ctx.can_send("audio")
+    assert not [name for name in imported(window.app) if ".destino" in name]
+
+    before = sorted(tmp_path.rglob("*.m4a"))
+    origin.ctx.send_file("audio", sound, f"{SECRET}.m4a")
+
+    assert shown(window) == "tool:destino"
+    page = window.pages["tool:destino"].widget()
+    assert page.offers == [FileOffer("audio", sound, f"{SECRET}.m4a")]
+    assert not window.app.running_tasks() and not window.app.trash.count_pending()
+    assert sorted(tmp_path.rglob("*.m4a")) == before and sound.read_bytes() == b"som"
+    assert not [p for p in window.app.paths.temp.rglob("*") if p.is_file()]
+    assert SECRET not in "".join(log)
+
+
+def test_open_receiver_keeps_its_page(make_window, sound):
+    window = make_window(PAGE)
+    page = window.open_tool("destino")
+    page.work = "texto que o usuário digitou"
+    window.open_tool("origem").ctx.send_file("audio", sound, "som.m4a")
+    assert window.pages["tool:destino"].widget() is page
+    assert page.work == "texto que o usuário digitou" and len(page.offers) == 1
+
+
+def test_refusal_returns_to_the_origin_and_keeps_the_work(make_window, sound):
+    window = make_window(REFUSES)
+    busy = window.open_tool("destino")
+    origin = window.open_tool("origem")
+    with pytest.raises(HandoffError, match="Termine o trabalho atual primeiro"):
+        origin.ctx.send_file("audio", sound, "som.m4a")
+    assert shown(window) == "tool:origem"
+    assert window.pages["tool:origem"].widget() is origin
+    assert window.pages["tool:destino"].widget() is busy and busy.work == "em andamento"
+
+
+@pytest.mark.parametrize("page", [BREAKS, NO_METHOD, FAILS_TO_OPEN, FAILS_TO_SHOW])
+def test_broken_receiver_does_not_disturb_the_origin(make_window, sound, log, page):
+    window = make_window(page)
+    origin = window.open_tool("origem")
+    for _ in range(2):
+        with pytest.raises(HandoffError) as caught:
+            origin.ctx.send_file("audio", sound, f"{SECRET}.m4a")
+        assert "Nome de destino" in str(caught.value)
+        assert "interno" not in str(caught.value) and SECRET not in str(caught.value)
+        assert shown(window) == "tool:origem"
+        assert window.stack.count() == len(window.pages)  # nenhuma página de erro sobrou
+    assert SECRET not in "".join(log)
+
+
+def test_missing_file_does_not_open_the_receiver(make_window, sound):
+    window = make_window(PAGE)
+    origin = window.open_tool("origem")
+    sound.unlink()
+    with pytest.raises(HandoffError):
+        origin.ctx.send_file("audio", sound, "som.m4a")
+    assert shown(window) == "tool:origem" and "tool:destino" not in window.pages
+
+
+def test_origin_closed_by_a_restore_sends_nothing(make_window, sound):
+    window = make_window(PAGE)
+    ctx = window.open_tool("origem").ctx
+    window.open_home()
+    window.reload_pages()
+    ctx.send_file("audio", sound, "som.m4a")
+    assert "tool:destino" not in window.pages
+
+
+def test_closed_window_receives_nothing(make_window):
+    window = make_window(PAGE)
+    ctx = window.open_tool("origem").ctx
+    window.shutdown()
+    assert not ctx.can_send("audio")
