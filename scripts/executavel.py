@@ -1,0 +1,347 @@
+"""Abre o executável longe da tela do usuário e vigia o que ele faz. Só Windows, sem dependências.
+
+O programa roda em outra área de trabalho do Windows, criada aqui e nunca mostrada, com pastas de
+dados novas e sem as chaves do ambiente. Ele e tudo o que abrir ficam presos a um grupo de
+processos que termina junto com este script: nenhum outro processo do computador é encerrado.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import re
+import subprocess
+import sys
+import time
+import uuid
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from ctypes import wintypes
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+INTERVAL = 0.02  # segundos entre as amostras do vigia
+
+_REMOVED = re.compile(
+    r"^(PYTHON.*|VIRTUAL_ENV.*|FEATHERBOX_.*|DEEPSEEK_.*|GOOGLE_.*|QT_.*|HF_.*"
+    r"|.*(KEY|TOKEN|SECRET|PASSW|SENHA|CREDENTIAL).*)$"
+)
+_CONSOLES = {"ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS"}  # clássico e Terminal
+_DIALOG = "#32770"  # caixa do próprio Windows: é como o executável mostra um erro fatal
+
+
+class RunError(Exception):
+    """O programa não foi aberto, ou precisou ser encerrado na hora."""
+
+
+# -- pastas e ambiente ---------------------------------------------------------
+def real_data_dirs() -> list[Path]:
+    """Onde podem estar os dados do usuário. Só monta os caminhos; não olha o que há neles."""
+    found = [Path.home() / "AppData" / "Local" / "Featherbox"]
+    if os.environ.get("LOCALAPPDATA"):
+        found.append(Path(os.environ["LOCALAPPDATA"]) / "Featherbox")
+    if os.environ.get("FEATHERBOX_DATA_DIR"):
+        found.append(Path(os.environ["FEATHERBOX_DATA_DIR"]))
+    if sys.platform == "win32":  # vale mesmo que LOCALAPPDATA já esteja desviado
+        buffer = ctypes.create_unicode_buffer(wintypes.MAX_PATH)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 0x1C, None, 0, buffer) == 0:
+            found.append(Path(buffer.value) / "Featherbox")
+    return [path.resolve() for path in found]
+
+
+def refuse_real_data(folder: Path) -> None:
+    folder = folder.resolve()
+    for real in real_data_dirs():
+        if folder.is_relative_to(real) or real.is_relative_to(folder):
+            raise RunError(f"A pasta {folder} alcança os dados do usuário. Nada foi aberto.")
+
+
+def refuse_env_file(command: Sequence[str]) -> None:
+    for item in command:
+        if Path(item).is_file() and (Path(item).parent / ".env").exists():
+            raise RunError(f"Há um .env ao lado de {Path(item).name}. Nada foi aberto.")
+
+
+def isolated_environment(folder: Path, extra: Mapping[str, str] | None = None) -> dict[str, str]:
+    """O ambiente atual sem chaves e com todas as pastas de dados dentro de ``folder``."""
+    env = {name: value for name, value in os.environ.items() if not _REMOVED.match(name.upper())}
+    places = {
+        "FEATHERBOX_DATA_DIR": "dados",
+        "LOCALAPPDATA": "local",
+        "APPDATA": "roaming",
+        "TEMP": "temp",
+        "TMP": "temp",
+        "HF_HOME": "hf",
+    }
+    for name, place in places.items():
+        path = folder / place
+        refuse_real_data(path)
+        path.mkdir(parents=True, exist_ok=True)
+        env[name] = str(path)
+    return env | dict(extra or {})
+
+
+# -- Windows -------------------------------------------------------------------
+class _Startup(ctypes.Structure):  # STARTUPINFOW
+    _fields_ = [
+        ("cb", wintypes.DWORD),
+        ("reserved", wintypes.LPWSTR),
+        ("desktop", wintypes.LPWSTR),
+        ("title", wintypes.LPWSTR),
+        *((name, wintypes.DWORD) for name in ("x", "y", "width", "height", "columns", "lines")),
+        ("fill", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("show", wintypes.WORD),
+        ("reserved_size", wintypes.WORD),
+        ("reserved_data", ctypes.c_void_p),
+        *((name, wintypes.HANDLE) for name in ("stdin", "stdout", "stderr")),
+    ]
+
+
+class _Process(ctypes.Structure):  # PROCESS_INFORMATION
+    _fields_ = [
+        ("process", wintypes.HANDLE),
+        ("thread", wintypes.HANDLE),
+        ("pid", wintypes.DWORD),
+        ("tid", wintypes.DWORD),
+    ]
+
+
+class _JobLimits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    _fields_ = [
+        ("times", ctypes.c_int64 * 2),
+        ("flags", ctypes.c_uint32),
+        ("working_set", ctypes.c_size_t * 2),
+        ("active", ctypes.c_uint32),
+        ("affinity", ctypes.c_size_t),
+        ("priority", ctypes.c_uint32 * 2),
+        ("counters", ctypes.c_uint64 * 6),
+        ("memory", ctypes.c_size_t * 4),
+    ]
+
+
+class _JobCount(ctypes.Structure):  # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+    _fields_ = [
+        ("times", ctypes.c_int64 * 4),
+        *((name, wintypes.DWORD) for name in ("faults", "total", "active", "terminated")),
+    ]
+
+
+class _JobList(ctypes.Structure):  # JOBOBJECT_BASIC_PROCESS_ID_LIST
+    _fields_ = [
+        ("assigned", wintypes.DWORD),
+        ("listed", wintypes.DWORD),
+        ("pids", ctypes.c_size_t * 1024),
+    ]
+
+
+if sys.platform == "win32":
+    _kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    _user = ctypes.WinDLL("user32", use_last_error=True)
+    _EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    _H, _D, _P, _B = wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.BOOL
+    _S = wintypes.LPCWSTR
+    for _library, _name, _result, *_arguments in (
+        (_kernel, "CreateProcessW", _B, _S, _P, _P, _P, _B, _D, _P, _S, _P, _P),
+        (_kernel, "CreateJobObjectW", _H, _P, _S),
+        (_kernel, "SetInformationJobObject", _B, _H, ctypes.c_int, _P, _D),
+        (_kernel, "QueryInformationJobObject", _B, _H, ctypes.c_int, _P, _D, _P),
+        (_kernel, "AssignProcessToJobObject", _B, _H, _H),
+        (_kernel, "TerminateJobObject", _B, _H, wintypes.UINT),
+        (_kernel, "TerminateProcess", _B, _H, wintypes.UINT),
+        (_kernel, "ResumeThread", _D, _H),
+        (_kernel, "WaitForSingleObject", _D, _H, _D),
+        (_kernel, "GetExitCodeProcess", _B, _H, _P),
+        (_kernel, "OpenProcess", _H, _D, _B, _D),
+        (_kernel, "QueryFullProcessImageNameW", _B, _H, _D, _P, _P),
+        (_kernel, "CloseHandle", _B, _H),
+        (_kernel, "GetCurrentThreadId", _D),
+        (_user, "CreateDesktopW", _H, _S, _P, _P, _D, _D, _P),
+        (_user, "CloseDesktop", _B, _H),
+        (_user, "GetThreadDesktop", _H, _D),
+        (_user, "GetProcessWindowStation", _H),
+        (_user, "GetUserObjectInformationW", _B, _H, ctypes.c_int, _P, _D, _P),
+        (_user, "EnumDesktopWindows", _B, _H, _EnumProc, wintypes.LPARAM),
+        (_user, "IsWindowVisible", _B, wintypes.HWND),
+        (_user, "GetWindowThreadProcessId", _D, wintypes.HWND, _P),
+        (_user, "GetClassNameW", ctypes.c_int, wintypes.HWND, _P, ctypes.c_int),
+        (_user, "InternalGetWindowText", ctypes.c_int, wintypes.HWND, _P, ctypes.c_int),
+    ):
+        _function = getattr(_library, _name)
+        _function.restype, _function.argtypes = _result, _arguments
+
+
+def _check(result: Any, action: str) -> Any:
+    if not result:
+        raise RunError(f"O Windows não deixou {action} (erro {ctypes.get_last_error()}).")
+    return result
+
+
+def _station_name() -> str:
+    buffer = ctypes.create_unicode_buffer(256)
+    station = _user.GetProcessWindowStation()
+    _check(
+        _user.GetUserObjectInformationW(station, 2, buffer, ctypes.sizeof(buffer), None),
+        "ler a estação de janelas",
+    )
+    return buffer.value
+
+
+def current_desktop() -> Any:
+    """A área de trabalho deste script: quando ele roda na sessão do usuário, é a tela dele."""
+    return _user.GetThreadDesktop(_kernel.GetCurrentThreadId())
+
+
+def visible_windows(desktop: Any) -> list[tuple[int, int]]:
+    """(janela, processo) de cada janela visível de primeiro nível da área de trabalho."""
+    found: list[tuple[int, int]] = []
+
+    @_EnumProc
+    def add(window: int, _: int) -> bool:
+        if _user.IsWindowVisible(window):
+            pid = wintypes.DWORD()
+            _user.GetWindowThreadProcessId(window, ctypes.byref(pid))
+            found.append((window, pid.value))
+        return True
+
+    _user.EnumDesktopWindows(desktop, add, 0)
+    return found
+
+
+def _window_text(function: str, window: int) -> str:
+    buffer = ctypes.create_unicode_buffer(256)
+    getattr(_user, function)(window, buffer, len(buffer))
+    return buffer.value
+
+
+def _process_name(pid: int) -> str:
+    handle = _kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return "?"
+    try:
+        buffer, size = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
+        found = _kernel.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size))
+        return Path(buffer.value).name if found else "?"
+    finally:
+        _kernel.CloseHandle(handle)
+
+
+def _new_job() -> Any:
+    job = _check(_kernel.CreateJobObjectW(None, None), "criar o grupo de processos")
+    # KILL_ON_JOB_CLOSE, sem permissão de saída do grupo.
+    limits = _JobLimits(flags=0x2000)
+    # Sem ler nem gravar a área de transferência, que é comum a todas as áreas de trabalho, sem
+    # trocar de área, mudar o vídeo ou os ajustes do sistema, nem encerrar a sessão.
+    screen = wintypes.DWORD(0x2 | 0x4 | 0x8 | 0x10 | 0x40 | 0x80)
+    for kind, value in ((9, limits), (4, screen)):
+        if not _kernel.SetInformationJobObject(
+            job, kind, ctypes.byref(value), ctypes.sizeof(value)
+        ):
+            error = ctypes.get_last_error()
+            _kernel.CloseHandle(job)
+            raise RunError(f"O Windows não deixou limitar o grupo de processos (erro {error}).")
+    return job
+
+
+@dataclass
+class Running:
+    """O programa aberto. ``desktop`` é a área de trabalho criada só para ele."""
+
+    pid: int
+    process: Any
+    job: Any
+    desktop: Any
+    started: float
+
+    def alive(self) -> bool:
+        return _kernel.WaitForSingleObject(self.process, 0) != 0
+
+    def exit_code(self) -> int | None:
+        code = wintypes.DWORD()
+        _kernel.GetExitCodeProcess(self.process, ctypes.byref(code))
+        return None if self.alive() else ctypes.c_int32(code.value).value
+
+    def pids(self) -> list[int]:
+        data = _JobList()
+        _kernel.QueryInformationJobObject(
+            self.job, 3, ctypes.byref(data), ctypes.sizeof(data), None
+        )
+        return list(data.pids[: data.listed])
+
+    def total(self) -> int:
+        """Quantos processos já existiram, inclusive os que o vigia não chegou a ver."""
+        data = _JobCount()
+        _kernel.QueryInformationJobObject(
+            self.job, 1, ctypes.byref(data), ctypes.sizeof(data), None
+        )
+        return data.total
+
+    def end(self) -> None:
+        """Encerra o que ainda estiver no grupo, e só isso."""
+        _kernel.TerminateJobObject(self.job, 1)
+        deadline = time.monotonic() + 5
+        while self.pids() and time.monotonic() < deadline:
+            time.sleep(INTERVAL)
+        _kernel.WaitForSingleObject(self.process, 5000)  # sai da lista pouco antes de acabar
+
+
+@contextmanager
+def opened(command: Sequence[str], env: Mapping[str, str], cwd: Path) -> Iterator[Running]:
+    """Abre o programa em outra área de trabalho; na saída, encerra o que ele deixou."""
+    if sys.platform != "win32":
+        raise RunError("Só funciona no Windows.")
+    data = env.get("FEATHERBOX_DATA_DIR")
+    if not data:
+        raise RunError("Falta a pasta de dados de teste. Nada foi aberto.")
+    refuse_real_data(Path(data))
+    refuse_env_file(command)
+
+    name = f"featherbox-{uuid.uuid4().hex[:12]}"
+    desktop = _check(
+        _user.CreateDesktopW(name, None, None, 0, 0x10000000, None),  # GENERIC_ALL
+        "criar a área de trabalho separada",
+    )
+    job = info = None
+    try:
+        job = _new_job()
+        startup = _Startup(cb=ctypes.sizeof(_Startup), desktop=f"{_station_name()}\\{name}")
+        startup.flags = 0x80  # STARTF_FORCEOFFFEEDBACK: não mexe no cursor do usuário
+        block = "".join(f"{key}={env[key]}\0" for key in sorted(env, key=str.upper)) + "\0"
+        started = time.perf_counter()
+        info = _Process()
+        # Um programa que quebre não pode abrir a caixa de erro do Windows; os filhos herdam isto.
+        previous = _kernel.SetErrorMode(0x1 | 0x2)
+        try:
+            created = _kernel.CreateProcessW(
+                str(command[0]),
+                ctypes.create_unicode_buffer(subprocess.list2cmdline([str(c) for c in command])),
+                None,
+                None,
+                False,
+                0x4 | 0x400 | 0x8000000,  # suspenso, ambiente em Unicode, sem console
+                ctypes.create_unicode_buffer(block),
+                str(cwd),
+                ctypes.byref(startup),
+                ctypes.byref(info),
+            )
+            error = ctypes.get_last_error()
+        finally:
+            _kernel.SetErrorMode(previous)
+        if not created:
+            raise RunError(f"O Windows não abriu {Path(command[0]).name} (erro {error}).")
+        if not _kernel.AssignProcessToJobObject(job, info.process):
+            error = ctypes.get_last_error()
+            _kernel.TerminateProcess(info.process, 1)  # ainda suspenso: não chegou a rodar
+            raise RunError(f"O Windows não deixou prender o programa ao grupo (erro {error}).")
+        running = Running(info.pid, info.process, job, desktop, started)
+        try:
+            _kernel.ResumeThread(info.thread)
+            yield running
+        finally:
+            running.end()
+    finally:
+        for handle in (info and info.thread, info and info.process, job):
+            if handle:
+                _kernel.CloseHandle(handle)
+        _user.CloseDesktop(desktop)
