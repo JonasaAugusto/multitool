@@ -7,12 +7,16 @@ o seu aceite.
 
 - **Dependências:** `httpx` (BSD), em `requirements.txt`, usada só pelo cliente da DeepSeek.
 - **Entrada:** texto e objetivo (opcional; sem ele o registro atual é mantido).
-- **Saída (`output_type`):** `texto` (texto corrigido editável e lista de mudanças)
+- **Saída (`output_type`):** `texto` (texto corrigido editável e lista de mudanças, que você aceita ou
+  rejeita uma a uma)
 - **IA:** DeepSeek, modelo Flash (`ai_model` no `tool.toml`). Requer chave em Configurações ou
   `DEEPSEEK_API_KEY` no `.env`.
 - **Parâmetros pré-configuráveis:** `texto`, `objetivo`. Preencher parâmetros nunca envia nada.
-- **Privacidade:** texto e objetivo só são enviados ao clicar em “Corrigir”; nada é guardado. O
-  conteúdo colado é delimitado e tratado como dado, não como instrução (isso reduz, mas não elimina,
+- **Privacidade:** “Corrigir” mostra o texto exato que sairia; só “Enviar agora” envia, uma vez. Nada
+  é guardado. E-mail, CPF, telefone, senha e outros formatos conhecidos são trocados por marcadores
+  antes do envio e voltam ao texto corrigido. Nomes, endereços e o que não tem formato conhecido
+  **não** são reconhecidos: leia a prévia. A caixa de máscara libera os dados pessoais, nunca as
+  senhas e chaves reconhecidas. O conteúdo colado é delimitado e tratado como dado, não como instrução (isso reduz, mas não elimina,
   o risco de injeção de prompt). A resposta é validada e exibida como texto puro.
 - **Limites:** 12.000 caracteres e 5.000 linhas por envio.
 
@@ -25,18 +29,29 @@ motivos, e estas mudanças ficam fora do texto, com aviso:
   repetida em seguida) e resposta cortada no meio;
 - palavra trocada por outra bem diferente, palavra acrescentada e parágrafo novo;
 - número, data, valor, código como “B12”, link, e-mail, nome de arquivo e trecho de código;
-- negação que sai ou entra (não, nunca, sem, nem…);
+- negação que sai ou entra (não, nunca, sem, nem…) e palavra trocada pela contrária, como “legal” por
+  “ilegal” ou “aprovada” por “reprovada”;
+- dado mascarado que a IA apagou. Marcador que ela inventou ou alterou é descartado, com aviso;
 - palavra com inicial maiúscula trocada, que pode ser um nome;
 - trecho que mudou de lugar e quebra de linha que surgiu ou sumiu;
 - as demais trocas de uma linha reescrita, para não misturar as duas versões.
 
 Texto que encolhe mais de 10% ou cresce mais de 30% também gera aviso.
 
-**Limites.** A comparação não julga o sentido. Troca por palavra parecida entra no texto e aparece só
-na lista: “aprovada” por “reprovada”, “casa” por “caso”, “avô” por “avó”. O mesmo vale para
-pontuação, artigos e palavras de até três letras trocadas. Espaços no fim da linha mudam sem aparecer
-na lista. No sentido contrário, correções certas podem esperar: “Houveram” por “Houve” no começo da
-frase parece troca de nome. Leia a lista antes de usar o texto.
+Na tela, essas mudanças vêm marcadas com “Confira” e começam fora do texto. “Aceitar todas” não as
+inclui; para aceitá-las em bloco há outro botão, que pede confirmação e diz quantas são. A tela só diz
+“Concluído” quando não há aviso nem mudança por decidir. Se você editar o texto à mão, ela pergunta
+antes de refazê-lo. Mudança só de espaço no fim da linha já entra e aparece à parte, no botão “Ver”.
+
+**Limites.** A comparação não julga o sentido. Os contrários vêm de uma lista fixa e de prefixos (des-,
+in-, im-, ir-…): outros escapam. Troca por palavra parecida entra no texto e aparece só na lista: “casa”
+por “caso”, “avô” por “avó”. O mesmo vale para pontuação, artigos e preposições. Em Markdown, dois
+espaços no fim da linha são quebra de linha, e a IA pode tirá-los.
+
+No sentido contrário, correções certas podem esperar. Em 40 correções comuns escritas depois de as
+regras ficarem prontas, 11 pediram decisão: palavra retirada (“há dois anos atrás”), ordem mudada (“Me
+empresta”) e palavra no começo da frase que parece nome (“Quizeram”). Leia a lista antes de usar o
+texto.
 
 ## Usar em outro projeto
 
@@ -92,6 +107,9 @@ O segundo argumento de `correct` é o nome do modelo; `None` usa o padrão do cl
 grande demais levanta `InputError`, antes de qualquer envio. `Change.risk` diz por que a mudança
 espera decisão e fica vazio se ela já entrou em `result.text`.
 
+`preview(request)` devolve o que será enviado, a partir das mesmas mensagens; mostre-o antes de chamar
+`correct`. `prepare(..., personal=False)` libera os dados pessoais, mas não as senhas reconhecidas.
+
 Para usar a DeepSeek, troque `MinhaIA()` pelo cliente que acompanha o kit. O texto sai do
 computador:
 
@@ -106,11 +124,13 @@ result = await correct(client, None, request)
 Pela linha de comando, com a DeepSeek e a chave na variável de ambiente `DEEPSEEK_API_KEY`:
 
 ```text
+python -m proofreader.cli texto.md --ver-envio
 python -m proofreader.cli texto.md --objetivo "mensagem formal" --mudancas --uso
 python -m proofreader.cli - --saida corrigido.md < texto.md
 ```
 
-A saída padrão traz só o texto, com as mudanças sem risco; avisos, mudanças, tokens e erros vão para
+`--ver-envio` mostra o que sairia, já mascarado, e termina sem enviar nem pedir chave; `--sem-mascara`
+libera os dados pessoais. Nos outros casos, a saída padrão traz só o texto, com as mudanças sem risco; avisos, mudanças, tokens e erros vão para
 o stderr. Os avisos aparecem sempre; a lista, com `--mudancas`. `--aceitar-tudo` usa a resposta da IA
 inteira, mesmo com perda, e mantém os avisos. Um arquivo existente só é trocado com `--substituir`, e
 o original nunca é o destino. `DEEPSEEK_BASE_URL` muda o endereço da API.
