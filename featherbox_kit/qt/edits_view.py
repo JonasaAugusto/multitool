@@ -6,8 +6,9 @@ Uso típico na tela::
     self.edits.changed.connect(self._compose)   # refaz o texto com self.edits.accepted()
     self.edits.set_rows([EditRow("houveram", "houve", "Concordância")])
 
-A lista só guarda a escolha: quem monta o texto é a ferramenta. Mudança que precisa de decisão entra
-com ``risky=True, accepted=False``: aparece com a palavra "Confira" e fora do texto até ser marcada.
+A lista só guarda a escolha: quem monta o texto é a ferramenta. Mudança com ``risky=True`` aparece com
+a palavra "Confira" e começa fora do texto. "Aceitar todas" não a inclui: ela entra marcada uma a uma,
+ou pelo botão que diz quantas são.
 """
 
 from __future__ import annotations
@@ -40,11 +41,17 @@ _CHECKED, _UNCHECKED = Qt.CheckState.Checked, Qt.CheckState.Unchecked
 
 @dataclass(frozen=True)
 class EditRow:
+    """Sem dizer ``accepted``, a mudança começa aceita, a não ser que seja ``risky``."""
+
     before: str
     after: str
     note: str = ""
-    accepted: bool = True
+    accepted: bool | None = None  # depois de criada, é sempre True ou False
     risky: bool = False
+
+    def __post_init__(self) -> None:
+        if self.accepted is None:
+            object.__setattr__(self, "accepted", not self.risky)
 
 
 def visible(text: str) -> str:
@@ -83,7 +90,7 @@ def _tip(text: str) -> str:
 
 
 def _label_use(item: QTableWidgetItem) -> None:
-    # No tema claro o contorno da caixa vazia quase não aparece: a palavra diz o estado.
+    # A palavra diz o estado a quem não distingue a caixa.
     item.setText("Sim" if item.checkState() == _CHECKED else "Não")
 
 
@@ -131,6 +138,8 @@ class EditsView(QWidget):
         self.count = StatusLabel()
         self.accept_button = button("Aceitar todas")
         self.accept_button.clicked.connect(self.accept_all)
+        self.risky_button = button("")
+        self.risky_button.clicked.connect(self.accept_risky)
         self.reject_button = button("Rejeitar todas")
         self.reject_button.clicked.connect(self.reject_all)
 
@@ -141,6 +150,7 @@ class EditsView(QWidget):
         layout.addWidget(self.table, 1)
         layout.addWidget(self.detail)
         layout.addLayout(row(self.accept_button, self.reject_button))
+        layout.addLayout(row(self.risky_button))
         self.set_rows(())
 
     def set_rows(self, rows: Sequence[EditRow]) -> None:
@@ -163,6 +173,16 @@ class EditsView(QWidget):
             self.table.blockSignals(False)
         self.accept_button.setEnabled(bool(self._rows))
         self.reject_button.setEnabled(bool(self._rows))
+        risky = sum(edit.risky for edit in self._rows)
+        self.accept_button.setText(
+            "Aceitar todas, menos as de conferir" if risky else "Aceitar todas"
+        )
+        self.risky_button.setText(
+            f"Aceitar também as {risky} de conferir"
+            if risky > 1
+            else "Aceitar também a de conferir"
+        )
+        self.risky_button.setVisible(bool(risky))
         self._show_detail(self.table.currentRow())
         self._show_count()
 
@@ -170,8 +190,12 @@ class EditsView(QWidget):
         return [index for index in range(len(self._rows)) if self._is_accepted(index)]
 
     def accept_all(self) -> None:
-        """Marca todas, inclusive as que pedem conferência."""
-        self._set_all(_CHECKED)
+        """Marca todas, menos as que pedem conferência, que ficam como estão."""
+        self._set_all(_CHECKED, risky=False)
+
+    def accept_risky(self) -> None:
+        """Marca só as que pedem conferência."""
+        self._set_all(_CHECKED, risky=True)
 
     def reject_all(self) -> None:
         self._set_all(_UNCHECKED)
@@ -218,9 +242,12 @@ class EditsView(QWidget):
     def _is_accepted(self, index: int) -> bool:
         return self.table.item(index, _USE).checkState() == _CHECKED
 
-    def _set_all(self, state: Qt.CheckState) -> None:
+    def _set_all(self, state: Qt.CheckState, risky: bool | None = None) -> None:
+        """``risky`` limita às que pedem conferência (True) ou às outras (False)."""
         self.table.blockSignals(True)
-        for index in range(len(self._rows)):
+        for index, edit in enumerate(self._rows):
+            if risky is not None and edit.risky != risky:
+                continue
             item = self.table.item(index, _USE)
             item.setCheckState(state)
             _label_use(item)

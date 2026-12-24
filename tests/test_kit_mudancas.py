@@ -13,7 +13,7 @@ from featherbox_kit.qt.edits_view import EditRow, EditsView, visible
 
 ROWS = [
     EditRow("houveram", "houve", "Concordância"),
-    EditRow("10/01", "10/02", "Número alterado", accepted=False, risky=True),
+    EditRow("10/01", "10/02", "Número alterado", risky=True),
     EditRow("", ","),
 ]
 USE, BEFORE, AFTER, NOTE = range(4)
@@ -72,12 +72,34 @@ def test_mouse_toggles_once(view, qtbot):
     assert view.emitted == [[2]] and cell(view, 0, USE) == "Não"
 
 
-def test_all_at_once_emits_once(view):
-    view.accept_button.click()
-    assert view.emitted == [[0, 1, 2]]
-    assert WARN not in view.count.text() and view.count.property("level") == ""
+def test_risky_starts_out_unless_told_otherwise():
+    assert EditRow("a", "b").accepted is True
+    assert EditRow("a", "b", risky=True).accepted is False
+    assert EditRow("a", "b", accepted=True, risky=True).accepted is True  # escolha já feita
+    assert EditRow("a", "b", accepted=False).accepted is False
+
+
+def test_accept_all_leaves_out_what_needs_checking(view):
     view.reject_button.click()
-    assert view.emitted == [[0, 1, 2], []] and f"{WARN}: 1" in view.count.text()
+    assert view.accept_button.text() == "Aceitar todas, menos as de conferir"
+    view.accept_button.click()
+    assert view.emitted == [[], [0, 2]] and f"{WARN}: 1" in view.count.text()
+    assert cell(view, 1, USE) == "Não"
+
+
+def test_risky_ones_have_their_own_button(view):
+    view.table.setCurrentCell(0, USE)
+    view.reject_button.click()
+    assert view.risky_button.text() == "Aceitar também a de conferir"
+    view.risky_button.click()
+    assert view.emitted == [[], [1]]
+    assert WARN not in view.count.text() and view.count.property("level") == ""
+    view.accept_button.click()  # não desfaz a decisão já tomada
+    assert view.emitted[-1] == [0, 1, 2]
+    view.set_rows([EditRow("a", "b", risky=True)] * 2)
+    assert view.risky_button.text() == "Aceitar também as 2 de conferir"
+    view.set_rows([EditRow("a", "b")])
+    assert view.risky_button.isHidden() and view.accept_button.text() == "Aceitar todas"
 
 
 def test_new_rows_replace_the_list_without_a_signal(view):
@@ -148,7 +170,8 @@ def test_thousands_of_rows(view):
     assert time.perf_counter() - started < 2
     started = time.perf_counter()
     view.accept_all()
+    view.accept_risky()
     view.table.setCurrentCell(4999, USE)
     QApplication.processEvents()
     assert time.perf_counter() - started < 2
-    assert len(view.accepted()) == 5000 and len(view.emitted) == 1
+    assert len(view.accepted()) == 5000 and len(view.emitted) == 2
