@@ -143,7 +143,11 @@ def target_size(size: tuple[int, int], options: Options) -> tuple[int, int]:
     return result
 
 
-def _open(path: Path):
+def open_image(path: Path, *, around: int = 0):
+    """Abre dentro dos limites, já na orientação do EXIF: (imagem, formato, perfil de cor).
+
+    Com ``around``, uma foto JPEG é lida reduzida, com cada lado de pelo menos esse tamanho.
+    """
     from PIL import Image, ImageOps
 
     name = Path(path).name
@@ -156,6 +160,8 @@ def _open(path: Path):
             if source.format in ("GIF", "PNG", "WEBP") and getattr(source, "n_frames", 1) > 1:
                 raise ImageError(f"{name}: imagens animadas não são suportadas.")
             kind = source.format
+            if around:
+                source.draft("RGB", (around, around))
             icc = source.info.get("icc_profile") if source.mode in ("RGB", "RGBA") else None
             image = ImageOps.exif_transpose(source)
             alpha = image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info
@@ -201,7 +207,7 @@ def _text_stamp(text: str, color: str, target_width: int):
 
 
 def load_logo(path: Path):
-    image, _, _ = _open(path)
+    image, _, _ = open_image(path)
     return image.convert("RGBA")
 
 
@@ -255,7 +261,7 @@ def process(path: Path, options: Options, logo: Any = None) -> tuple[str, bytes]
     if options.logo and logo is None:
         logo = load_logo(options.logo)
     path = Path(path)
-    image, kind, icc = _open(path)
+    image, kind, icc = open_image(path)
     try:
         box = crop_box(image.size, options)
         if box != (0, 0, *image.size):

@@ -8,12 +8,36 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import signal
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from featherbox_kit.download import ModelError, ModelFile, Progress, fetch, is_complete
+from featherbox_kit.inference import (
+    InferenceError,
+    default_threads,
+    is_out_of_memory,
+    limit_memory,
+    open_session,
+)
+from featherbox_kit.processes import ProcessCancelled, ProcessError, run_process
+
+from . import logic
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from PIL.Image import Image
+
+SIDE = 320  # lado da entrada e da saída da rede
+MEMORY_LIMIT = 3 * 1024**3  # imagem de 100 megapixels aberta, mais o modelo
+_MEAN, _STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
+# Atrás do que já é transparente: a média das fotos de treino, para a rede não ver um objeto ali.
+_NEUTRAL = (124, 116, 104)
+_FAINT = 0.1  # máximo abaixo disto: a rede não viu nada, e esticar a escala inventaria um assunto
+_MAX_CRASHES = 3
 
 _RELEASE = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/"
 _LICENSE = (
@@ -110,3 +134,164 @@ def download(models_dir: Path, model: Model, progress: Progress, cancel: threadi
 def remove(models_dir: Path, model: Model) -> None:
     """Apaga só a pasta deste modelo."""
     shutil.rmtree(Path(models_dir) / model.id, ignore_errors=True)
+
+
+# -- máscaras ----------------------------------------------------------------
+@dataclass(frozen=True)
+class Mask:
+    """Quanto cada ponto é do assunto, de 0 a 255, linha a linha, na imagem já orientada.
+
+    É pequena e cobre a imagem inteira, sem guardar a proporção dela: a de um lote cabe na memória.
+    """
+
+    width: int
+    height: int
+    data: bytes
+
+    def image(self, size: tuple[int, int]) -> Image:
+        """A máscara no tamanho da imagem, em tons de cinza."""
+        from PIL import Image
+
+        small = Image.frombytes("L", (self.width, self.height), self.data)
+        return small.resize(size, Image.Resampling.BILINEAR)
+
+
+def masks(
+    paths: Sequence[Path],
+    model: Model,
+    models_dir: Path,
+    *,
+    cancel: threading.Event | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+    target: Callable[..., None] | None = None,
+) -> dict[Path, Mask | str]:
+    """A máscara de cada imagem ou, se ela falhou, o motivo, que pode ser mostrado ao usuário.
+
+    Um processo só abre o modelo e lê as imagens, uma por vez. Se uma delas o derrubar, outro
+    continua da seguinte. Levanta ``logic.ImageError`` se o modelo não puder ser usado e
+    ``ProcessCancelled`` no cancelamento. Bloqueia: chame fora da thread da interface.
+    """
+    waiting = list(dict.fromkeys(Path(path) for path in paths))
+    if len(waiting) > logic.MAX_FILES:
+        raise logic.ImageError(f"Limite de {logic.MAX_FILES} imagens por lote.")
+    model_path = locate(models_dir, model)
+    if model_path is None:
+        raise logic.ImageError("O modelo que separa o fundo ainda não foi baixado.")
+    total, crashes = len(waiting), 0
+    results: dict[Path, Mask | str] = {}
+    current: Path | None = None
+
+    def receive(kind: str, value: Any) -> None:
+        nonlocal current
+        if kind == "start":
+            current = Path(value)
+            return
+        assert current is not None
+        results[current] = value
+        current = None
+        if on_progress:
+            on_progress(len(results), total)
+
+    while waiting:
+        before = len(results)
+        task = {"paths": waiting, "model": model, "file": model_path}
+        try:
+            run_process(
+                target or worker, task, on_message=receive, cancel=cancel, name="separação do fundo"
+            )
+            break
+        except ProcessCancelled:
+            raise
+        except ProcessError as error:
+            left = [path for path in waiting if path not in results]
+            if not left:  # só faltou a despedida
+                break
+            if current is None and len(results) > before:
+                current = left[0]  # caiu tão rápido que nem o aviso de início chegou
+            if current is None:  # parou antes da primeira imagem: a culpa não é de nenhuma
+                text = str(error)
+                if "memória" in text and model.id != "rapido":
+                    text += " Tente o modelo rápido."
+                raise logic.ImageError(text) from error
+            crashes += 1
+            receive("result", f"{current.name}: {_crashed(model)}")
+            waiting = [path for path in left if path not in results]
+            if crashes == _MAX_CRASHES:
+                for path in waiting:
+                    receive("start", path)
+                    receive("result", f"{path.name}: {_crashed(model)}")
+                break
+    return results
+
+
+def _crashed(model: Model) -> str:
+    hint = "" if model.id == "rapido" else " ou use o modelo rápido"
+    return (
+        "a separação do fundo parou de repente. Pode ter faltado memória: "
+        f"feche outros programas{hint}."
+    )
+
+
+# -- processo separado -------------------------------------------------------
+def worker(queue: Any, task: dict[str, Any]) -> None:
+    """Alvo de ``run_process``. ``task``: paths, model e file (o arquivo ONNX).
+
+    Mensagens: ("start", caminho) e ("result", Mask ou texto) por imagem; no fim, ("done", None).
+    ("error", texto) só se o modelo não puder ser usado.
+    """
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # quem encerra este processo é o que o abriu
+    # Antes do numpy: ele reserva memória para cada núcleo, e aqui só faz contas simples.
+    os.environ["OPENBLAS_NUM_THREADS"] = "1"
+    limit_memory(MEMORY_LIMIT)
+    model = task["model"]
+    try:
+        verify(task["file"], model)
+        network = _load(task["file"])
+    except Exception as error:  # o processo precisa sempre explicar por que parou
+        queue.put(("error", _explain(error)))
+        return
+    for path in task["paths"]:
+        queue.put(("start", path))
+        try:
+            result: Mask | str = _mask(path, network)
+        except logic.ImageError as error:  # já traz o nome do arquivo
+            result = str(error)
+        except Exception as error:
+            result = f"{path.name}: {_explain(error)}"
+            if is_out_of_memory(error) and model.id != "rapido":
+                result += " Tente o modelo rápido."
+        queue.put(("result", result))
+    queue.put(("done", None))
+
+
+def _explain(error: Exception) -> str:
+    if is_out_of_memory(error):
+        return "Faltou memória para separar o assunto. Feche outros programas."
+    if isinstance(error, (InferenceError, ModelError)):
+        return str(error)
+    return f"Não foi possível separar o assunto ({type(error).__name__})."
+
+
+def _load(path: Path) -> Callable[[ndarray], ndarray]:
+    session = open_session(path, threads=default_threads())
+    name, first = session.get_inputs()[0].name, session.get_outputs()[0].name
+    return lambda data: session.run([first], {name: data})[0]
+
+
+def _mask(path: Path, network: Callable[[ndarray], ndarray]) -> Mask:
+    import numpy as np
+    from PIL import Image
+
+    # O dobro do que a rede lê: a redução final ainda tem de onde tirar a média.
+    image = logic.open_image(path, around=2 * SIDE)[0]
+    image = image.resize((SIDE, SIDE), Image.Resampling.LANCZOS)
+    if image.mode == "RGBA":
+        behind = Image.new("RGBA", image.size, (*_NEUTRAL, 255))
+        image = Image.alpha_composite(behind, image).convert("RGB")
+    pixels = (np.asarray(image, np.float32) / 255 - np.float32(_MEAN)) / np.float32(_STD)
+    found = network(pixels.transpose(2, 0, 1)[None])[0, 0]
+    low, high = float(found.min()), float(found.max())
+    if high > _FAINT and high > low:
+        found = (found - low) / (high - low)
+    data = np.rint(np.clip(found, 0, 1) * 255).astype(np.uint8)
+    return Mask(data.shape[1], data.shape[0], data.tobytes())
