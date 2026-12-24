@@ -2,6 +2,7 @@ import io
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ from featherbox_kit import deepseek
 from featherbox_kit.ai import AuthError, Usage
 
 from .. import cli
-from .test_logic import LOSSY, LOSSY_REPLY, REPLY, TEXT, ChatOnly
+from .test_logic import CPF, LOSSY, LOSSY_REPLY, PRIVATE, REPLY, SECRET, TEXT, ChatOnly
 
 FIXED = REPLY["texto_corrigido"]
 PACKAGE = cli.__name__.rpartition(".")[0]
@@ -171,3 +172,39 @@ def test_help_warns_about_sending(capsys):
     assert stop.value.code == 0
     text = " ".join(capsys.readouterr().out.split())
     assert "enviados à DeepSeek" in text and "DEEPSEEK_API_KEY" in text
+
+
+@pytest.fixture
+def private(tmp_path):
+    file = tmp_path / "privado.txt"
+    file.write_text(PRIVATE, "utf-8")
+    return str(file)
+
+
+def test_preview_sends_nothing_and_needs_no_key(private, client, capsysbinary):
+    assert cli.main([private, "--ver-envio"]) == 0  # sem cliente e sem chave
+    out, err = (part.decode("utf-8") for part in capsysbinary.readouterr())
+    assert "Nos vamos a reunião." in out and "[[CPF-" in out
+    assert CPF not in out + err and SECRET not in out + err
+    assert "nada foi enviado" in err and "revisor de português" in err
+    assert cli.main([private, "--ver-envio"], client) == 0 and not client.calls
+
+
+def test_mask_can_be_turned_off_for_personal_data(private, client, capsys):
+    assert cli.main([private, "--ver-envio", "--sem-mascara"]) == 0
+    out = capsys.readouterr().out
+    assert CPF in out and SECRET not in out
+    cli.main([private], client)
+    cli.main([private, "--sem-mascara"], client)
+    masked, released = (call[0][1]["content"] for call in client.calls)
+    assert CPF not in masked and CPF in released and SECRET not in masked + released
+
+
+def test_usage_shows_the_cost_when_the_price_is_known(source, capsys):
+    class Priced(ChatOnly):
+        async def chat(self, messages, **options):
+            return replace(await super().chat(messages, **options), model="deepseek-flash")
+
+    assert cli.main([source, "--uso"], Priced(json.dumps(REPLY), Usage(10, 5, 15))) == 0
+    err = capsys.readouterr().err
+    assert "total 15" in err and "Custo" in err

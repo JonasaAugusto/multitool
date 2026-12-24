@@ -9,7 +9,14 @@ from pathlib import Path
 
 from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
-from featherbox_kit.cli_ai import add_ai, client_or_env, deepseek_client, show_usage
+from featherbox_kit.cli_ai import (
+    add_ai,
+    add_preview,
+    client_or_env,
+    deepseek_client,
+    show_sending,
+    show_usage,
+)
 
 from . import logic
 
@@ -29,6 +36,7 @@ def _parser() -> argparse.ArgumentParser:
         help="usa o texto da IA inteiro, até as mudanças que podem apagar ou alterar conteúdo",
     )
     add_ai(parser, "o texto e o objetivo")
+    add_preview(parser)
     cli.add_output(parser)
     return parser
 
@@ -61,16 +69,23 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
     args = _parser().parse_args(argv)
 
     def action() -> None:
+        def prepare() -> logic.Request:
+            text = cli.read_text(args.arquivo)
+            return logic.prepare(text, args.objetivo, personal=not args.sem_mascara)
+
+        if args.ver_envio:
+            show_sending(logic.preview(prepare()))
+            return
         # Antes do envio, para não gastar tokens com um resultado que não poderia ser gravado.
         cli.check_output(args)
         _keep_original(args)
-        request = logic.prepare(cli.read_text(args.arquivo), args.objetivo)
+        request = prepare()
         result = asyncio.run(logic.correct(client_or_env(client), args.modelo, request))
         text = result.full_text if args.aceitar_tudo else result.text
         cli.write_output(args, f"{text}\n")
         _report(result, args)
         if args.uso:
-            show_usage(result.usage)
+            show_usage(result.usage, result.model)
 
     return cli.run(action, logic.InputError, AIError)
 
