@@ -9,7 +9,14 @@ from datetime import date
 
 from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
-from featherbox_kit.cli_ai import add_ai, client_or_env, deepseek_client, show_usage
+from featherbox_kit.cli_ai import (
+    add_ai,
+    add_preview,
+    client_or_env,
+    deepseek_client,
+    show_sending,
+    show_usage,
+)
 
 from . import logic
 
@@ -31,6 +38,7 @@ def _parser() -> argparse.ArgumentParser:
         help="data usada para calcular prazos relativos (padrão: a de hoje)",
     )
     add_ai(parser, "o texto da mensagem e a data")
+    add_preview(parser)
     cli.add_output(parser)
     return parser
 
@@ -40,15 +48,16 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
     args = _parser().parse_args(argv)
 
     def action() -> None:
+        text = cli.read_text(args.arquivo)
+        request = logic.prepare(text, args.hoje, personal=not args.sem_mascara)
+        if args.ver_envio:
+            show_sending(request.sending())
+            return
         # Antes do envio, para não gastar tokens com um resultado que não poderia ser gravado.
         cli.check_output(args)
-        text = cli.read_text(args.arquivo)
-        messages = logic.build_messages(text, args.hoje)
-        result = asyncio.run(
-            logic.extract(client_or_env(client), args.modelo, messages, text, args.hoje)
-        )
+        result = asyncio.run(logic.extract(client_or_env(client), args.modelo, request))
         if args.uso:
-            show_usage(result.usage)
+            show_usage(result.usage, result.model)
         if result.questions:
             print(
                 "Pontos a confirmar:",

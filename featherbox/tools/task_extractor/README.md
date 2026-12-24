@@ -53,10 +53,9 @@ class MinhaIA:
 
 
 async def main():
-    text, today = "Revise a documentação até sexta. E o logo?", date(2026, 1, 5)
-    messages = logic.build_messages(text, today)
+    request = logic.prepare("Revise a documentação até sexta. E o logo?", date(2026, 1, 5))
     try:
-        result = await logic.extract(MinhaIA(), None, messages, text, today)
+        result = await logic.extract(MinhaIA(), None, request)
     except (logic.TaskError, AIError) as error:
         print("A extração falhou:", error)
         return
@@ -71,11 +70,11 @@ async def main():
 asyncio.run(main())
 ```
 
-O segundo argumento de `build_messages` é a data usada para calcular prazos relativos; sem ele, vale
+O segundo argumento de `prepare` é a data usada para calcular prazos relativos; sem ele, vale
 a de hoje. `logic.export(tarefas, "md" | "csv" | "json")` devolve os bytes do arquivo.
 
 O segundo argumento de `extract` é o nome do modelo; `None` usa o padrão do cliente. Entrada vazia
-ou grande demais levanta `TaskError` já em `build_messages`, antes de qualquer envio. Uma resposta
+ou grande demais levanta `TaskError` já em `prepare`, antes de qualquer envio. Uma resposta
 fora do formato também levanta `TaskError`; falha de conexão, de chave ou do serviço levanta
 `AIError`.
 
@@ -87,7 +86,7 @@ import os
 from featherbox_kit.deepseek import DeepSeekClient
 
 client = DeepSeekClient(lambda: os.environ.get("DEEPSEEK_API_KEY", ""))
-result = await logic.extract(client, None, messages, text, today)
+result = await logic.extract(client, None, request)
 ```
 
 Pela linha de comando, com a DeepSeek e a chave na variável de ambiente `DEEPSEEK_API_KEY`:

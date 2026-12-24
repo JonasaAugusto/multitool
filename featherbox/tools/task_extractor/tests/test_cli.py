@@ -51,6 +51,17 @@ def test_reference_date(source, client):
     assert "Hoje é 2026-01-05 (segunda-feira)." in client.calls[0][0][1]["content"]
 
 
+def test_preview_shows_what_would_be_sent_without_sending(tmp_path, client, capsysbinary):
+    file = tmp_path / "email.txt"
+    file.write_text("Mande a nota para ana" + "@exemplo.com", "utf-8")
+    assert cli.main([str(file), "--ver-envio", "--hoje", "2026-01-05"]) == 0  # sem chave
+    out, err = capsysbinary.readouterr()
+    assert b"[[EMAIL-" in out and b"exemplo.com" not in out and b"2026-01-05" in out
+    assert "EMAIL 1" in err.decode("utf-8")
+    assert cli.main([str(file), "--sem-mascara"], client) == 0
+    assert "ana" + "@exemplo.com" in client.calls[0][0][1]["content"]
+
+
 def test_no_tasks(source, tmp_path, capsys):
     target = tmp_path / "tarefas.md"
     assert cli.main([source, "--saida", str(target)], ChatOnly('{"tarefas": []}')) == 1
