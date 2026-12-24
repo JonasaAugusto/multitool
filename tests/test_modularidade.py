@@ -8,14 +8,17 @@ from __future__ import annotations
 import ast
 import importlib.util
 import os
+import re
 import subprocess
 import sys
+from importlib.metadata import packages_distributions
 from types import SimpleNamespace
 
 import pytest
 
 from featherbox import export
 from featherbox.core.registry import ToolRegistry
+from featherbox.selftest import HEAVY_MODULES
 
 
 def _load_gate():
@@ -66,6 +69,44 @@ assert not loaded, loaded
         [sys.executable, "-c", code], cwd=export.ROOT, env=env, capture_output=True, timeout=60
     )
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+
+
+# Pacote de ferramenta que o núcleo já carrega ao abrir: não há o que adiar.
+LOADED_BY_THE_CORE = {"cryptography"}  # login, segredos e backup
+
+
+def _tool_packages() -> dict[str, set[str]]:
+    """Pacote → ferramentas que o pedem, inclusive as pastas que ainda não aparecem no app."""
+    found: dict[str, set[str]] = {}
+    for file in (export.ROOT / "featherbox" / "tools").glob("*/requirements.txt"):
+        for line in file.read_text("utf-8").splitlines():
+            if name := re.match(r"\s*([A-Za-z0-9][\w.-]*)", line):
+                found.setdefault(export.normalize(name[1]), set()).add(file.parent.name)
+    return found
+
+
+def _outside_the_list(heavy) -> set[str]:
+    modules: dict[str, set[str]] = {}
+    for module, packages in packages_distributions().items():
+        for package in packages:
+            modules.setdefault(export.normalize(package), set()).add(module)
+    # Basta o módulo principal: os auxiliares ("_yaml", "pypdfium2_raw") só entram com ele.
+    packages = _tool_packages().keys() - LOADED_BY_THE_CORE
+    return {name for name in packages if not modules.get(name, set()) & set(heavy)}
+
+
+def test_every_tool_package_is_watched_at_startup():
+    assert not _outside_the_list(HEAVY_MODULES), "falta em HEAVY_MODULES, no selftest.py"
+
+
+def test_a_package_taken_off_the_list_is_noticed():
+    for module, package in (("yt_dlp_ejs", "yt-dlp-ejs"), ("PIL", "pillow"), ("jwt", "pyjwt")):
+        assert _outside_the_list(set(HEAVY_MODULES) - {module}) == {package}
+
+
+def test_unfinished_tools_stay_out_of_the_app():
+    """Sem modelo escolhido, as duas não têm tool.toml. Tire daqui a que ficar pronta."""
+    assert not {"texto_voz", "separar_voz"} & set(ToolRegistry().manifests)
 
 
 # Nome no kit → onde pode ser definido. O segundo run_process só traduz os erros do primeiro.
