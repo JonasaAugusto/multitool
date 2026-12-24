@@ -51,11 +51,11 @@ não tira tudo nem muda o que aparece na foto.
 | Reduzir ruído | diminui o ruído de fundo de uma fala, em áudio ou vídeo; pode alterar a voz, por isso dá para ouvir um trecho antes | ffmpeg; modelo de 10 MB, opcional, baixado por botão |
 | Aumentar resolução | imagem 2 ou 4 vezes maior; a IA inventa os detalhes que faltam | modelo de 5 ou 64 MB baixado por botão |
 | Baixar do YouTube | vídeo (MP4) ou só o áudio (MP3) a partir do link | internet; ffmpeg; Deno ou Node.js |
-| Extrator de texto (OCR) | texto de fotos, prints e digitalizações, sem internet | nada |
+| Extrator de texto (OCR) | texto de fotos, prints e digitalizações, sem internet; a pedido, corrige erros de leitura ou separa em campos, com cada mudança para aceitar | nada; DeepSeek só para corrigir e separar |
 | Print com anotações | captura a tela e anota com setas, textos e formas; a tarja apaga os pixels cobertos na imagem salva | nada |
 | Extrator de metadados | EXIF de fotos, metadados de PDF e áudio | nada |
 | Paleta de cores | cores principais de uma imagem, em hexadecimal | nada |
-| Imagens em lote | recorte, tamanho, marca d'água e formato | nada |
+| Imagens em lote | recorte, tamanho, marca d'água e formato; também tira ou troca o fundo e recorta no assunto, neste computador | nada; modelo de 5 ou 176 MB, baixado por botão, só para o fundo e o assunto |
 | Favicons e ícones | conjunto completo de ícones e o trecho HTML | nada |
 
 #### Dev
@@ -69,8 +69,8 @@ não tira tudo nem muda o que aparece na foto.
 | Conversor de dados | JSON, YAML, TOML, CSV e XML entre si; mostra antes de salvar o que se perde | nada |
 | Leitor de JWT | mostra o que está escrito no token e, à parte, confere a assinatura com a sua chave: ler não prova que é verdadeiro | nada |
 | Tokens e custo de IA | conta os tokens de um texto e estima o custo em dólar por modelo, com fonte e data do preço | nada para estimar; vocabulário de 6 a 10 MB, opcional, para a contagem exata; internet só para baixá-lo ou atualizar preços, por clique |
-| Diagrama de projeto | Mermaid a partir de pastas ou de uma descrição | DeepSeek só no modo descrição |
-| Paleta de um site | cores e fontes do HTML/CSS de uma página pública | internet |
+| Diagrama de projeto | Mermaid das pastas, respeitando o `.gitignore`, da arquitetura provável pelos nomes dos arquivos ou de uma descrição | nada para as pastas; DeepSeek nos outros dois |
+| Paleta de um site | cores e fontes do HTML/CSS de uma página pública; diz qual parece ser o fundo, o texto e o destaque, e por quê | internet |
 | Dados fake via chat | a IA define os campos e o computador gera até 10.000 registros; a mesma semente repete o resultado | DeepSeek; nada para gerar de novo com um esquema salvo |
 | Revisor de regex e SQL | explica e aponta problemas; testa a regex com os seus exemplos e um limite de tempo; nunca executa SQL | DeepSeek; nada para testar uma regex |
 | Explicador de código legado | explicação linha a linha, em blocos, com perguntas de seguimento | DeepSeek |
@@ -85,19 +85,21 @@ não tira tudo nem muda o que aparece na foto.
 | Renomear em lote | nomes novos por regras ou com sugestões da IA, com prévia e desfazer | nada; DeepSeek só para as sugestões |
 | Ata de reunião | gravação ou transcrição vira ata, com a fala e o horário de cada decisão; o áudio não é enviado | DeepSeek; para áudio, ffmpeg e o mesmo modelo da transcrição |
 | Dividir e juntar PDF | separa páginas e junta arquivos | nada |
-| Resumidor de PDF ou link | resumo estruturado | DeepSeek |
+| Resumidor de PDF ou link | lê o documento inteiro, com OCR a pedido, resume por partes e responde a perguntas; procura cada trecho citado na página indicada | DeepSeek; nada para ler e reconhecer o texto |
 | Tradutor técnico PT↔EN | não envia código, links e variáveis, e avisa o que não voltou igual; glossário próprio e textos longos | DeepSeek |
 | Extrator de tarefas | mensagem vira lista de afazeres, com o trecho de origem de cada um; exporta também para calendário (.ics) | DeepSeek |
 | Assistente de prompt | reescreve seu pedido como prompt, ajusta em ciclos e compara as versões | DeepSeek |
 | Verificador de tom | analisa e reescreve no seu estilo; avisa quando a citação não está na mensagem ou um dado mudou | DeepSeek |
 | Corretor PT-BR | ortografia e gramática, com cada mudança para aceitar ou recusar; o que pode apagar conteúdo espera a sua decisão | DeepSeek |
-| Simulador de entrevista | perguntas e feedback em chat | DeepSeek |
+| Simulador de entrevista | perguntas, feedback e nota por critério, com o trecho que a justifica; dá para responder falando, e o som não sai do computador | DeepSeek; para falar, microfone e os modelos de voz (1 MB e 2,9 GB, este o mesmo da transcrição) |
 | Sentimento de reviews | pontos positivos e negativos de texto colado ou CSV, em lotes; aponta o que ficou sem classificação | DeepSeek |
 | Estrutura de pitch | sugestão de slides a partir de notas ou de um README, em Markdown ou PPTX | DeepSeek; nada para gerar o PPTX de um Markdown pronto |
 
 Nas ferramentas com DeepSeek, senhas, tokens, CPF, e-mail e outros formatos conhecidos são trocados por
 marcadores antes do envio, mas **a máscara não reconhece tudo**: nomes e endereços passam. Leia a prévia.
-Na revisão de comandos dos Snippets e de uma regex, só senhas e tokens são trocados.
+Na revisão de comandos dos Snippets e de uma regex, CPF, CNPJ, e-mail e telefone também são trocados; quando
+isso pode mudar o sentido, a tela avisa e você escolhe. CEP, cartão e chave Pix ficam como estão nessas duas.
+**Citação conferida** quer dizer que o trecho está no original, não que a IA o entendeu nem que nada faltou.
 Os avisos também não pegam todo erro, e **a qualidade das respostas não foi medida com a IA real**.
 
 ffmpeg não acompanha o app: `winget install --id Gyan.FFmpeg -e`.
@@ -130,6 +132,9 @@ No print com anotações, também não: monitores reais, com escala de 100% e 15
 pastas do OneDrive e o Explorer. No conversor de dados: abrir os arquivos CSV no Excel.
 Nas quatro de vídeo, ruído e ampliação, também não: gravações, fotos e vídeos reais de celular, a
 avaliação de quem ouve e vê o resultado, arquivos de horas e o executável.
+No resumidor, no OCR, no diagrama, na entrevista, na ata e nas sugestões de nomes, também não: respostas da
+IA real. Entrevista com microfone e voz reais, ata de uma reunião gravada, PDF digitalizado de verdade, fundo
+tirado de fotos reais e renomear numa pasta do OneDrive só foram testados com simulação ou arquivos gerados.
 
 ## Limitações
 
@@ -140,7 +145,8 @@ avaliação de quem ouve e vê o resultado, arquivos de horas e o executável.
   consumo sobe para algumas centenas de MB e só volta ao reiniciar; OCR, conversões e transcrição
   rodam em processo separado.
 - A transcrição com large-v3 na CPU precisa de alguns GB de RAM livres e é lenta em áudios longos.
-- O conversor leva texto e estrutura dos documentos, não o leiaute; o OCR não aceita PDF direto.
+- O conversor leva texto e estrutura dos documentos, não o leiaute; o OCR não aceita PDF direto: para
+  isso, use o Resumidor, que reconhece as páginas digitalizadas.
 - PIX: apenas código estático, sem consulta ao banco. Confira antes de divulgar.
 - Resumidor de link e paleta de site ignoram proxies do sistema, por segurança.
 - A análise de risco dos Snippets e as respostas de IA podem errar.
