@@ -272,6 +272,11 @@ python -m snippets.cli gerar "listar os 5 maiores arquivos de C:\dados" --tipo p
 python -m snippets.cli rodar "Listar serviços" --dados meus.json --pasta C:\projeto
 ```
 
+Antes de enviar, o comando mostra no terminal as instruções e o texto exatos, já mascarados, e só envia se
+você responder `s`. Sem ninguém no terminal, como num script ou com a entrada redirecionada, nada sai sem
+`--sim`, que dispensa a prévia e a pergunta. `rodar` não aceita `--sim`: pergunta antes do envio e, de novo,
+antes de executar.
+
 - `gerar` escreve só o comando na saída padrão (ou em `--saida`) e os avisos, a explicação e as lacunas na
   saída de erros. Não executa nada. O código é 0 mesmo com risco alto: não ligue a saída a um terminal.
   `--sem-mascara` envia os dados pessoais como estão; os segredos continuam trocados.

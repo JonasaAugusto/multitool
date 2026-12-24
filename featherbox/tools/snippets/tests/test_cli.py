@@ -3,9 +3,11 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from featherbox_kit import cli_ai
 from featherbox_kit.data import JsonData
 
 from .. import cli, runner
@@ -18,6 +20,11 @@ REPLY = json.dumps(
 PACKAGE = cli.__name__.rpartition(".")[0]
 ROOT = Path(__file__).parents[PACKAGE.count(".") + 2]
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="executa cmd")
+
+
+def run(args, client=None):
+    """Como num script, com --sim. A pergunta antes do envio tem um teste próprio, no fim."""
+    return cli.main([*args, "--sim"], client)
 
 
 @pytest.fixture(autouse=True)
@@ -79,7 +86,7 @@ def test_escape_sequences_do_not_reach_a_terminal(library, capsys, monkeypatch):
 def test_review_of_a_saved_snippet(library, capsys):
     client = ChatOnly(REPLY)
     args = ["revisar", "listar arquivos", *_data(library), "--modelo", "outro", "--uso"]
-    assert cli.main(args, client) == 0
+    assert run(args, client) == 0
     out, err = capsys.readouterr()
     assert out.startswith("Risco médio") and "Lista?[2J arquivos.\n• um\n• dois\n" in out
     assert "total 15" in err
@@ -91,7 +98,7 @@ def test_review_of_a_saved_snippet(library, capsys):
 def test_review_of_standard_input(monkeypatch, capsys):
     client = ChatOnly(REPLY)
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO("echo ação\r\n".encode())))
-    assert cli.main(["revisar", "--arquivo", "-", "--tipo", "powershell"], client) == 0
+    assert run(["revisar", "--arquivo", "-", "--tipo", "powershell"], client) == 0
     assert json.loads(client.calls[0][0][1]["content"])["comando"] == "echo ação"
     assert "Risco médio" in capsys.readouterr().out
 
@@ -108,7 +115,7 @@ def test_nothing_is_sent_when_the_request_is_wrong(library, tmp_path, capsys):
         (["revisar", "x", "--dados", str(existing)], "ilegível"),
         (["revisar", "listar arquivos", *_data(library), "--saida", str(existing)], "--substituir"),
     ):
-        assert cli.main(args, client) == 1
+        assert run(args, client) == 1
         out, err = capsys.readouterr()
         assert out == "" and expected in err
     assert not client.calls and existing.read_text() == "meu"
@@ -116,9 +123,9 @@ def test_nothing_is_sent_when_the_request_is_wrong(library, tmp_path, capsys):
 
 def test_bad_reply_and_missing_key(library, capsys):
     args = ["revisar", "listar arquivos", *_data(library)]
-    assert cli.main(args, ChatOnly('{"risco": "nenhum", "resumo": "x"}')) == 1
+    assert run(args, ChatOnly('{"risco": "nenhum", "resumo": "x"}')) == 1
     assert "formato esperado" in capsys.readouterr().err
-    assert cli.main(args) == 1
+    assert run(args) == 1
     assert "DEEPSEEK_API_KEY" in capsys.readouterr().err
 
 
@@ -170,6 +177,7 @@ def typed(monkeypatch):
     """Finge uma pessoa no terminal; ajuste .answer. As perguntas ficam em .questions."""
 
     class Person:
+        sending = "s\n"  # resposta à pergunta do envio, que vem antes
         answer = ""
         questions: list[str] = []
 
@@ -181,6 +189,8 @@ def typed(monkeypatch):
     person.questions = []
     monkeypatch.setattr(cli, "_is_terminal", lambda stream: True)
     monkeypatch.setattr(cli, "_ask", person.ask)
+    monkeypatch.setattr(cli_ai, "someone_is_there", lambda: True)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(readline=lambda: person.sending))
     return person
 
 
@@ -267,9 +277,7 @@ def test_the_ai_alone_cannot_release(typed, started, tmp_path, capsys, command, 
 def test_review_shows_the_local_alerts_first(tmp_path, capsys):
     file = tmp_path / "comando.txt"
     file.write_text("Remove-Item x -Recurse", "utf-8")
-    assert (
-        cli.main(["revisar", "--arquivo", str(file), "--tipo", "powershell"], _risk("baixo")) == 0
-    )
+    assert run(["revisar", "--arquivo", str(file), "--tipo", "powershell"], _risk("baixo")) == 0
     out = capsys.readouterr().out
     assert out.startswith("Risco ALTO") and out.index("Verificação local") < out.index("Lista.")
 
@@ -383,7 +391,7 @@ def test_review_points_out_the_secret_before_sending(secret_file, capsys):
             return await super().chat(*args, **kwargs)
 
     client = Watching(json.dumps({"risco": "baixo", "resumo": "Usa [[TOKEN-a1b2-1]]."}))
-    assert cli.main(["revisar", *secret_file], client) == 0
+    assert run(["revisar", *secret_file], client) == 0
     out, err = capsys.readouterr()
     assert "não será enviado à IA: linha 2: token do GitHub" in seen[0]
     assert "Usa (segredo oculto)." in out
@@ -416,7 +424,7 @@ def test_preview_shows_what_would_be_sent_and_stops(
     assert cli.main([action, *secret_file, "--ver-envio"], client) == 0
     capsys.readouterr()
     assert not client.calls
-    cli.main(["revisar", *secret_file], client)
+    run(["revisar", *secret_file], client)
     assert client.calls[0][0][1]["content"] == preview.out
 
 
@@ -439,20 +447,20 @@ GENERATE = ["gerar", "listar os maiores arquivos", "--tipo", "powershell"]
 
 def test_generate_prints_only_the_command_and_runs_nothing(capsys, started, tmp_path):
     client = ChatOnly(_answer("Get-ChildItem", cuidados=["Leia\x1b[2J."]))
-    assert cli.main([*GENERATE, "--modelo", "outro", "--uso"], client) == 0
+    assert run([*GENERATE, "--modelo", "outro", "--uso"], client) == 0
     out, err = capsys.readouterr()
     assert out == "Get-ChildItem\n" and client.calls[0][1] == "outro"
     assert "Risco baixo" in err and "Lista." in err and "\x1b" not in err
     assert "não garantem que o comando é seguro" in err and "Nada foi executado." in err
     assert "total 15" in err and started == []
     target = tmp_path / "comando.txt"
-    assert cli.main([*GENERATE, "--saida", str(target)], client) == 0
+    assert run([*GENERATE, "--saida", str(target)], client) == 0
     assert target.read_text("utf-8") == "Get-ChildItem\n" and capsys.readouterr().out == ""
 
 
 def test_generate_warns_about_danger_and_blanks(capsys, started):
     client = ChatOnly(_answer("Remove-Item -Recurse -Force <PASTA>"))
-    assert cli.main(GENERATE, client) == 0
+    assert run(GENERATE, client) == 0
     out, err = capsys.readouterr()
     assert out == "Remove-Item -Recurse -Force <PREENCHER_PASTA>\n" and started == []
     assert err.startswith("Risco ALTO") and "Preencha antes de rodar: <PREENCHER_PASTA>" in err
@@ -460,17 +468,17 @@ def test_generate_warns_about_danger_and_blanks(capsys, started):
 
 def test_generate_refuses_bad_replies_and_requests(capsys, tmp_path):
     client = ChatOnly(_answer("dir \u202eabc"))
-    assert cli.main([*GENERATE, "--uso"], client) == 1
+    assert run([*GENERATE, "--uso"], client) == 1
     out, err = capsys.readouterr()
     assert out == "" and "U+202E" in err and "total 15" in err
     existing = tmp_path / "existe.txt"
     existing.write_text("meu")
     client = ChatOnly(_answer("dir"))
-    assert cli.main(["gerar", " ", "--tipo", "cmd"], client) == 1
-    assert cli.main([*GENERATE, "--saida", str(existing)], client) == 1
+    assert run(["gerar", " ", "--tipo", "cmd"], client) == 1
+    assert run([*GENERATE, "--saida", str(existing)], client) == 1
     assert not client.calls and existing.read_text() == "meu"
     capsys.readouterr()
-    assert cli.main(GENERATE) == 1
+    assert run(GENERATE) == 1
     assert "DEEPSEEK_API_KEY" in capsys.readouterr().err
 
 
@@ -480,11 +488,11 @@ def test_generate_preview_is_what_would_be_sent(capsys, monkeypatch, personal):
     monkeypatch.setattr("featherbox_kit.prompts.secrets.token_hex", lambda size: "0f" * size)
     args = ["gerar", f"usar {GITHUB} e avisar ana@empresa.com.br", "--tipo", "powershell"]
     args += [] if personal else ["--sem-mascara"]
-    assert cli.main([*args, "--ver-envio"]) == 0  # nem a chave é exigida
+    assert run([*args, "--ver-envio"]) == 0  # nem a chave é exigida
     preview = capsys.readouterr()
     client = ChatOnly(_answer("Get-ChildItem"))
-    assert cli.main([*args, "--ver-envio"], client) == 0 and not client.calls
-    assert cli.main(args, client) == 0
+    assert run([*args, "--ver-envio"], client) == 0 and not client.calls
+    assert run(args, client) == 0
     system, user = client.calls[0][0]
     assert user["content"] == preview.out and system["content"] in preview.err
     assert GITHUB not in preview.out + preview.err
@@ -500,15 +508,48 @@ def test_blanks_block_running_a_saved_command(library, typed, started, capsys):
         assert cli.main(["rodar", "com lacuna", *_data(library), *extra], client) == 1
         assert "Preencha antes de rodar: <PREENCHER_PASTA>" in capsys.readouterr().err
     assert not started and not typed.questions and not client.calls
-    assert cli.main(["revisar", "com lacuna", *_data(library)], client) == 0  # só não roda
+    assert run(["revisar", "com lacuna", *_data(library)], client) == 0  # só não roda
     assert "Preencha antes" in capsys.readouterr().err
 
 
 def test_there_is_no_option_to_generate_and_run(capsys):
-    for extra in (["--rodar"], ["--executar"], ["--sim"]):
+    for extra in (["--rodar"], ["--executar"]):  # o --sim só dispensa a pergunta do envio
         with pytest.raises(SystemExit) as stop:
-            cli.main([*GENERATE, *extra], ChatOnly(_answer("dir")))
+            run([*GENERATE, *extra], ChatOnly(_answer("dir")))
         assert stop.value.code == 2
     with pytest.raises(SystemExit):
         cli.main(["gerar", "--help"])
     assert "execut" in capsys.readouterr().out
+
+
+# -- confirmação do envio ---------------------------------------------------------
+@pytest.mark.parametrize("args", [["revisar"], GENERATE])
+@pytest.mark.parametrize("typed,sent", [("s\n", True), ("\n", False), (None, False)])
+def test_nothing_leaves_without_a_yes(library, monkeypatch, capsys, args, typed, sent):
+    """``None``: ninguém no terminal, como num script sem --sim."""
+    monkeypatch.setattr(cli_ai, "someone_is_there", lambda: typed is not None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(typed or "s\n"))
+    client = ChatOnly(_answer("dir") if args == GENERATE else REPLY)
+    if args != GENERATE:
+        args = [*args, "listar arquivos", *_data(library)]
+    assert cli.main(args, client) == (0 if sent else 1)
+    out, err = capsys.readouterr()
+    assert len(client.calls) == sent and bool(out) == sent
+    assert ("[s/N]" in err) == (typed is not None) and ("nada foi enviado" in err) != sent
+    if sent:  # o que foi mostrado é o que saiu
+        assert all(message["content"] in err for message in client.calls[0][0])
+
+
+@windows_only
+def test_running_shows_the_sending_first_and_a_no_stops_everything(library, typed, started, capsys):
+    client = _risk("baixo")
+    typed.answer, typed.sending = "rodar", "n\n"
+    args = ["rodar", "listar arquivos", *_data(library)]
+    assert cli.main(args, client) == 1
+    err = capsys.readouterr().err
+    assert "nada foi enviado nem executado" in err and "--sem-revisao" in err
+    assert not client.calls and not started and not typed.questions
+    typed.sending = "s\n"
+    assert cli.main(args, client) == 0 and len(started) == 1
+    err = capsys.readouterr().err
+    assert all(message["content"] in err for message in client.calls[0][0])

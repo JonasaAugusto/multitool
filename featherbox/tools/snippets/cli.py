@@ -16,9 +16,12 @@ from typing import Any
 from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError, AIResponseError
 from featherbox_kit.cli_ai import (
+    SendingRefused,
     add_ai,
+    add_confirmation,
     add_preview,
     client_or_env,
+    confirm_sending,
     deepseek_client,
     show_sending,
     show_usage,
@@ -122,6 +125,7 @@ def _review(args: argparse.Namespace, client: AIClient | None) -> int:
         show_sending(request.sending())
         return 0
     client = client_or_env(client)
+    confirm_sending(request.sending(), yes=args.sim)
     outcome = asyncio.run(logic.send_review(client, args.modelo, request))
     if outcome.review is None:
         raise AIError(outcome.failure)
@@ -141,6 +145,7 @@ def _generate(args: argparse.Namespace, client: AIClient | None) -> int:
         show_sending(request.sending())
         return 0
     client = client_or_env(client)
+    confirm_sending(request.sending(), yes=args.sim)
     try:
         result = asyncio.run(generate.generate(client, args.modelo, request))
     except AIResponseError as error:
@@ -253,8 +258,14 @@ def _run(args: argparse.Namespace, client: AIClient | None) -> int:
         try:
             client = client_or_env(client)
             _warn_withheld(request)
+            confirm_sending(request.sending())  # sem --sim: aqui há sempre uma pessoa
             print("Enviando o comando para revisão…", file=sys.stderr)
             outcome = asyncio.run(logic.send_review(client, args.modelo, request))
+        except SendingRefused as error:
+            raise logic.SnippetError(
+                "envio não confirmado; nada foi enviado nem executado. Para rodar sem a IA, use "
+                "--sem-revisao."
+            ) from error
         except AIError as error:
             outcome = logic.ReviewOutcome(failure=f"Falta a chave: {error}")
         if args.uso:
@@ -321,6 +332,7 @@ def _parser() -> argparse.ArgumentParser:
     review = commands.add_parser("revisar", help="envia o comando à IA e mostra o risco")
     _add_source(review)
     _add_preview(review)
+    add_confirmation(review)
     add_ai(review, _SENT)
     cli.add_output(review)
     review.set_defaults(run=_review, source=review)
@@ -336,6 +348,7 @@ def _parser() -> argparse.ArgumentParser:
     create.add_argument("descricao", help="o que o comando deve fazer, entre aspas")
     create.add_argument("--tipo", choices=logic.SHELLS, required=True)
     add_preview(create)
+    add_confirmation(create)
     add_ai(create, "o tipo de terminal e a descrição, com o que foi reconhecido mascarado,")
     cli.add_output(create)
     create.set_defaults(run=_generate)
