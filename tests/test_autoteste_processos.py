@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from featherbox import selftest
 from featherbox import selftest_processos as processos
 from featherbox_kit import media
 
@@ -332,3 +333,27 @@ def test_module_loads_nothing_heavy():
     )
     done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, timeout=60)
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+
+
+def _found(ok: bool, tested: bool, detail: str = "motivo") -> dict:
+    return {"ok": ok, "testado": tested, "detalhe": detail, "segundos": 0.1}
+
+
+def test_only_a_tested_failure_fails_the_self_test():
+    results = {"boa": _found(True, True), "sem_modelo": _found(False, False, "sem modelo")}
+    step = selftest.process_step(results)
+    assert step["ok"] and step["ferramentas"] == results
+    assert step["detalhe"].untested == {"sem_modelo": "sem modelo"}
+    assert "1 aprovada(s), 0 reprovada(s), 1 não testada(s)" in step["detalhe"]
+
+    step = selftest.process_step({**results, "ruim": _found(False, True)})
+    assert not step["ok"] and "reprovadas: ruim" in step["detalhe"]
+    assert "ruim" not in step["detalhe"].untested
+
+
+def test_no_proof_at_all_is_not_an_approval():
+    assert not selftest.process_step({})["ok"]
+
+
+def test_missing_video_tools_are_listed_as_not_tested(tmp_path, without_ffmpeg):
+    assert set(selftest._video(tmp_path, None).untested) == {"cortar_video", "queimar_legenda"}

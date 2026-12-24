@@ -4,10 +4,12 @@
 
 Usa uma pasta de dados temporária (nunca os dados reais), percorre as telas sem exibir a janela,
 exercita as bibliotecas das ferramentas com arquivos gerados na hora, usa apenas um servidor HTTP
-local e grava relatorio.json e capturas de tela na pasta indicada.
+local e grava relatorio.json e capturas de tela na pasta indicada. O que faltou testar aparece no
+relatório em "nao_testados", com o motivo: não reprova, mas também não conta como aprovado.
 
 Modelos reais (opcionais, nada é baixado): FEATHERBOX_TESTE_MODELO (pasta do modelo da busca) e
-FEATHERBOX_TEST_WHISPER_MODEL com FEATHERBOX_TEST_WHISPER_AUDIO (transcrição na CPU).
+FEATHERBOX_TEST_WHISPER_MODEL com FEATHERBOX_TEST_WHISPER_AUDIO (transcrição na CPU). Os das
+ferramentas com processo separado estão em selftest_processos.py.
 FEATHERBOX_TESTE_YOUTUBE (link de um vídeo) baixa o áudio de verdade, pela internet.
 """
 
@@ -64,6 +66,17 @@ HEAVY_MODULES = (
     "pptx",
     "xlsxwriter",
 )
+
+
+class Partial(str):
+    """Detalhe de uma etapa que passou sem testar tudo: ``untested`` diz o que faltou e por quê."""
+
+    untested: dict[str, str]
+
+    def __new__(cls, detail: str, untested: dict[str, str]):
+        self = super().__new__(cls, detail)
+        self.untested = untested
+        return self
 
 
 def memory_mb() -> dict[str, float]:
@@ -362,7 +375,9 @@ def _media(work: Path) -> str:
         Path(rapidocr.__file__).parent.rglob("*.onnx"), key=lambda file: file.stat().st_size
     )
     assert inference.open_session(model, threads=1).get_inputs(), "sessão do ONNX Runtime"
-    return f"ampliação e som com redes falsas, legenda, fonte e modelo; {_video(work, lines)}"
+    video = _video(work, lines)
+    detail = f"ampliação e som com redes falsas, legenda, fonte e modelo; {video}"
+    return Partial(detail, getattr(video, "untested", {}))
 
 
 def _video(work: Path, lines) -> str:
@@ -373,7 +388,10 @@ def _video(work: Path, lines) -> str:
     try:
         tools = media.find_tools()
     except media.MediaError:
-        return "corte e queima pulados: sem ffmpeg"
+        reason = "sem ffmpeg"
+        return Partial(
+            f"corte e queima pulados: {reason}", {"cortar_video": reason, "queimar_legenda": reason}
+        )
     source, piece, burned = work / "video.mp4", work / "corte.mp4", work / "legendado.mp4"
     made = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=3", "-g", "10", "-pix_fmt", "yuv420p"]
     media.run(tools, [*made, str(source)])
@@ -384,7 +402,8 @@ def _video(work: Path, lines) -> str:
     try:
         subtitle.check_support(tools)
     except subtitle.BurnError:
-        return "1 s cortado; queima pulada: ffmpeg sem libass"
+        reason = "ffmpeg sem libass"
+        return Partial(f"1 s cortado; queima pulada: {reason}", {"queimar_legenda": reason})
     subtitle.burn(source, lines, subtitle.Style(), burned, work, tools=tools)
     assert media.probe(tools, burned).video, "vídeo legendado sem imagem"
     return "1 s cortado e uma legenda queimada"
@@ -476,7 +495,8 @@ def _transcription(work: Path) -> str:
     model = os.environ.get("FEATHERBOX_TEST_WHISPER_MODEL")
     audio = os.environ.get("FEATHERBOX_TEST_WHISPER_AUDIO")
     if not (model and audio):
-        return f"{detail}; modelo real não testado"
+        reason = "FEATHERBOX_TEST_WHISPER_MODEL e FEATHERBOX_TEST_WHISPER_AUDIO não definidas"
+        return Partial(f"{detail}; modelo real não testado", {"modelo real": reason})
     from featherbox.tools.conversor import media
 
     ffmpeg = media.find_program("ffmpeg")
@@ -503,17 +523,39 @@ def _youtube(work: Path) -> str:
     detail = f"yt-dlp {yt_dlp.version.__version__}"
     url = os.environ.get("FEATHERBOX_TESTE_YOUTUBE")
     if not url:
-        return f"{detail}; download real não testado"
+        reason = "FEATHERBOX_TESTE_YOUTUBE não definida"
+        return Partial(f"{detail}; download real não testado", {"download real": reason})
     from featherbox.tools.youtube import logic
 
     outcome = logic.run(logic.Job(url, logic.AUDIO), work)
     return f"{detail}; baixou {outcome.name} ({outcome.path.stat().st_size // 1024} KB)"
 
 
+def _separate_processes(work: Path) -> dict:
+    from featherbox import selftest_processos
+
+    return process_step(selftest_processos.run(work))
+
+
+def process_step(results: dict[str, dict]) -> dict:
+    """Etapa dos processos separados. Só reprova o que foi testado e falhou."""
+    failed = [tool_id for tool_id, found in results.items() if found["testado"] and not found["ok"]]
+    untested = {i: found["detalhe"] for i, found in results.items() if not found["testado"]}
+    passed = len(results) - len(failed) - len(untested)
+    detail = f"{passed} aprovada(s), {len(failed)} reprovada(s), {len(untested)} não testada(s)"
+    if failed:
+        detail += f"; reprovadas: {', '.join(failed)}"
+    return {
+        "ok": bool(results) and not failed,
+        "detalhe": Partial(detail, untested),
+        "ferramentas": results,
+    }
+
+
 def run(output: str = "") -> int:
     out = Path(output or tempfile.mkdtemp(prefix="featherbox-autoteste-")).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    report: dict = {"ok": False, "etapas": {}, "memoria_mb": {}}
+    report: dict = {"ok": False, "etapas": {}, "nao_testados": {}, "memoria_mb": {}}
     try:
         with tempfile.TemporaryDirectory(prefix="fb-dados-", ignore_cleanup_errors=True) as data:
             _run(Path(data), out, report)
@@ -571,10 +613,13 @@ async def _steps(shell, out: Path, report: dict) -> None:
 
     async def step(name: str, action) -> None:
         try:
-            detail = await action()
-            report["etapas"][name] = {"ok": True, "detalhe": detail}
+            found = await action()
+            result = found if isinstance(found, dict) else {"ok": True, "detalhe": found}
         except Exception as error:
-            report["etapas"][name] = {"ok": False, "detalhe": f"{type(error).__name__}: {error}"}
+            result = {"ok": False, "detalhe": f"{type(error).__name__}: {error}"}
+        report["etapas"][name] = result
+        for item, reason in getattr(result["detalhe"], "untested", {}).items():
+            report["nao_testados"][f"{name}: {item}"] = reason
 
     shell.start()
     await settle(1.0)
@@ -751,12 +796,16 @@ async def _steps(shell, out: Path, report: dict) -> None:
         page = window.pages[f"tool:{receiver}"].widget()
         assert window.stack.currentWidget() is window.pages[f"tool:{receiver}"]
         assert page.source == sound and page.task is None
-        return f"{detail}; som entregue a {receiver}, sem iniciar nada"
+        return Partial(
+            f"{detail}; som entregue a {receiver}, sem iniciar nada",
+            getattr(detail, "untested", {}),
+        )
 
     async def semantic():
         folder = os.environ.get("FEATHERBOX_TESTE_MODELO")
         if not folder:
-            return "modelo real não testado"
+            reason = "FEATHERBOX_TESTE_MODELO não definida"
+            return Partial("modelo real não testado", {"modelo real": reason})
 
         def encode() -> str:
             from featherbox.core import search_model
@@ -780,7 +829,10 @@ async def _steps(shell, out: Path, report: dict) -> None:
         score = services.db.execute("SELECT list_cosine_similarity([1.0, 0.0], [1.0, 0.0])")[0][0]
         assert score == 1.0
         assert loaded or not getattr(sys, "frozen", False), "vss ausente no executável"
-        return "vss carregada sem rede" if loaded else "vss não incluída (opcional no código-fonte)"
+        if loaded:
+            return "vss carregada sem rede"
+        reason = "vss não incluída (opcional no código-fonte)"
+        return Partial(reason, {"extensão": reason})
 
     for name, action in (
         ("carregamento_preguicoso", lazy),
@@ -804,6 +856,7 @@ async def _steps(shell, out: Path, report: dict) -> None:
         ("ia", local(_ai)),
         ("documentos", local(_readings)),
         ("transcricao", local(_transcription)),
+        ("processos_separados", local(_separate_processes)),
         ("youtube", youtube),
         ("busca_semantica", semantic),
     ):
