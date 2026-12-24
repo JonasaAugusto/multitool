@@ -152,7 +152,7 @@ class Explanation:
         ]
         if missing := self.missing:
             count = "1 linha" if len(missing) == 1 else f"{len(missing)} linhas"
-            found.append(f"{count} sem explicação: {ranges(missing)}.")
+            found.append(f"{count} sem explicação: {ranges(_bridge(missing, self.lines))}.")
         return (*found, *self.notices)
 
 
@@ -224,7 +224,7 @@ def prepare(
         if wanted:
             low, high = min(wanted) - AROUND, max(wanted) + AROUND
             units = tuple(unit for unit in units if unit.end >= low and unit.start <= high)
-            parts.append(f"Explique só estas linhas: {ranges(wanted)}.")
+            parts.append(f"Explique só estas linhas: {ranges(_bridge(wanted, lines))}.")
         parts.append(isolation.wrap("codigo", "\n".join(unit.numbered for unit in units)))
         messages = [system, {"role": "user", "content": "\n".join(parts)}]
         blocks.append(Block(start, end, units, messages, wanted))
@@ -303,6 +303,17 @@ def ranges(numbers: Iterable[int], limit: int | None = None) -> str:
     if limit is not None and len(texts) > limit:
         texts[limit:] = [f"e mais {len(texts) - limit}"]
     return ", ".join(texts)
+
+
+def _bridge(numbers: Iterable[int], lines: Sequence[str]) -> set[int]:
+    """Junta as linhas vazias que ficam entre duas do conjunto, para a lista sair curta."""
+    joined: set[int] = set()
+    for number in sorted(numbers):
+        gap = range(max(joined, default=number) + 1, number)
+        if not any(lines[n - 1].strip() for n in gap):
+            joined.update(gap)
+        joined.add(number)
+    return joined
 
 
 def cited_lines(text: str) -> set[int]:

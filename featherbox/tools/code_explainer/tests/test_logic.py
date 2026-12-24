@@ -248,7 +248,10 @@ def test_failed_block_keeps_the_others(bad, reason):
     assert result.failed == ((151, 300),) and reason in result.reasons[0]
     assert result.missing == [n for n in range(151, 301) if n % 10]
     report = logic.render(result)
-    assert "Linhas 151 a 300 sem resposta" in report and "135 linhas sem explicação" in report
+    assert (
+        "Linhas 151 a 300 sem resposta" in report
+        and "135 linhas sem explicação: 151 a 299." in report
+    )
     assert "Linhas 1 a 150: resumo 1\nLinhas 301 a 420: resumo 301" in report
     assert result.usage.total_tokens > 30  # a recusada também é cobrada
 
