@@ -6,9 +6,12 @@ modelo.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
 import tomllib
-from collections.abc import Iterable
+import unicodedata
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, localcontext
@@ -24,6 +27,13 @@ _MAX_TOKENS = 10**12
 _PER = 1_000_000
 _VERSION = 1
 _MAX_SAVED = 5000
+UPDATE_URL = "https://models.dev/api.json"
+UPDATE_SOURCE = "models.dev"
+_UPDATE_NOTE = "Lido do models.dev, que não é a página oficial do provedor."
+_UPDATE_BYTES = 20 * 1024 * 1024
+_UPDATE_SECONDS = 60
+_UPDATE_MODELS = 300
+_UPDATE_PROVIDERS = ("deepseek", "anthropic", "openai", "google")
 _ORIGINS = ("embutido", "atualizado", "editado")
 _MODEL = re.compile(r"[a-z0-9][a-z0-9_-]*/[A-Za-z0-9][\w.:@/+-]{0,150}", re.ASCII)
 _VALUES = {
@@ -312,3 +322,175 @@ def _cost(price: Price, usage: Usage) -> Cost:
             parts[field] = tokens * value / _PER if tokens else Decimal(0)
         total = sum(parts.values(), Decimal(0))
     return Cost(price.band, total, parts, price)
+
+
+@dataclass(frozen=True)
+class Update:
+    """Proposta de atualização: quem chama mostra as mudanças e só então usa a tabela."""
+
+    table: PriceTable
+    changes: tuple[str, ...]  # "modelo: antes → depois"
+
+
+async def fetch_updates(
+    table: PriceTable,
+    *,
+    fetch: Callable[..., Awaitable] | None = None,
+    today: date | None = None,
+) -> Update:
+    """Baixa a lista pública do models.dev. O pedido não leva nada do usuário."""
+    if fetch is None:
+        from featherbox_kit.net import fetch
+    from featherbox_kit.net import NetError
+
+    try:
+        async with asyncio.timeout(_UPDATE_SECONDS):
+            answer = await fetch(UPDATE_URL, max_bytes=_UPDATE_BYTES, accept="application/json")
+    except TimeoutError as error:
+        raise TokenError("O models.dev demorou demais para responder.") from error
+    except NetError as error:
+        raise TokenError(f"Os preços não foram atualizados: {error}") from error
+    try:
+        # NaN e Infinity viram None, que não é preço válido.
+        data = json.loads(
+            answer.data, parse_float=Decimal, parse_int=Decimal, parse_constant=lambda _: None
+        )
+    except (ArithmeticError, ValueError, RecursionError) as error:
+        raise TokenError("O models.dev enviou uma resposta que não pôde ser lida.") from error
+
+    fresh = _read_update(data, today or date.today())
+    if not fresh:
+        raise TokenError("O models.dev não trouxe nenhum preço confiável. Nada foi alterado.")
+    rows = {model: tuple(table.prices(model)) for model in table.models()}
+    changes: list[str] = []
+    for model, prices in fresh.items():
+        before = rows.get(model, ())
+        rows[model] = _merge(before, prices)
+        changes += _describe(model, before, rows[model])
+    return Update(PriceTable(rows, table.notices), tuple(changes))
+
+
+def _read_update(data: object, today: date) -> dict[str, tuple[Price, ...]]:
+    found: dict[str, tuple[Price, ...]] = {}
+    for provider in _UPDATE_PROVIDERS:
+        entry = data.get(provider) if isinstance(data, dict) else None
+        models = entry.get("models") if isinstance(entry, dict) else None
+        for raw_id, item in models.items() if isinstance(models, dict) else ():
+            if len(found) >= _UPDATE_MODELS:
+                return found
+            model = f"{provider}/{_clean(raw_id)}"
+            try:
+                prices = _group(_read_item(model, item, today))[model]
+            except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
+                continue  # item sem preço ou estranho: fica como estava
+            found.setdefault(model, prices)
+    return found
+
+
+def _read_item(model: str, item: dict, today: date) -> list[Price]:
+    modalities = item["modalities"]
+    if "text" not in modalities["input"] or modalities["output"] != ["text"]:
+        raise ValueError("não é um modelo de texto")
+    cost = item["cost"]
+    tiers = cost.get("tiers", [])
+    if "context_over_200k" in cost and not tiers:
+        raise ValueError("faixa sem o limite exato")
+    values = [(0, cost)]
+    for tier in tiers:
+        size = tier["tier"]["size"]
+        # O teto vem antes do int(): um expoente enorme travaria a conversão.
+        if tier["tier"]["type"] != "context" or not 0 < size <= _MAX_TOKENS or size % 1:
+            raise ValueError("faixa desconhecida")
+        values.append((int(size), tier))
+    builtin = _builtin().get(model, ())
+    note = " ".join(filter(None, (_UPDATE_NOTE, builtin[0].note if builtin else "")))
+    # Do DeepSeek, a lista só traz o preço fora do pico.
+    band = "fora_do_pico" if model.startswith("deepseek/") else "padrao"
+    if band == "fora_do_pico" and not builtin:
+        note += " O preço de pico deste modelo é desconhecido."
+    return [
+        Price(
+            model=model,
+            label=_clean(item.get("name")) or model.partition("/")[2],
+            band=band,
+            above=above,
+            input=_positive(value["input"]),
+            output=_positive(value["output"]),
+            cache_read=_cache(value.get("cache_read")),
+            cache_write=_cache(value.get("cache_write")),
+            source=UPDATE_SOURCE,
+            checked=today,
+            origin="atualizado",
+            note=note,
+        )
+        for above, value in values
+    ]
+
+
+def _positive(value: Decimal) -> Decimal:
+    """Na lista, zero é usado também em modelo sem cobrança por token: não vira preço."""
+    if value == 0:
+        raise ValueError("preço zerado")
+    return value
+
+
+def _cache(value: Decimal | None) -> Decimal | None:
+    return None if value == 0 else value
+
+
+def _clean(text: object) -> str:
+    if not isinstance(text, str):
+        return ""
+    return "".join(c for c in text if unicodedata.category(c)[0] != "C").strip()[:100]
+
+
+def _merge(before: tuple[Price, ...], fresh: tuple[Price, ...]) -> tuple[Price, ...]:
+    """Preço novo entra; o editado e o de pico, que a lista não traz, ficam."""
+    rows = {(p.band, p.above): p for p in fresh}
+    for price in before:
+        if price.origin == "editado" or price.band == "pico":
+            rows[price.band, price.above] = price
+    try:
+        return _group(rows.values())[fresh[0].model]
+    except TokenError:  # o usuário cadastrou o modelo com outras faixas: vale o dele
+        return before
+
+
+def _describe(model: str, before: tuple[Price, ...], after: tuple[Price, ...]) -> list[str]:
+    old = {(p.band, p.above): p for p in before}
+    new = {(p.band, p.above): p for p in after}
+    lines = []
+    updated = False
+    for key in old | new:
+        name = model + _suffix(*key)
+        was, now = old.get(key), new.get(key)
+        if now is not None and now.origin == "editado":
+            lines.append(f"{name}: mantido o preço que você editou")
+        elif was is None:
+            lines.append(f"{name}: sem preço → {_values(now)}")
+        elif now is None:
+            lines.append(f"{name}: {_values(was)} → faixa retirada")
+        elif _values(was) != _values(now):
+            updated = True
+            lines.append(f"{name}: {_values(was)} → {_values(now)}")
+    if updated and (peak := new.get(("pico", 0))) and peak.origin != "editado":
+        lines.append(
+            f"{model} (pico): não consta no models.dev; continua o de {peak.checked:%d/%m/%Y}"
+        )
+    return lines
+
+
+def _suffix(band: str, above: int) -> str:
+    parts = [BANDS[band]] if band != "padrao" else []
+    if above:
+        parts.append(f"acima de {above:,} tokens".replace(",", "."))
+    return f" ({', '.join(parts)})" if parts else ""
+
+
+def _values(price: Price) -> str:
+    texts = []
+    for field, name in _VALUES.items():
+        value = getattr(price, field)
+        shown = "desconhecido" if value is None else f"{value.normalize():f}".replace(".", ",")
+        texts.append(f"{name} {shown}")
+    return ", ".join(texts)
