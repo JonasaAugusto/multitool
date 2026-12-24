@@ -2,26 +2,27 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QComboBox, QPlainTextEdit
 
 from featherbox_kit.ai import AIError, require_key
-from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
+from featherbox_kit.qt.ai_panel import AIPanel
+from featherbox_kit.qt.widgets import Card, ToolPage, button, muted, row
 
 from . import logic
 
-NOTICE = (
-    "Ao clicar em Criar prompt, a descrição sai deste computador e vai para a API da DeepSeek. "
-    "Não cole senhas, chaves ou informações confidenciais."
+PRIVACY = (
+    "Nada é enviado antes de você conferir o texto e clicar em Enviar agora. O que aparece na "
+    "prévia sai deste computador e vai para a API da DeepSeek. Cada envio é um pedido cobrado."
 )
 
 
 class PromptAssistantPage(ToolPage):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(ctx, parent)
-        self.task = None
 
         source = Card("O que você quer")
         self.request = QPlainTextEdit()
@@ -38,15 +39,12 @@ class PromptAssistantPage(ToolPage):
         for value, (label, _) in logic.LANGUAGES.items():
             self.language.addItem(label, value)
         source.body.addLayout(row(muted("Destino"), self.target, muted("Idioma"), self.language))
-        source.body.addWidget(muted(NOTICE))
-        self.run_button = button("Criar prompt", "primary", "sparkles")
-        self.run_button.clicked.connect(self.improve)
-        self.cancel_button = button("Cancelar", icon="stop")
-        self.cancel_button.clicked.connect(self.cancel)
-        self.cancel_button.setEnabled(False)
-        source.body.addLayout(row(self.run_button, self.cancel_button))
-        self.status = StatusLabel()
-        source.body.addWidget(self.status)
+        self.ai = AIPanel(ctx, PRIVACY, "Criar prompt", maskable=True)
+        self.ai.run_button.clicked.connect(self.improve)
+        source.body.addWidget(self.ai)
+        self.request.textChanged.connect(self.ai.withdraw)
+        for combo in (self.target, self.language):
+            combo.currentIndexChanged.connect(self.ai.withdraw)
         self.body.addWidget(source)
 
         result = Card("Prompt")
@@ -73,58 +71,49 @@ class PromptAssistantPage(ToolPage):
                 combo.setCurrentIndex(index)
 
     def improve(self) -> None:
-        if self.task is not None and not self.task.done():
-            return
-        try:
-            request = logic.build_request(
+        """Mostra o que sairia; quem envia é o Enviar agora."""
+        self._propose(
+            lambda: logic.build_request(
                 self.request.toPlainText(),
                 self.target.currentData(),
                 self.language.currentData(),
+                personal=self.ai.mask_personal,
             )
-            client = self.ctx.ai
-            require_key(client)
+        )
+
+    def _propose(self, build: Callable[[], logic.Request]) -> None:
+        if not self.ai.cancel_button.isHidden():
+            return  # há um pedido em andamento
+        try:
+            request = build()
+            require_key(self.ctx.ai)
         except (logic.PromptError, AIError) as error:
-            self.status.show_message(str(error), "error")
+            self.ai.withdraw()
+            self.ai.status.show_message(str(error), "error")
             return
-        self._set_busy(True)
-        self.status.show_message("Escrevendo o prompt com a DeepSeek…", "busy")
-        self.task = self.ctx.run_async(
-            logic.improve(client, self.ctx.ai_model, request), self._done, self._failed
+        model = self.ctx.ai_model
+        self.ai.propose(
+            request.sending(),
+            lambda: logic.improve(self.ctx.ai, model, request),
+            self._done,
+            model=model,
         )
 
     def _done(self, result: logic.Improved) -> None:
-        self._set_busy(False)
         self.output.setPlainText(result.prompt)
-        notes = logic.render_notes(result)
+        notes = "\n\n".join(filter(None, (*result.warnings, logic.render_notes(result))))
         self.notes.setText(notes)
         self.notes.setVisible(bool(notes))
-        self.status.show_message("Prompt pronto.", "ok")
-
-    def _failed(self, error: Exception) -> None:
-        self._set_busy(False)
-        if isinstance(error, logic.PromptError | AIError):
-            message = str(error)
-        else:
-            message = f"Erro inesperado ({type(error).__name__})."
-        self.status.show_message(message, "error")
+        self.ai.show_usage(result.usage, result.model)
+        self.ai.status.show_message("Prompt pronto.", "ok")
 
     def copy(self) -> None:
         if self.output.toPlainText():
             QGuiApplication.clipboard().setText(self.output.toPlainText())
-            self.status.show_message("Copiado.", "ok")
-
-    def _set_busy(self, busy: bool) -> None:
-        self.run_button.setEnabled(not busy)
-        self.cancel_button.setEnabled(busy)
-
-    def cancel(self) -> None:
-        self.shutdown()
-        self._set_busy(False)
-        self.status.show_message("Cancelado.")
+            self.ai.status.show_message("Copiado.", "ok")
 
     def shutdown(self) -> None:
-        if self.task is not None and not self.task.done():
-            self.task.cancel()
+        self.ai.shutdown()
 
 
 if __name__ == "__main__":
