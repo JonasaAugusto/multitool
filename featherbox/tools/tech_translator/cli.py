@@ -8,16 +8,24 @@ import sys
 
 from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
-from featherbox_kit.cli_ai import add_ai, client_or_env, deepseek_client, show_usage
+from featherbox_kit.cli_ai import (
+    add_ai,
+    add_preview,
+    client_or_env,
+    deepseek_client,
+    show_sending,
+    show_usage,
+)
 
-from . import logic
+from . import glossary, logic
 
 __all__ = ["deepseek_client", "main"]  # a tela avulsa (ui.py) usa o mesmo cliente
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Traduz texto técnico entre português e inglês, sem traduzir código."
+        description="Traduz texto técnico entre português e inglês. Código, links e variáveis não "
+        "são enviados e voltam como estavam; o que não voltar é avisado."
     )
     parser.add_argument("arquivo", help='texto em UTF-8; "-" lê da entrada padrão')
     parser.add_argument(
@@ -26,8 +34,19 @@ def _parser() -> argparse.ArgumentParser:
         default="auto",
         help="sentido da tradução (padrão: auto, que detecta o idioma)",
     )
-    parser.add_argument("--contexto", default="", help="assunto ou glossário: 'fila' = queue")
-    add_ai(parser, "o texto e o contexto")
+    parser.add_argument("--contexto", default="", help="assunto do texto, para a IA consultar")
+    parser.add_argument(
+        "--glossario",
+        metavar="TERMOS.txt",
+        help='arquivo com um termo por linha, "português = inglês": fila = queue',
+    )
+    parser.add_argument(
+        "--traduzir-comentarios",
+        action="store_true",
+        help="traduz os comentários dos blocos de código, que então são enviados",
+    )
+    add_ai(parser, "o texto, o contexto e os termos do glossário que aparecem nele")
+    add_preview(parser)
     cli.add_output(parser)
     return parser
 
@@ -36,25 +55,40 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
     cli.setup_streams()
     args = _parser().parse_args(argv)
 
-    def action() -> None:
+    def progress(number: int, total: int) -> None:
+        if total > 1:
+            print(f"Pedido {number} de {total}", file=sys.stderr, flush=True)
+
+    def action() -> int:
         # Antes do envio, para não gastar tokens com um resultado que não poderia ser gravado.
         cli.check_output(args)
-        if len(args.contexto.strip()) > logic.MAX_CONTEXT_CHARS:  # a lógica cortaria sem avisar
-            raise logic.TranslationError(
-                f"Contexto longo demais (máximo de {logic.MAX_CONTEXT_CHARS} caracteres)."
-            )
-        messages = logic.build_messages(cli.read_text(args.arquivo), args.direcao, args.contexto)
-        result = asyncio.run(logic.translate(client_or_env(client), args.modelo, messages))
-        cli.write_output(args, f"{result.text}\n")
+        terms = glossary.parse_lines(cli.read_text(args.glossario)) if args.glossario else ()
+        job = logic.prepare(
+            cli.read_text(args.arquivo),
+            args.direcao,
+            args.contexto,
+            terms=terms,
+            comments=args.traduzir_comentarios,
+            personal=not args.sem_mascara,
+        )
+        if args.ver_envio:
+            show_sending(logic.preview(job))
+            return 0
+        result = asyncio.run(logic.run(client_or_env(client), args.modelo, job, on_start=progress))
+        for warning in result.warnings:
+            print(f"Aviso: {warning}", file=sys.stderr)
+        cli.write_output(args, result.text if result.text.endswith("\n") else f"{result.text}\n")
+        if args.uso:
+            show_usage(result.usage, result.model)
         if result.truncated:
             print(
-                "Aviso: a resposta foi cortada e a tradução está incompleta. Envie em partes.",
+                "Erro: a tradução está incompleta. O que faltou está no original, entre "
+                f"“{logic.UNTRANSLATED}” e “{logic.UNTRANSLATED_END}”.",
                 file=sys.stderr,
             )
-        if args.uso:
-            show_usage(result.usage)
+        return int(result.truncated)
 
-    return cli.run(action, logic.TranslationError, AIError)
+    return cli.run(action, logic.TranslationError, glossary.GlossaryError, AIError)
 
 
 if __name__ == "__main__":

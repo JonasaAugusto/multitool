@@ -8,6 +8,7 @@ import pytest
 from featherbox_kit.ai import Usage
 
 from .. import cli, logic
+from .test_blocks import CPF, EMAIL, SECRET, Translator, long_text, swap
 from .test_logic import REPLY, ChatOnly
 
 TEXT = "Roll back the deploy.\nThen open a pull request."
@@ -35,20 +36,77 @@ def client():
 
 
 def test_prints_only_the_translation(source, client, capsysbinary):
-    args = [source, "--direcao", "en-pt", "--contexto", "fila = queue"]
+    args = [source, "--direcao", "en-pt", "--contexto", "API de filas"]
     assert cli.main(args, client) == 0
     out, err = capsysbinary.readouterr()
     assert out == OUTPUT and err == b""
     messages, _, json_mode, _ = client.calls[0]
     sent = messages[1]["content"]
-    assert TEXT in sent and "inglês para o português" in sent and "fila = queue" in sent
+    assert TEXT in sent and "inglês para o português" in sent and "API de filas" in sent
     assert json_mode is False
 
 
-def test_truncated_reply_warns(source, capsys):
-    assert cli.main([source], ChatOnly("metade", finish_reason="length")) == 0
+def test_interrupted_reply_is_an_error(source, capsys):
+    assert cli.main([source, "--uso"], ChatOnly("metade", finish_reason="length")) == 1
     out, err = capsys.readouterr()
-    assert out == "metade\n" and "incompleta" in err
+    assert out == "" and "cortada" in err
+
+
+def test_failed_block_is_written_in_the_original_with_code_1(tmp_path, capsys):
+    source, target = tmp_path / "longo.md", tmp_path / "saida.md"
+    source.write_text(long_text(), encoding="utf-8", newline="")
+    client = Translator(swap, {3: "aborted"})
+    args = [str(source), "--direcao", "pt-en", "--saida", str(target)]
+    assert cli.main(args, client) == 1
+    out, err = capsys.readouterr()
+    total = len(client.sent)
+    assert out == "" and f"Pedido 2 de {total}" in err and "incompleta" in err
+    assert f"Aviso: Bloco 3 de {total}: [não traduzido]" in err
+    text = target.read_text("utf-8")
+    assert text.count("[não traduzido]") == 1 and text.endswith("\n \n")
+
+
+def test_glossary_file(tmp_path, capsys):
+    source, terms = tmp_path / "a.txt", tmp_path / "termos.txt"
+    source.write_text("As filas cheias do serviço.", encoding="utf-8")
+    terms.write_text("# meus\nfila = queue\nnuvem = cloud\n", encoding="utf-8")
+    client = ChatOnly("The full lines of the service.")
+    assert cli.main([str(source), "--glossario", str(terms)], client) == 0
+    out, err = capsys.readouterr()
+    sent = client.calls[0][0][1]["content"]
+    assert "fila = queue" in sent and "nuvem" not in sent
+    assert out == "The full lines of the service.\n" and "“fila = queue”" in err
+    terms.write_text("fila", encoding="utf-8")
+    assert cli.main([str(source), "--glossario", str(terms)], client) == 1
+    assert "Linha 1" in capsys.readouterr().err and len(client.calls) == 1
+
+
+def test_comments_are_sent_only_when_asked(tmp_path, capsys):
+    source = tmp_path / "a.md"
+    source.write_text("Veja o código:\n\n```py\nx = 1  # conta os itens\n```\n", encoding="utf-8")
+    for extra, expected in (([], False), (["--traduzir-comentarios"], True)):
+        client = Translator(swap)
+        assert cli.main([str(source), *extra], client) == 0
+        assert ("conta os itens" in client.sent[0][1]["content"]) is expected
+        out = capsys.readouterr().out
+        assert "x = 1  # " in out and ("conta os itens" in out) is not expected
+
+
+def test_preview_needs_no_key_and_equals_what_is_sent(tmp_path, monkeypatch, capsysbinary):
+    # Sem sorteio, para as duas execuções montarem os mesmos marcadores.
+    monkeypatch.setattr("secrets.token_hex", lambda size: "a1b2c3d4e5f60718"[: size * 2])
+    source = tmp_path / "a.txt"
+    source.write_text(f"Fale com {EMAIL}, CPF {CPF}, chave {SECRET}.", encoding="utf-8")
+    for extra in ([], ["--sem-mascara"]):
+        monkeypatch.setattr("featherbox_kit.outgoing._recent", [])
+        assert cli.main([str(source), "--ver-envio", *extra]) == 0
+        shown = capsysbinary.readouterr().out.decode()
+        monkeypatch.setattr("featherbox_kit.outgoing._recent", [])
+        client = Translator(swap)
+        assert cli.main([str(source), *extra], client) == 0
+        assert client.sent[0][1]["content"] == shown
+        assert SECRET not in shown and (CPF in shown) is bool(extra)
+        assert SECRET in capsysbinary.readouterr().out.decode()
 
 
 def test_long_context_is_refused_instead_of_cut(source, client, capsys):
