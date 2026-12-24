@@ -7,12 +7,15 @@ pedidos. Nada aqui executa comandos, faz commit ou altera arquivos.
 from __future__ import annotations
 
 import re
+import unicodedata
 from bisect import bisect_right
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
+from featherbox_kit.ai import AIClient, AIResponseError, Usage, parse_json, run_batch
 from featherbox_kit.outgoing import Outgoing, Sending, Span, personal_spans, protect, sending
-from featherbox_kit.prompts import Isolation
+from featherbox_kit.prompts import Isolation, as_text
 from featherbox_kit.sensitive import secret_spans
 
 from .logic import DiffError
@@ -42,6 +45,14 @@ se ele estiver no diff. Texto puro: sem crases, sem comandos e sem "git".
 
 
 @dataclass(frozen=True)
+class Point:
+    excerpt: str
+    text: str
+    found: bool  # o trecho está mesmo no arquivo citado
+    file: str = ""  # "A", "B" ou o que a IA tiver respondido
+
+
+@dataclass(frozen=True)
 class Part:
     text: str  # pedaço do diff mascarado, como vai no pedido
     first: int  # linhas do diff enviado
@@ -60,6 +71,16 @@ class Request:
 
     def sending(self) -> Sending:
         return sending(self.messages, [self.outgoing])
+
+
+@dataclass(frozen=True)
+class Explanation:
+    summary: str
+    points: tuple[Point, ...]
+    warnings: tuple[str, ...]
+    usage: Usage
+    model: str = ""
+    complete: bool = True  # False: a explicação não cobre o diff inteiro
 
 
 # -- pedido -----------------------------------------------------------------
@@ -153,3 +174,172 @@ def _split(text: str) -> tuple[Part, ...]:
         parts.append(Part("".join(lines[start:end]), start + 1, end))
         start = end
     return tuple(parts)
+
+
+# -- envio e conferência ----------------------------------------------------
+async def explain(
+    client: AIClient,
+    model: str | None,
+    request: Request,
+    *,
+    on_part: Callable[[int, int], None] | None = None,
+) -> Explanation:
+    """Envia só as conversas de ``request``, uma vez cada, e confere o que a IA citou.
+
+    Uma parte sem resposta aproveitável não é pedida de novo: ela aparece em ``warnings`` e
+    ``complete`` fica falso. Sem nenhuma resposta, levanta ``AIResponseError``.
+    """
+    total = len(request.parts)
+    used_model = ""
+
+    def job(index: int):
+        async def ask() -> tuple[tuple[int, dict[str, Any]], Usage]:
+            nonlocal used_model
+            if on_part:
+                on_part(index + 1, total)
+            result = await client.chat(request.messages[index], model=model, json_mode=True)
+            used_model = result.model or used_model
+            data = parse_json(result)
+            if not isinstance(data, dict) or not (
+                as_text(data.get("resumo")) or _points(data, request, index)
+            ):
+                raise AIResponseError("A IA respondeu fora do formato pedido.", usage=result.usage)
+            return (index, data), result.usage
+
+        return ask
+
+    run = await run_batch([job(index) for index in range(total)])
+    if not run.results:
+        raise AIResponseError(next(iter(run.errors.values())), usage=run.usage)
+
+    answers: dict[int, dict[str, Any]] = dict(run.results)
+    warnings = list(request.warnings)
+    missing = [index for index in range(total) if index not in answers]
+    for index in missing:
+        part = request.parts[index]
+        reason = run.errors.get(index, "Não foi enviada, porque o envio parou antes.")
+        warnings.append(
+            f"Ficou de fora a parte {index + 1} de {total} (linhas {part.first} a {part.last} do "
+            f"diff enviado). {reason}"
+        )
+    summaries, points = [], []
+    for index, data in answers.items():
+        if summary := _shown(data.get("resumo"), request):
+            summaries.append(f"Parte {index + 1}: {summary}" if total > 1 else summary)
+        points += _points(data, request, index)
+    if not summaries:
+        warnings.append("A IA não mandou o resumo.")
+    if unknown := sum(not point.found for point in points):
+        warnings.append(
+            f"{unknown} trecho(s) citado(s) não foram encontrados no diff: veja os marcados como "
+            "não conferidos."
+        )
+    said = "\n".join([*summaries, *(point.text for point in points)])
+    warnings += _unknown_files(said, request)
+    return Explanation(
+        summary="\n".join(summaries),
+        points=tuple(points),
+        warnings=tuple(warnings),
+        usage=run.usage,
+        model=used_model,
+        complete=not missing,
+    )
+
+
+_MARKER = re.compile(r"\[\[([A-Z][A-Z0-9_]*)-[0-9a-f]{4,32}-\d+\]\]")
+_SECRET_KINDS = ("SENHA", "CHAVE", "TOKEN")
+
+
+def _shown(value: Any, request: Request) -> str:
+    """Texto da IA pronto para mostrar: sem marcadores, valores ocultos ou caracteres invisíveis."""
+
+    def hidden(match: re.Match[str]) -> str:
+        if match[0] not in request.outgoing.text:
+            return match[0]
+        return "(segredo oculto)" if match[1] in _SECRET_KINDS else "(dado oculto)"
+
+    text = request.isolation.strip(as_text(value)).replace("\r\n", "\n")
+    return _MARKER.sub(hidden, _visible(text)).strip()
+
+
+def _visible(text: str) -> str:
+    return "".join(
+        char
+        for char in text
+        if char in "\n\t\u200d" or unicodedata.category(char) not in ("Cc", "Cf")
+    )
+
+
+def _points(data: dict[str, Any], request: Request, index: int) -> list[Point]:
+    points = []
+    items = data.get("pontos")
+    for item in items if isinstance(items, list) else ():
+        if not isinstance(item, dict):
+            continue
+        raw, file = as_text(item.get("trecho")), as_text(item.get("arquivo"))
+        text = _shown(item.get("explicacao"), request)
+        if side := re.fullmatch(r"(?i)(?:arquivo |texto )?([ab])", file):
+            file = side[1].upper()
+        if raw or text:
+            found = _is_in_diff(raw, file, request.parts[index].text)
+            points.append(Point(_shown(raw, request), text, found, _shown(file, request)))
+    return points
+
+
+def _is_in_diff(excerpt: str, file: str, diff: str) -> bool:
+    """Diz se o trecho está no arquivo citado; sem arquivo, basta estar em um dos dois."""
+    if not any(char.isalnum() for char in excerpt):
+        return False  # "}" existe em qualquer lugar e não prova nada
+    for side, sign in (("A", "-"), ("B", "+")):
+        if file not in ("", side):
+            continue
+        lines = []
+        for number, line in enumerate(diff.split("\n")):
+            if line.startswith("@@") or (number < 2 and line in ("--- A", "+++ B")):
+                lines.append("\0")  # um trecho não junta o fim de um bloco com o começo de outro
+            elif line.startswith((" ", sign)):
+                lines.append(_spaces(line[1:]))
+        content = "\n".join(lines)
+        rows = excerpt.split("\n")
+        unsigned = [row[1:] if row.startswith((" ", sign)) else row for row in rows]
+        if any("\n".join(map(_spaces, option)) in content for option in (rows, unsigned)):
+            return True
+    return False
+
+
+def _spaces(line: str) -> str:
+    return " ".join(line.split())
+
+
+# Só extensões comuns: "objeto.metodo" e "Node.js" não são nomes de arquivo.
+_FILE = re.compile(
+    r"[\w./\\-]*\w\.(?:py|toml|json|ya?ml|md|txt|html?|css|tsx?|jsx|java|cs|cpp|go|rs|php|rb|sql|sh"
+    r"|ps1|bat|ini|cfg|env|xml|csv|lock)\b",
+    re.IGNORECASE,
+)
+
+
+def _unknown_files(text: str, request: Request) -> list[str]:
+    diff = request.outgoing.text.casefold()
+    names = dict.fromkeys(name for name in _FILE.findall(text) if name.casefold() not in diff)
+    return [f"Arquivo citado, mas ausente do diff (não conferido): {name}" for name in names]
+
+
+def render(result: Explanation) -> str:
+    """Relatório em texto puro, com o que não foi conferido apontado e sem aspas."""
+    blocks = [] if result.complete else ["EXPLICAÇÃO INCOMPLETA: veja os avisos."]
+    if result.summary:
+        blocks.append(f"RESUMO\n{result.summary}")
+    if result.points:
+        blocks.append("PONTOS\n" + "\n".join(map(_render_point, result.points)))
+    return "\n\n".join(blocks)
+
+
+def _render_point(point: Point) -> str:
+    excerpt = _spaces(point.excerpt)
+    if len(excerpt) > 200:
+        excerpt = excerpt[:200] + "…"
+    where = f" em {point.file}" if point.file else ""
+    if point.found:
+        return f"- “{excerpt}”{where}: {point.text}"
+    return f"- [não conferido] {excerpt or 'sem trecho'}{where}: {point.text}"
