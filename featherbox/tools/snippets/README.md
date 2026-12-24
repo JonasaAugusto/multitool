@@ -18,11 +18,14 @@ cmd). Nada vem pré-cadastrado.
    espaço especial) ou se passar de 8.000 caracteres.
 3. O texto vai à DeepSeek (modelo pro) para uma avaliação de risco. **O comando inteiro sai do
    computador**: não deixe senhas ou chaves nele.
-4. Um modal mostra o aviso, o comando exato, a forma de chamada e a pasta (a do usuário). Enter,
-   Esc e fechar a janela negam. Sem chave, com erro ou com resposta fora do formato, o modal diz
-   que **não houve revisão** e exige marcar uma caixa; risco alto também exige.
+4. O mesmo texto passa pela verificação local (veja abaixo), que não usa a internet. O risco final é
+   o maior entre ela e a IA.
+5. Um modal mostra os alertas locais, a avaliação da IA, o comando exato, a forma de chamada e a
+   pasta (a do usuário). Enter, Esc e fechar a janela negam. É preciso marcar uma caixa quando não
+   houve revisão (sem chave, com erro ou resposta fora do formato), quando o risco final é alto e
+   quando a verificação local não conhece tudo o que há no comando.
    Trocar de tela durante a revisão a cancela.
-5. A mesma string revisada é a executada, mesmo que o editor mude nesse intervalo:
+6. A mesma string revisada é a executada, mesmo que o editor mude nesse intervalo:
 
 | Tipo | Chamada |
 |---|---|
@@ -53,6 +56,28 @@ preâmbulo na forma de chamada.
 
 O aviso da IA pode errar e não bloqueia nada: a decisão é sua.
 
+## Verificação local
+
+`rules.py` separa o texto em comandos e palavras como o terminal faria e procura, sem executar nada:
+
+| Risco | O que procura |
+|---|---|
+| Alto | apagar em massa, formatar, sobrescrever discos, descartar histórico do Git; baixar e executar; código em Base64 ou montado em partes; desligar proteções; criar contas, serviços e tarefas; mexer na inicialização, no registro e em permissões |
+| Médio | apagar um arquivo, gravar por cima (`>`), copiar e mover, parar serviços e programas, instalar pacotes, baixar arquivo, mudar variáveis permanentes |
+| Não avaliado | qualquer comando, script, método ou opção que não esteja nas listas |
+
+Aspas e crases no meio do nome, `^` do cmd, apelidos (`ri`, `iex`), parâmetros abreviados (`-rec`),
+comandos encadeados e um terminal que chama outro (`cmd /c`, `powershell -c`, `bash -c`, `wsl`) são
+desfeitos antes de comparar.
+
+- As regras **só aumentam** o risco dado pela IA; nunca o diminuem.
+- **Não é um antivírus.** Um comando sem alerta pode ser perigoso, e há como escapar das regras.
+- Ela não lê arquivos: `script.ps1`, `npm run` e `python arquivo.py` ficam como não avaliados, e o
+  nome de um comando conhecido pode ter sido trocado por outro programa no computador.
+- O conteúdo de variáveis não é conhecido: `Remove-Item $pasta` vale como risco médio, mesmo que
+  `$pasta` seja uma unidade inteira.
+- Um comando perigoso escrito dentro de um texto ou comentário pode dar alarme falso.
+
 ## Limites do terminal
 
 - Sem entrada de teclado: comandos que fazem perguntas precisam de opções que as dispensem.
@@ -77,8 +102,8 @@ Título `Listar processos`, tipo PowerShell, conteúdo `Get-Process | Select-Obj
 
 ## Usar em outro projeto
 
-A lógica (`logic.py`: modelo, busca, preparo e revisão) e a execução (`runner.py`) não usam Qt. O
-exemplo guarda, busca, prepara e revisa com uma IA de mentira. **Nada é executado.**
+A lógica (`logic.py`: modelo, busca, preparo e revisão), as regras (`rules.py`) e a execução
+(`runner.py`) não usam Qt. O exemplo guarda, busca, prepara e revisa com uma IA de mentira. **Nada é executado.**
 
 ```python
 import asyncio
@@ -86,7 +111,7 @@ import json
 
 from featherbox_kit.ai import ChatResult
 from featherbox_kit.data import MemoryData
-from snippets import logic, runner
+from snippets import logic, rules, runner
 
 
 class MinhaIA:
@@ -111,6 +136,15 @@ outcome = asyncio.run(logic.review_command(MinhaIA(), None, plan.shell, plan.com
 assert outcome.review is not None and outcome.review.risk == "baixo"
 print(logic.RISK_LABELS[outcome.review.risk], "-", outcome.review.summary)
 
+assessment = logic.assess(plan.shell, plan.command, outcome)
+assert not assessment.needs_confirmation
+
+# A IA disse "baixo", mas a regra local prevalece. O comando é só texto; nada é executado.
+deletion = "Remove-Item -Recurse -Force pasta"
+print([alert.reason for alert in rules.check("powershell", deletion)])
+assessment = logic.assess("powershell", deletion, outcome)
+assert assessment.risk == "alto" and assessment.needs_confirmation
+
 try:
     logic.prepare_command("echo \u202eabc")  # caractere que inverte o texto na tela
 except logic.SnippetError as error:
@@ -123,7 +157,8 @@ else:
 `outcome.failure` diz o motivo. Para executar, só no Windows, use `runner.CommandRun(plan, pasta)`,
 em que `pasta` devolve um gerenciador de contexto com um `Path` temporário. **`CommandRun` não pede
 aprovação:** mostre antes o comando exato, `plan.invocation` e `plan.cwd`, e só chame `start()` se a
-pessoa confirmar, como fazem `ui.py` e `cli.py`.
+pessoa confirmar, como fazem `ui.py` e `cli.py`. Se `assess(...).needs_confirmation` for verdadeiro,
+peça uma confirmação a mais.
 
 Pela linha de comando:
 
@@ -139,7 +174,7 @@ python -m snippets.cli rodar "Listar serviços" --dados meus.json --pasta C:\pro
   variável de ambiente `DEEPSEEK_API_KEY`. No app a ferramenta usa o modelo Pro; aqui vale o padrão
   do cliente (Flash), que `--modelo deepseek-v4-pro` troca.
 - `rodar` mostra a revisão, o comando exato, a forma de chamada e a pasta, e só executa se a pessoa
-  digitar `rodar`. Com risco alto, sem chave, sem resposta válida ou com `--sem-revisao` (que não
+  digitar `rodar`. Com risco alto (da IA ou da verificação local), com partes não avaliadas, sem chave, sem resposta válida ou com `--sem-revisao` (que não
   envia nada), é preciso digitar `assumo o risco`. O que foi digitado antes da pergunta é
   descartado.
 - Não há opção que dispense a pergunta. Com a entrada ou a saída de erros redirecionada, `rodar`
