@@ -112,10 +112,12 @@ def test_full_conversation_sends_only_what_was_previewed(talk):
     talk.finish()
     assert "Bom começo." in page.transcript.toPlainText()
     assert "Tokens usados" in page.ai.usage.text()
+    assert page.ai.run_button.isHidden() and page.answer.isHidden()  # não há mais o que enviar
     assert not page.ai.run_button.isEnabled() and not page.answer.isEnabled()
     assert not page.finish_button.isEnabled()
     page.reset_button.click()
     assert page.interview is None and page.ai.run_button.isEnabled()
+    assert not page.ai.run_button.isHidden()
     assert page.ai.run_button.text() == "Iniciar entrevista" and page.theme.isEnabled()
 
 
@@ -260,7 +262,7 @@ def test_unverified_score_stands_out_and_the_screen_says_it_was_left_out(talk):
     invented = {"value": 10, "quote": "<b>Ganhei um prêmio</b>"}
     talk.answer(ANSWER, {**NEXT, "notas": notes(clareza=invented, conteudo={"quote": ""})})
     rows = cells(page)
-    assert rows[0][1] == "10 de 10 (não conferida)"
+    assert rows[0][1] == "10 de 10\n(não conferida)"
     assert rows[0][3] == "Não conferido: “<b>Ganhei um prêmio</b>”"
     assert rows[1][3] == "Não conferido: a IA não citou nenhum"
     table, color = page.scores.table, theme.current().warn

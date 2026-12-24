@@ -64,7 +64,7 @@ class _ScoresTable(QTableWidget):
     def __init__(self) -> None:
         super().__init__(len(logic.CRITERIA), 4)
         self.setAccessibleName("Notas por critério")
-        self.setHorizontalHeaderLabels(["Critério", "Nota", "Motivo", "Trecho da sua resposta"])
+        self.setHorizontalHeaderLabels(["Critério", "Nota", "Motivo", "Trecho"])
         self.verticalHeader().hide()
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
@@ -78,7 +78,7 @@ class _ScoresTable(QTableWidget):
         for index, score in enumerate(scores):
             cells = (
                 logic.LABELS[score.criterion],
-                logic.render_value(score),
+                logic.render_value(score).replace(" (", "\n("),
                 score.reason or ("A IA não explicou" if score.value is not None else "—"),
                 _quote(score),
             )
@@ -516,9 +516,11 @@ class InterviewPage(ToolPage):
             field.setEnabled(interview is None and not busy)
         self.chat_card.setVisible(interview is not None)
         self.answer.setEnabled(talking)
+        self.answer.setVisible(talking)
         self.answer.setReadOnly(busy)
         self.ai.run_button.setText("Iniciar entrevista" if interview is None else "Enviar resposta")
         self.ai.run_button.setEnabled(not busy and (interview is None or talking))
+        self.ai.run_button.setVisible(interview is None or talking)
         self.ai.mask_box.setVisible(interview is None)  # vale para a entrevista inteira
         self.finish_button.setVisible(interview is not None)
         self.finish_button.setEnabled(talking and not busy and interview.answers > 0)
