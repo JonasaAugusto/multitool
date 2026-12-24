@@ -29,7 +29,8 @@ _VERSION = 1
 _MAX_SAVED = 5000
 UPDATE_URL = "https://models.dev/api.json"
 UPDATE_SOURCE = "models.dev"
-_UPDATE_NOTE = "Lido do models.dev, que não é a página oficial do provedor."
+UPDATE_NOTE = "Lido do models.dev, que não é a página oficial do provedor."
+PEAK_NOTE = "O preço de pico deste modelo é desconhecido."
 _UPDATE_BYTES = 20 * 1024 * 1024
 _UPDATE_SECONDS = 60
 _UPDATE_MODELS = 300
@@ -403,11 +404,11 @@ def _read_item(model: str, item: dict, today: date) -> list[Price]:
             raise ValueError("faixa desconhecida")
         values.append((int(size), tier))
     builtin = _builtin().get(model, ())
-    note = " ".join(filter(None, (_UPDATE_NOTE, builtin[0].note if builtin else "")))
+    note = " ".join(filter(None, (UPDATE_NOTE, builtin[0].note if builtin else "")))
     # Do DeepSeek, a lista só traz o preço fora do pico.
     band = "fora_do_pico" if model.startswith("deepseek/") else "padrao"
     if band == "fora_do_pico" and not builtin:
-        note += " O preço de pico deste modelo é desconhecido."
+        note += f" {PEAK_NOTE}"
     return [
         Price(
             model=model,

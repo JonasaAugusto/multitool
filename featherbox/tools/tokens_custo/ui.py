@@ -32,12 +32,14 @@ from featherbox_kit.qt.widgets import (
     StatusLabel,
     ToolPage,
     button,
+    dialogs,
     muted,
     row,
 )
 
 from . import logic, report
-from .prices import PriceTable
+from .prices import PEAK_NOTE, PriceTable
+from .ui_prices import PriceDialog, PricesCard
 from .ui_vocab import VocabularyCard
 from .vocab import VOCABULARIES
 
@@ -154,8 +156,11 @@ def details_text(line: report.Line, today: date) -> str:
             rows.append(f"  {report.origin_text(price, today)}")
     if line.prices and report.cost_text(line, peak=True) == report.UNKNOWN:
         rows += ["", f"Custo no pico: {report.UNKNOWN}."]
-    if notes := dict.fromkeys(price.note for price in line.shown_prices if price.note):
-        rows += ["", *notes]
+    notes = dict.fromkeys(price.note for price in line.shown_prices)
+    if any(price.band == "pico" for price in line.prices):  # informado depois pelo usuário
+        notes = dict.fromkeys(note.replace(PEAK_NOTE, "").strip() for note in notes)
+    if shown := [note for note in notes if note]:
+        rows += ["", *shown]
     return "\n".join(rows)
 
 
@@ -173,6 +178,11 @@ class TokensPage(ToolPage):
         self._timer.timeout.connect(self.count_now)
         self.body.addWidget(self._build_input())
         self.body.addWidget(self._build_results())
+        self.prices_card = PricesCard(ctx, lambda: self.prices)
+        self.prices_card.accepted.connect(self._accept_update)
+        self.prices_card.busy_changed.connect(self._update_buttons)
+        self.prices_card.add_button.clicked.connect(self.add_model)
+        self.body.addWidget(self.prices_card)
         self.vocabularies = {name: VocabularyCard(ctx, name) for name in VOCABULARIES}
         for card in self.vocabularies.values():
             card.downloaded.connect(self.count_now)
@@ -351,11 +361,16 @@ class TokensPage(ToolPage):
         card.body.addWidget(self.price_problem)
         self.details = StatusLabel()
         card.body.addWidget(self.details)
-        self.results = card
+        self.edit_button = button("Editar preço…")
+        self.edit_button.clicked.connect(self.edit_price)
+        self.restore_button = button("Restaurar preço original")
+        self.restore_button.clicked.connect(self.restore_price)
+        card.body.addLayout(row(self.edit_button, self.restore_button))
         return card
 
     def _load_prices(self) -> None:
         """No início e quando um backup troca os dados."""
+        self.prices_card.reset()  # a proposta partia dos preços antigos
         problem = ""
         try:
             self.prices = PriceTable.load(self.ctx.data.get(PRICES_KEY))
@@ -363,8 +378,73 @@ class TokensPage(ToolPage):
             self.prices, problem = PriceTable.load(), str(error)
         if self.prices.notices:
             problem = " ".join(self.prices.notices)
+            problem += " Eles somem de vez na próxima mudança de preço."
         self.price_problem.show_message(problem, "warn")
         self._prices_changed()
+
+    def _save_prices(self, table: PriceTable, done: str) -> None:
+        """Grava só o que difere da tabela embutida. Se falhar, a tela fica como estava."""
+        try:
+            self.ctx.data.set(PRICES_KEY, table.to_dict())
+        except FileError as error:
+            self.price_problem.show_message(str(error), "error")
+            return
+        self.prices = table
+        self.price_problem.show_message(done, "ok")
+        self._prices_changed()
+        self.ctx.confirm_change()
+
+    def _accept_update(self, table: PriceTable) -> None:
+        self._save_prices(table, "Preços do models.dev, não oficiais, aplicados.")
+
+    def edit_price(self) -> None:
+        if (model := self.selected_model()) and not self.prices_card.busy:
+            self._open_dialog(model)
+
+    def add_model(self) -> None:
+        if not self.prices_card.busy:
+            self._open_dialog(self._extra)
+
+    def _open_dialog(self, model: str) -> None:
+        before = self.prices
+        dialog = PriceDialog(before, model, self)
+        accepted = dialog.exec() == PriceDialog.DialogCode.Accepted
+        table = dialog.table
+        dialog.deleteLater()
+        if not accepted:
+            return
+        if self.prices is not before:  # um backup restaurado com a caixa aberta
+            self.price_problem.show_message("Os preços mudaram. Edite de novo.", "warn")
+            return
+        self._save_prices(table, "Preço salvo, como informado por você.")
+
+    def restore_price(self) -> None:
+        model = self.selected_model()
+        if not model or self.prices_card.busy:
+            return
+        if dialogs.confirm(
+            self,
+            self.restore_button.text(),
+            f"O preço atual de {model} será perdido.",
+            self.restore_button.text(),
+        ):
+            table = self.prices.restored(model)
+            done = "Preço original restaurado." if table.prices(model) else "Modelo retirado."
+            self._save_prices(table, done)
+
+    def _update_buttons(self) -> None:
+        line = self.selected_line()
+        free = line is not None and not self.prices_card.busy
+        changed = free and any(price.origin != "embutido" for price in line.prices)
+        builtin = line is not None and bool(PriceTable.load().prices(line.model))
+        self.edit_button.setEnabled(free)
+        self.edit_button.setText(
+            "Editar preço…" if line is None or line.prices else "Informar preço…"
+        )
+        self.restore_button.setEnabled(changed)
+        self.restore_button.setText(
+            "Restaurar preço original" if builtin or not changed else "Retirar da tabela"
+        )
 
     def _prices_changed(self) -> None:
         self._extra = self._typed_model()
@@ -473,6 +553,7 @@ class TokensPage(ToolPage):
             if line
             else "Selecione um modelo para ver as parcelas do custo, a fonte e as observações."
         )
+        self._update_buttons()
 
     # -- ferramenta ---------------------------------------------------------
     def apply_params(self, params: dict[str, Any]) -> None:
@@ -485,6 +566,7 @@ class TokensPage(ToolPage):
 
     def shutdown(self) -> None:
         self._closed = True
+        self.prices_card.reset()
         for card in self.vocabularies.values():
             card.shutdown()
         self._timer.stop()
