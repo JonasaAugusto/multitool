@@ -14,6 +14,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from itertools import islice
 from typing import Any
 
 from featherbox_kit import inference, processes
@@ -23,6 +24,8 @@ from .logic import SummaryError
 
 PAGE_SECONDS = 45  # sem notícia por esse tempo, a página é dada como perdida
 MAX_BREAKS = 3  # páginas que podem travar ou derrubar a leitura antes de desistir das seguintes
+MIN_LETTERS = 200  # com menos que isso, imagem em metade da página é digitalização
+_MAX_OBJECTS = 2000  # desenhos olhados por página à procura de imagem
 MEMORY_LIMIT = 1536 * 1024 * 1024
 
 Progress = Callable[[int, int], None]  # páginas prontas, total
@@ -41,6 +44,7 @@ class PageText:
     number: int
     text: str
     origin: str  # "texto" | "ocr" | "vazia" | "falhou"
+    scanned: bool = False  # há conteúdo em imagem que o texto não traz; só o OCR lê
 
 
 @dataclass(frozen=True)
@@ -84,12 +88,23 @@ def read_pdf(
     _run_pages(data, "read", None, {}, info, on_page, cancel)
     if all(page.origin == "falhou" for page in pages):
         raise SummaryError("Não foi possível ler nenhuma página do PDF.")
+    if all(page.origin == "vazia" and not page.scanned for page in pages):
+        raise SummaryError("O PDF não tem texto: todas as páginas estão em branco.")
     notes = []
     if info["form"]:
         notes.append(
             "O PDF tem formulário: o que foi preenchido nos campos pode não ter sido lido."
         )
     return Document(source, tuple(pages), True, (*notes, *_page_warnings(pages)))
+
+
+def pages_to_ocr(document: Document) -> tuple[int, ...]:
+    """As páginas com conteúdo em imagem que ainda não passaram pelo OCR."""
+    return tuple(_pending(document.pages))
+
+
+def _pending(pages: Iterable[PageText]) -> list[int]:
+    return [p.number for p in pages if p.scanned and p.origin in ("texto", "vazia")]
 
 
 def _check_size(data: bytes) -> None:
@@ -117,8 +132,13 @@ def _ranges(numbers: Iterable[int]) -> str:
 
 def _page_warnings(pages: Iterable[PageText]) -> tuple[str, ...]:
     """Avisos que dependem só do estado das páginas."""
-    failed = [page.number for page in pages if page.origin == "falhou"]
-    return (f"Páginas que não puderam ser lidas: {_ranges(failed)}.",) if failed else ()
+    pages = tuple(pages)
+    found = []
+    if failed := [page.number for page in pages if page.origin == "falhou"]:
+        found.append(f"Páginas que não puderam ser lidas: {_ranges(failed)}.")
+    if pending := _pending(pages):
+        found.append(f"Páginas digitalizadas, ainda sem reconhecimento: {_ranges(pending)}.")
+    return tuple(found)
 
 
 # -- processo separado: lado de quem chama -----------------------------------
@@ -260,13 +280,41 @@ def _read(queue: Any, document: Any, task: dict[str, Any]) -> None:
         queue.put(("page", (number, value)))
 
 
-def _read_page(page: Any) -> tuple[str, str]:
+def _read_page(page: Any) -> tuple[str, str, bool]:
     textpage = page.get_textpage()
     try:
         text = _clean(textpage.get_text_range())
     finally:
         textpage.close()
-    return text, "texto" if text else "vazia"
+    return text, "texto" if text else "vazia", _is_scan(page, sum(map(str.isalnum, text)))
+
+
+def _is_scan(page: Any, letters: int) -> bool:
+    """Imagem em metade da página ou mais e pouco texto; ou desenho sem texto nenhum."""
+    import pypdfium2.raw as pdfium_c
+
+    if letters >= MIN_LETTERS:
+        return False
+    if not letters and pdfium_c.FPDFPage_GetAnnotCount(page) > 0:
+        return True
+    left, bottom, right, top = page.get_bbox()
+    covered = 0.0
+    for index, item in enumerate(page.get_objects(max_depth=1)):
+        if not letters or index >= _MAX_OBJECTS:
+            return True  # letra desenhada em curvas não é texto; na dúvida, o OCR confere
+        if item.type == pdfium_c.FPDF_PAGEOBJ_FORM:
+            inside = page.get_objects(form=item, max_depth=4, level=1)
+            picture = any(
+                i.type == pdfium_c.FPDF_PAGEOBJ_IMAGE for i in islice(inside, _MAX_OBJECTS)
+            )
+        else:
+            picture = item.type == pdfium_c.FPDF_PAGEOBJ_IMAGE
+        if picture:
+            x1, y1, x2, y2 = item.get_bounds()
+            width = min(right, x2) - max(left, x1)
+            height = min(top, y2) - max(bottom, y1)
+            covered += max(0.0, width) * max(0.0, height)
+    return covered >= (right - left) * (top - bottom) / 2
 
 
 def _clean(text: str) -> str:

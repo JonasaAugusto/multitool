@@ -99,6 +99,46 @@ def test_broken_page_is_reported_and_the_others_are_read():
     assert document.warnings == ("Páginas que não puderam ser lidas: 2.",)
 
 
+def test_scanned_pages_are_listed_even_with_a_text_footer():
+    footer = lines("Digitalizado em 10/02/2026 as 14:30 h", top=20)
+    strips = b"".join(image(0, y, 595, 60) for y in range(0, 842, 60))  # digitalização em tiras
+    long = lines(*["Texto de verdade nesta linha"] * 12)
+    document = pages.read_pdf(
+        pdf(
+            lines("Primeira"),
+            SCAN,
+            SCAN + footer,
+            image(50, 750, 80, 60) + lines("Com logotipo"),
+            b"",
+            strips + footer,
+            SCAN + long,  # digitalização que já traz o texto reconhecido
+            b"100 100 200 200 re f",  # desenho sem texto: pode ser letra em curvas
+        ),
+        "a.pdf",
+    )
+    origins = ["texto", "vazia", "texto", "texto", "vazia", "texto", "texto", "vazia"]
+    assert [p.origin for p in document.pages] == origins
+    assert pages.pages_to_ocr(document) == (2, 3, 6, 8)
+    assert document.warnings == ("Páginas digitalizadas, ainda sem reconhecimento: 2 a 3, 6, 8.",)
+
+
+def test_scan_inside_a_form_and_on_a_rotated_page():
+    form = stream(
+        b"q 595 0 0 842 0 0 cm /Im Do Q",
+        b"/Type /XObject /Subtype /Form /BBox [0 0 595 842] "
+        b"/Resources << /XObject << /Im 4 0 R >> >>",
+    )
+    footer = lines("Pagina 1", top=20)
+    data = pdf(b"/X Do " + footer, SCAN + footer, objects=[form], page=b"/Rotate 90")
+    assert pages.pages_to_ocr(pages.read_pdf(data, "a.pdf")) == (1, 2)
+
+
+def test_only_scans_is_accepted_and_only_blank_is_not():
+    assert pages.pages_to_ocr(pages.read_pdf(pdf(SCAN), "a.pdf")) == (1,)
+    with pytest.raises(logic.SummaryError, match="em branco"):
+        pages.read_pdf(pdf(b"", b" "), "a.pdf")
+
+
 def test_page_that_hangs_is_skipped(monkeypatch):
     monkeypatch.setattr(pages, "PAGE_SECONDS", 4)
     document = pages.read_pdf(bomb(), "a.pdf")
