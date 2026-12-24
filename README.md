@@ -20,12 +20,11 @@ Projeto pessoal e de portfólio, sob licença MIT.
 - Configurações guardadas no DuckDB; temas Fluent e Material, claro e escuro.
 - Backup cifrado no Google Drive ou em arquivo.
 
-### Ferramentas (42)
+### Ferramentas (45)
 
 "Precisa de" lista o que não vem com o app. **DeepSeek** significa chave própria, internet e envio
 do conteúdo à DeepSeek, sempre por clique. Cada pasta em `featherbox/tools/` tem o seu README com
-formatos, limites e privacidade. Três ainda não estão nas tabelas: aumentar resolução, cortar vídeo e
-queimar legenda.
+formatos, limites e privacidade.
 
 #### Segurança
 
@@ -47,6 +46,10 @@ não tira tudo nem muda o que aparece na foto.
 |---|---|---|
 | Transcrição de áudio | texto, SRT e VTT de áudio ou vídeo com Whisper large-v3 local | ffmpeg; modelo de ~2,9 GB baixado por botão; GPU NVIDIA opcional |
 | Conversor e compactador | áudio, vídeo, imagens e documentos | ffmpeg (só áudio e vídeo) |
+| Cortar vídeo | tira um trecho, sem recodificar quando dá, e mostra antes onde o corte cai | ffmpeg |
+| Queimar legenda no vídeo | grava SRT, VTT, ASS ou SSA na imagem, com prévia | ffmpeg com libass |
+| Reduzir ruído | diminui o ruído de fundo de uma fala, em áudio ou vídeo; pode alterar a voz, por isso dá para ouvir um trecho antes | ffmpeg; modelo de 10 MB, opcional, baixado por botão |
+| Aumentar resolução | imagem 2 ou 4 vezes maior; a IA inventa os detalhes que faltam | modelo de 5 ou 64 MB baixado por botão |
 | Baixar do YouTube | vídeo (MP4) ou só o áudio (MP3) a partir do link | internet; ffmpeg; Deno ou Node.js |
 | Extrator de texto (OCR) | texto de fotos, prints e digitalizações, sem internet | nada |
 | Print com anotações | captura a tela e anota com setas, textos e formas; a tarja apaga os pixels cobertos na imagem salva | nada |
@@ -79,6 +82,8 @@ não tira tudo nem muda o que aparece na foto.
 | Gerador de QR Code | links e textos em PNG ou SVG | nada |
 | QR de Wi-Fi, vCard e PIX | um a um ou em lote por CSV (PIX estático) | nada |
 | Espaço em disco | mostra as pastas e os arquivos que mais ocupam; não apaga nem altera nada | nada |
+| Renomear em lote | nomes novos por regras ou com sugestões da IA, com prévia e desfazer | nada; DeepSeek só para as sugestões |
+| Ata de reunião | gravação ou transcrição vira ata, com a fala e o horário de cada decisão; o áudio não é enviado | DeepSeek; para áudio, ffmpeg e o mesmo modelo da transcrição |
 | Dividir e juntar PDF | separa páginas e junta arquivos | nada |
 | Resumidor de PDF ou link | resumo estruturado | DeepSeek |
 | Tradutor técnico PT↔EN | preserva termos e código | DeepSeek |
@@ -118,6 +123,8 @@ Nas ferramentas de segurança, também não: histórico (Win+V) e nuvem da área
 suspensão reais do Windows, cópias limpas abertas no Office e no Adobe, mídia de celular e `.eml` reais.
 No print com anotações, também não: monitores reais, com escala de 100% e 150%. No espaço em disco:
 pastas do OneDrive e o Explorer. No conversor de dados: abrir os arquivos CSV no Excel.
+Nas quatro de vídeo, ruído e ampliação, também não: gravações, fotos e vídeos reais de celular, a
+avaliação de quem ouve e vê o resultado, arquivos de horas e o executável.
 
 ## Limitações
 
@@ -173,7 +180,7 @@ A pasta criada funciona sem o Featherbox: traz a ferramenta, só as partes usada
 `featherbox_kit`, os requisitos, as licenças e um README com exemplo. A lógica e a linha de comando
 dispensam o PySide6, a tela é opcional e, nas ferramentas com IA, dá para usar outro fornecedor.
 
-Vale para as 42; o nome é o da pasta em `featherbox/tools/`. Na pasta exportada, com o
+Vale para as 45; o nome é o da pasta em `featherbox/tools/`. Na pasta exportada, com o
 `requirements.txt` instalado (e o `requirements-tela.txt`, para a tela):
 
 ```powershell
