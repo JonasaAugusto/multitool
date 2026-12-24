@@ -1,22 +1,29 @@
 # Ata de reunião (`ata_reuniao`)
 
-Transforma a gravação de uma reunião em falas com horário, prontas para revisar. Também lê uma
-transcrição pronta (TXT, SRT ou VTT). A ata em si ainda não está aqui; por enquanto a saída é a
-transcrição.
+Transforma a gravação de uma reunião em falas com horário e, depois que você as revisa, numa ata:
+decisões, tarefas e pendências, cada uma com a fala e o horário de onde saiu. Também lê uma
+transcrição pronta (TXT, SRT ou VTT).
 
 - **Entrada:** áudio ou vídeo de até 4 horas, ou uma transcrição em texto.
-- **Saída:** uma fala por linha, como `[00:12:05] texto` ou `[00:12:05 | Ana] texto`.
+- **Transcrição:** uma fala por linha, como `[00:12:05] texto` ou `[00:12:05 | Ana] texto`.
+- **Ata:** Markdown ou texto, com resumo por parte, decisões, tarefas, pendências e uma seção para o
+  que a IA afirmou sem prova.
 
-## O que fica no computador
+## O que fica no computador e o que sai
 
 O áudio nunca é enviado: a transcrição roda aqui mesmo, num processo separado, e não cria arquivo
 de áudio nenhum. A gravação só é lida. A internet só é usada para baixar o modelo, uma vez, e só
 quando você pede.
 
+**Para fazer a ata, a transcrição sai do computador:** ela é enviada à DeepSeek, só quando você manda.
+E-mails, CPFs, telefones, senhas e outros formatos reconhecidos vão como marcadores e voltam na ata;
+nomes, endereços por extenso e o assunto da conversa vão como estão. Veja antes o texto exato com
+`--ver-envio`.
+
 ## Antes de gravar
 
-Avise todos os participantes e peça o consentimento deles antes de gravar e de transcrever. A
-transcrição contém o que as pessoas disseram: guarde-a e compartilhe-a com o mesmo cuidado que a
+Avise todos os participantes e peça o consentimento deles antes de gravar, de transcrever e de
+enviar a transcrição a um serviço de IA. A transcrição contém o que as pessoas disseram: guarde-a e compartilhe-a com o mesmo cuidado que a
 gravação.
 
 ## Dependências
@@ -43,7 +50,55 @@ gravação.
   minuto foi. Não há retomada: transcrever de novo recomeça do início. Se o próprio programa for
   encerrado à força, ou o computador desligar, o que ainda não foi salvo se perde.
 
+## O que a ata garante, e o que não
+
+- Cada item precisa de um trecho literal, procurado no código. Achado, ele aparece com o horário; se
+  não, o item vai para "Sem trecho que comprove", marcado como "não conferido". Nada some.
+- **O trecho prova que aquilo foi dito, não que virou decisão.** "Vamos pensar em contratar" pode
+  voltar como "decidido contratar". Palavras de dúvida e negação, e número, nome ou data que só
+  existem na redação da IA, geram avisos, mas a lista não pega tudo. Leia o trecho.
+- Responsável só aparece se o nome foi dito nas falas citadas, ou se a pessoa, marcada no arquivo ou
+  confirmada por você, assumiu a tarefa. O código não sabe se o nome citado é mesmo o de quem fará.
+- Prazo fica como foi dito: "sexta" não vira data.
+- O que a IA deixou de registrar não é percebido, e o resumo de cada parte não tem prova: só os
+  números dele são conferidos.
+- Uma fala que tente dar ordens à IA vai isolada como dado. Isso reduz o risco, não o elimina.
+- Reunião longa vai em partes de até 30.000 caracteres. Se uma falha, a ata começa com "ATA
+  INCOMPLETA" e o intervalo que falta.
+- Se a própria transcrição parou no meio, o texto salvo não guarda esse aviso: a ata cobre só o que
+  foi transcrito. O comando avisa e sai com o código 1 na hora de transcrever.
+
 ## Usar em outro projeto
+
+Este exemplo usa uma IA de mentira, sem rede nem chave. Para valer, passe um cliente com o mesmo
+método `chat`, como o `DeepSeekClient` de `featherbox_kit.deepseek`:
+
+```python
+import asyncio
+import json
+
+from ata_reuniao import export, minutes, transcript
+from featherbox_kit.ai import ChatResult
+
+
+class FakeAI:
+    async def chat(self, messages, **options):
+        item = {"tipo": "tarefa", "texto": "Mandar o contrato", "responsavel": "João"}
+        item |= {"prazo": "sexta", "fala": 2, "trecho": "o João manda o contrato até sexta"}
+        return ChatResult(json.dumps({"resumo": "Contrato.", "itens": [item]}))
+
+
+talk = transcript.parse("[00:00:01] Bom dia.\n[00:12:05] Então o João manda o contrato até sexta.")
+request = minutes.prepare(talk)
+print(minutes.preview(request).text)  # exatamente o que seria enviado
+result = asyncio.run(minutes.extract(FakeAI(), None, request))
+print(export.to_markdown(result, request.transcript))
+assert result.complete and result.items[0].proven and result.items[0].owner == "João"
+```
+
+`extract` guarda cada resposta em `request`. Depois de erro ou cancelamento, `minutes.assemble(request)`
+monta a ata parcial, e chamar `extract` de novo com o mesmo `request` só pede o que falta.
+`minutes.dump` e `minutes.load` levam as respostas a um arquivo e de volta.
 
 A leitura e a edição não usam rede, modelo nem Qt:
 
@@ -80,13 +135,23 @@ Pela linha de comando:
 python -m ata_reuniao.cli --baixar-modelo
 python -m ata_reuniao.cli reuniao.mp4 --so-transcricao --saida reuniao.txt
 python -m ata_reuniao.cli legenda.vtt --so-transcricao
+python -m ata_reuniao.cli reuniao.txt --ver-envio
+python -m ata_reuniao.cli reuniao.txt --andamento reuniao.json --saida ata.md
+python -m ata_reuniao.cli reuniao.mp4 --revisado reuniao.txt --saida ata.md
 ```
 
+De uma gravação, a ata só é feita com `--revisado`, que aponta o texto já conferido por você; sem
+isso, o comando transcreve, explica e não envia nada. A chave é lida de `DEEPSEEK_API_KEY`.
+
+`--andamento` guarda cada resposta assim que chega: se o comando parar, repeti-lo só pede o que falta.
+O arquivo contém o que foi dito, sem máscara nem cifra; apague-o depois. Ele só serve enquanto a
+transcrição não mudar. Use `--confirmar-pessoas` se "Ana: ..." no começo das falas diz quem falou.
+
 O texto sai na saída padrão ou em `--saida`; andamento e avisos, no stderr. Códigos: 0 certo, 1
-falha ou transcrição incompleta (o que foi feito é gravado), 2 uso errado. Ctrl+C também entrega o
+falha, transcrição ou ata incompleta (o que foi feito é gravado), 2 uso errado. Ctrl+C também entrega o
 que já estava pronto.
 
 ## Testes
 
-`pytest featherbox/tools/ata_reuniao` não usa o modelo nem a internet. O modelo é de mentira; os
+`pytest featherbox/tools/ata_reuniao` não usa o modelo nem a internet. O modelo e a IA são de mentira; os
 testes que leem áudio geram o arquivo na hora e são pulados sem o ffmpeg.
