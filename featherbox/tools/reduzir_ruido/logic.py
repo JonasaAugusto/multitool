@@ -11,20 +11,27 @@ from __future__ import annotations
 
 import contextlib
 import math
+import os
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from featherbox_kit import media
+from featherbox_kit.processes import ProcessCancelled, ProcessError, run_process
 
-from . import dsp
+from . import dsp, model, worker
 
 if TYPE_CHECKING:
     from numpy import ndarray
 
 METHODS = ("modelo", "rapido")
+MUSIC_WARNING = "O modelo foi feito para voz e pode estragar música."
+QUALITY_WARNING = (
+    "Ajuda mais quando o ruído é forte. Pode alterar a voz, e numa gravação que já está boa pode "
+    "piorar o som. Ouça um trecho antes de salvar."
+)
 FAST_NOTE = "Opção sem download, só para chiado leve e constante em fala clara."
 MAX_SECONDS = 3 * 3600
 MAX_CHANNELS = 8
@@ -184,19 +191,25 @@ def clean(
     folder: Path,
     *,
     method: str = "modelo",
+    models_dir: Path | None = None,
     status: Status | None = None,
     cancel: threading.Event | None = None,
+    target: Callable[..., None] = worker.run,
 ) -> Path:
     """Trata o som inteiro e devolve o arquivo cru, com as mesmas amostras de ``audio``.
 
     Chamar de novo com a mesma pasta troca o resultado anterior. Em erro ou cancelamento, nada fica.
+    O modelo roda em ``target``, num processo separado, e nunca é baixado aqui.
     """
     if method not in METHODS:
         raise ValueError(method)
     update = _progress(status or Status(), "Reduzindo o ruído")
     destination = Path(folder).resolve() / "tratado.f32"
     try:
-        _fast(audio, destination, update, cancel)
+        if method == "rapido":
+            _fast(audio, destination, update, cancel)
+        else:
+            _with_model(audio, destination, models_dir, target, update, cancel)
         if destination.stat().st_size != audio.path.stat().st_size:
             raise NoiseError("O som tratado saiu com outra duração, e foi descartado.")
     except BaseException:
@@ -205,12 +218,67 @@ def clean(
     return destination
 
 
+def default_models_dir(env: Mapping[str, str] | None = None) -> Path:
+    """Onde procurar e baixar o modelo fora do app. Não cria a pasta.
+
+    A do Featherbox vem primeiro, para não baixar de novo o que ele já baixou.
+    """
+    env = os.environ if env is None else env
+    local = env.get("LOCALAPPDATA") or env.get("XDG_DATA_HOME")
+    base = Path(local) if local else Path.home() / ".local" / "share"
+    app = base / "Featherbox" / "models" / "reduzir_ruido"
+    own = base / "reduzir_ruido" / "modelos"  # a mesma que StandaloneContext usa
+    for folder in (app, own):
+        if model.locate(folder):
+            return folder
+    return app if app.is_dir() else own
+
+
+def _with_model(
+    audio: Audio,
+    destination: Path,
+    models_dir: Path | None,
+    target: Callable[..., None],
+    update: Callable[[float], None],
+    cancel: threading.Event | None,
+) -> None:
+    file = model.locate(models_dir or default_models_dir())
+    if file is None:
+        raise NoiseError(
+            "O modelo de redução de ruído ainda não foi baixado. Baixe-o ou use o método rápido."
+        )
+    task = {
+        "model": file,
+        "source": audio.path,
+        "destination": destination,
+        "channels": audio.channels,
+        "samples": audio.samples,
+        "threads": os.cpu_count() or 1,  # o processo ainda aplica o próprio limite
+    }
+
+    def follow(kind: str, value: float) -> None:
+        if kind == "progress":
+            update(value)
+
+    try:
+        run_process(target, task, on_message=follow, cancel=cancel, name="redução de ruído")
+    except ProcessCancelled:
+        raise Cancelled("Operação cancelada.") from None
+    except ProcessError as error:
+        raise NoiseError(str(error)) from error
+
+
 def _raw_input(path: Path, channels: int) -> list[str]:
     """Entrada crua, feita por esta ferramenta: não passa pelos limites da mídia do usuário."""
     return [*_RAW, "-ar", str(dsp.RATE), "-ac", str(channels), "-i", str(path)]
 
 
-def _fast(audio: Audio, destination: Path, update, cancel: threading.Event | None) -> None:
+def _fast(
+    audio: Audio,
+    destination: Path,
+    update: Callable[[float], None],
+    cancel: threading.Event | None,
+) -> None:
     # O acompanhamento automático do filtro (tn=1) quase não reduzia nada, e nada mesmo com um canal
     # em silêncio: por isso, o nível do chiado é medido aqui.
     filters = f"afftdn=nr=12:nf={_noise_floor(audio):.1f}"
