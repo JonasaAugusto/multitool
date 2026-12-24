@@ -1,6 +1,6 @@
 """Cliente único da API DeepSeek (formato OpenAI Chat Completions).
 
-Nomes de modelo conferidos em api-docs.deepseek.com em 03/12/2026:
+Nomes de modelo conferidos em api-docs.deepseek.com em 23/12/2026:
 - "deepseek-flash": linha Flash (hoje V4.1-Flash). "deepseek-v4-flash" foi aposentado e só é
   redirecionado temporariamente, por isso não é usado aqui.
 - "deepseek-v4-pro": V4-Pro.
@@ -109,6 +109,8 @@ class DeepSeekClient:
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
 
+        # Enquanto a resposta não vem, a DeepSeek manda linhas vazias, e cada uma renova o tempo
+        # limite de leitura: a espera pode passar de ``timeout``, até ela desistir em 10 minutos.
         try:
             async with httpx.AsyncClient(
                 timeout=self._timeout, transport=self._transport, follow_redirects=False
