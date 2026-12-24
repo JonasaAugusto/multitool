@@ -32,10 +32,6 @@ class AIConnectionError(AIError):
     """Sem conexão ou tempo esgotado."""
 
 
-class AIResponseError(AIError):
-    """Resposta vazia, não textual, cortada ou com JSON inválido."""
-
-
 @dataclass(frozen=True)
 class Usage:
     input_tokens: int = 0
@@ -43,11 +39,37 @@ class Usage:
     total_tokens: int = 0
 
 
+class AIResponseError(AIError):
+    """Resposta vazia, não textual, cortada ou com JSON inválido.
+
+    ``usage`` são os tokens da resposta recusada, que também é cobrada; zero se não se sabe.
+    """
+
+    def __init__(self, *args: object, usage: Usage | None = None) -> None:
+        super().__init__(*args)
+        self.usage = usage or Usage()
+
+
+class IncompleteError(AIResponseError):
+    """A IA parou antes de terminar: o conteúdo recebido é só um pedaço."""
+
+
+# Motivos documentados pela DeepSeek em 23/12/2026; "max_tokens" é o "length" de outros provedores.
+_CUT = "A resposta foi cortada antes de terminar."
+_INCOMPLETE = {
+    "length": _CUT,
+    "max_tokens": _CUT,
+    "content_filter": "O filtro de conteúdo da IA interrompeu a resposta.",
+    "insufficient_system_resource": "Faltou capacidade no serviço da IA; a resposta parou no meio.",
+    "aborted": "O serviço da IA abortou a resposta antes do fim.",
+}
+
+
 @dataclass(frozen=True)
 class ChatResult:
     content: str
     model: str = ""
-    finish_reason: str = ""  # "length" indica resposta cortada
+    finish_reason: str = ""  # confira com is_complete
     usage: Usage = Usage()
 
 
@@ -78,6 +100,21 @@ def require_key(client: AIClient, message: str = "") -> None:
         )
 
 
+def is_complete(result: ChatResult) -> bool:
+    """Diz se a resposta chegou ao fim. Um motivo desconhecido conta como completo."""
+    return _incomplete_reason(result) is None
+
+
+def require_complete(result: ChatResult) -> None:
+    """Levanta ``IncompleteError``, com o motivo em português, se a resposta parou no meio."""
+    if message := _incomplete_reason(result):
+        raise IncompleteError(message, usage=result.usage)
+
+
+def _incomplete_reason(result: ChatResult) -> str | None:
+    return _INCOMPLETE.get(str(result.finish_reason).strip().lower())
+
+
 @dataclass(frozen=True)
 class JsonResult:
     data: Any
@@ -86,14 +123,14 @@ class JsonResult:
 
 def parse_json(result: ChatResult, source: str = "A IA") -> Any:
     """Converte a resposta em dados; ``source`` é quem aparece na mensagem de erro."""
-    if result.finish_reason == "length":
-        raise AIResponseError("A resposta foi cortada antes de terminar.")
+    require_complete(result)
     if not isinstance(result.content, str):
-        raise AIResponseError(f"{source} não devolveu um JSON válido.")
+        raise AIResponseError(f"{source} não devolveu um JSON válido.", usage=result.usage)
     try:
         return json.loads(result.content)
     except (ValueError, RecursionError) as error:
-        raise AIResponseError(f"{source} não devolveu um JSON válido.") from error
+        message = f"{source} não devolveu um JSON válido."
+        raise AIResponseError(message, usage=result.usage) from error
 
 
 async def ask_json(
@@ -106,5 +143,5 @@ async def ask_json(
     result = await client.chat(messages, **{**options, "json_mode": True})
     data = parse_json(result)
     if data is None or data in ({}, [], ""):
-        raise AIResponseError("A IA devolveu uma resposta vazia.")
+        raise AIResponseError("A IA devolveu uma resposta vazia.", usage=result.usage)
     return JsonResult(data, result.usage)

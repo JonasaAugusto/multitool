@@ -26,10 +26,14 @@ from featherbox_kit.ai import (
     AIResponseError,
     AuthError,
     ChatResult,
+    IncompleteError,
     MissingKeyError,
     RateLimitError,
     Usage,
     ask_json,
+    is_complete,
+    parse_json,
+    require_complete,
     require_key,
 )
 from featherbox_kit.deepseek import DeepSeekClient
@@ -90,6 +94,46 @@ def test_ask_json_accepts_any_client():
 def test_ask_json_rejects_bad_replies(content, finish):
     with pytest.raises(AIResponseError):
         asyncio.run(ask_json(FakeAI(content, finish), MESSAGES))
+
+
+@pytest.mark.parametrize(
+    ("reason", "message"),
+    [
+        ("length", "^A resposta foi cortada antes de terminar.$"),
+        ("max_tokens", "^A resposta foi cortada antes de terminar.$"),
+        ("content_filter", "filtro de conteúdo"),
+        ("insufficient_system_resource", "Faltou capacidade"),
+        ("aborted", "abortou"),
+    ],
+)
+def test_interrupted_reply_is_never_accepted(reason, message):
+    """Mesmo com um JSON que se lê: o que falta pode ser o resto da lista."""
+    result = ChatResult('{"itens": [1]}', finish_reason=reason, usage=Usage(1, 2, 3))
+    assert not is_complete(result)
+    for check in (require_complete, parse_json):
+        with pytest.raises(IncompleteError, match=message) as caught:
+            check(result)
+        assert caught.value.usage == Usage(1, 2, 3)
+    with pytest.raises(IncompleteError):
+        asyncio.run(ask_json(FakeAI('{"itens": [1]}', reason), MESSAGES))
+    body = {"choices": [{"message": {"content": "{}"}, "finish_reason": reason}]}
+    with pytest.raises(IncompleteError):
+        asyncio.run(client_for(body).chat_json(MESSAGES))
+
+
+@pytest.mark.parametrize("reason", ["stop", "", "end_turn", None])
+def test_other_reasons_are_complete(reason):
+    result = ChatResult("{}", finish_reason=reason)
+    assert is_complete(result)
+    require_complete(result)
+
+
+@pytest.mark.parametrize("content", ["não é json", "{}", None])
+def test_refused_reply_tells_what_was_spent(content):
+    with pytest.raises(AIResponseError) as caught:
+        asyncio.run(ask_json(FakeAI(content), MESSAGES))
+    assert caught.value.usage == Usage(1, 2, 3)
+    assert AIResponseError("sem uso").usage == Usage()
 
 
 @pytest.mark.parametrize("value", [0, False])
