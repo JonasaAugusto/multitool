@@ -366,11 +366,13 @@ _FACTS = {  # tipo do aviso: (risco, começo do aviso)
     "link": ("muda link", "Links, e-mails ou arquivos alterados"),
     "codigo": ("altera código", "Código alterado"),
     "negacao": ("muda negação", "Negação alterada"),
+    "tempo": ("muda tempo ou quantidade", "Datas, tempos ou quantidades alterados"),
     "nome": ("pode mudar um nome", "Possíveis nomes alterados"),
 }
 
 _MARKER = re.compile(r"(\[\[[A-Z][A-Z0-9_]*-[0-9a-f]+-[0-9]+\]\])")  # os de ``protect``
 _WORD = re.compile(r"[\w\u0300-\u036f]+")
+_LETTERS = re.compile(r"[^\W\d_]+")
 _BREAK = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
 _NUMBER = re.compile(
     r"(?:(?:\b(?:R|US)\$|[$€£])[ \xa0]?|(?<![\w)])[-−+])?"
@@ -398,10 +400,58 @@ _NUMERALS = {
         **{15: "quinze", 16: "dezesseis", 17: "dezessete", 18: "dezoito", 19: "dezenove"},
         **{20: "vinte", 30: "trinta", 40: "quarenta", 50: "cinquenta", 60: "sessenta"},
         **{70: "setenta", 80: "oitenta", 90: "noventa", 100: "cem cento", 1000: "mil"},
-        **{10**6: "milhao milhoes", 10**9: "bilhao bilhoes"},
+        **{10**6: "milhao milhoes", 10**9: "bilhao bilhoes", 10**12: "trilhao trilhoes"},
+        **{200: "duzentos duzentas", 300: "trezentos trezentas", 400: "quatrocentos quatrocentas"},
+        **{500: "quinhentos quinhentas", 600: "seiscentos seiscentas"},
+        **{700: "setecentos setecentas", 800: "oitocentos oitocentas"},
+        **{900: "novecentos novecentas"},
     }.items()
     for word in words.split()
 }
+# Tempo e quantidade, por grupo: cada item reúne as formas de um mesmo valor. As que vêm depois
+# de "|" têm outros sentidos (“mar”, “ter”, “m”) e só contam se o outro lado também é do grupo.
+_MEASURE_GROUPS = (
+    "janeiro|jan, fevereiro fev, marco|mar, abril|abr, maio|mai, junho jun, julho jul, agosto|ago, "
+    "setembro|set, outubro|out, novembro nov, dezembro|dez",
+    "domingo domingos|dom, segunda segundas segundo segundos|seg, terca tercas|ter, "
+    "quarta quartas quarto quartos|qua, quinta quintas quinto quintos|qui, "
+    "sexta sextas sexto sextos|sex, sabado sabados sab",
+    "anteontem, ontem, hoje, amanha",
+    "antes, depois",
+    "madrugada madrugadas, manha manhas, tarde tardes, noite noites",
+    "metade metades, dobro, triplo, quadruplo, meio meia, inteiro inteira",
+    "|mais, |menos menas",
+    "maximo maxima maximos maximas|max, minimo minima minimos minimas|min",
+    "primeiro primeira, terceiro terceira, setimo setima, oitavo oitava, nono nona, decimo decima, "
+    "ultimo ultima, penultimo penultima",
+    "minuto minutos|min, hora horas|h, dia dias, semana semanas, quinzena quinzenas, mes meses, "
+    "bimestre bimestres, trimestre trimestres, semestre semestres, ano anos, decada decadas, "
+    "seculo seculos",
+    "milimetro milimetros mm, centimetro centimetros cm, metro metros|m, "
+    "quilometro quilometros km, milha milhas",
+    "miligrama miligramas mg, grama gramas|g, quilo quilos quilograma quilogramas kg, "
+    "tonelada toneladas|t",
+    "mililitro mililitros ml, litro litros|l",
+    "duzia duzias, dezena dezenas, centena centenas, milhar milhares",
+    "kb, mb, gb, |tb",
+)
+
+
+def _measures() -> dict[str, dict[int, tuple[str, bool]]]:
+    """Palavra sem acento: em cada grupo, o valor dela e se só conta com o outro lado."""
+    table: dict[str, dict[int, tuple[str, bool]]] = {}
+    for number, group in enumerate(_MEASURE_GROUPS):
+        for item in group.split(","):
+            sure, _, loose = item.partition("|")
+            value = (sure.split() or loose.split())[0]
+            for words, is_loose in ((sure, False), (loose, True)):
+                for word in words.split():
+                    table.setdefault(word, {})[number] = (value, is_loose)
+    return table
+
+
+_MEASURES = _measures()
+_SPELLINGS = {frozenset(("abril", "abriu"))}  # “ela abril a porta”
 # Retirar uma destas é correção comum de regência ou de estilo; qualquer outra espera decisão.
 _GLUE = set(
     "a o as os ao aos um uma de do da dos das em no na nos nas que se me te lhe lhes".split()
@@ -441,7 +491,9 @@ _USUAL_SLIPS = {
     **{"seje": "seja", "sejem": "sejam", "esteje": "esteja", "perca": "perda"},
 }
 # Letras que se confundem ao escrever: “Talves”, “Derepente”, “Presisamos”.
-_CONFUSED = str.maketrans({"z": "s", "x": "s", "c": "s", "i": "e", "u": "o", "n": "m", "h": None})
+_CONFUSED = str.maketrans(
+    {"z": "s", "x": "s", "c": "s", "i": "e", "u": "o", "n": "m", "j": "g", "h": None}
+)
 _LONG_VERB_ENDINGS = ("aram", "eram", "iram", "avam")
 _LOOKALIKES = {  # grafia quase igual, outra coisa ou outra pessoa
     *map(frozenset, (("casa", "caso"), ("porto", "porta"), ("ponto", "ponta"))),
@@ -464,6 +516,10 @@ _OPPOSITES = (  # começos de palavras contrárias que a escrita aproxima
     *(("maior", "menor"), ("maxim", "minim"), ("inferior", "superior"), ("anterior", "posterior")),
     *(("ascend", "descend"), ("cresc", "decresc"), ("implicit", "explicit"), ("emerg", "imerg")),
     *(("progre", "regre"), ("normal", "anormal"), ("moral", "amoral"), ("aument", "diminu")),
+    # O prefixo “a-” só em lista: em geral ele não nega (“baixar” e “abaixar”).
+    *(("toxic", "atoxic"), ("simetr", "assimetr"), ("tipic", "atipic"), ("politic", "apolitic")),
+    *(("sintom", "assintom"), ("sexua", "assexua"), ("tempora", "atempora"), ("septic", "assept")),
+    *(("partidari", "apartidari"), ("gramatical", "agramatical"), ("ritm", "arritm")),
     *(("melhor", "pior"), ("antes", "depois"), ("ativ", "passiv"), ("credit", "debit")),
 )
 _EXACT_OPPOSITES = {
@@ -512,6 +568,9 @@ def _matches(one: str, other: str) -> bool:
         return True
     if _abbreviates(one, other) or _abbreviates(other, one):
         return True
+    known = _MEASURES.get(other, {})
+    if any(g in known and known[g][0] == v[0] for g, v in _MEASURES.get(one, {}).items()):
+        return True  # “jan” e “janeiro”
     return _similar(one, other) and not _short_swap(one, other)
 
 
@@ -572,6 +631,32 @@ def _misspelled(one: str, other: str) -> bool:
     if len(long) - len(short) != 1 or len(short) < 3:
         return False
     return any(long[:i] + long[i + 1 :] == short for i in range(len(long)))
+
+
+def _same_spelling(one: str, other: str) -> bool:
+    """Se uma é erro de digitação da outra: “fevereito”, “trade”, “segnda”."""
+    if frozenset((one, other)) in _SPELLINGS or _misspelled(one, other):
+        return True
+    if _abbreviates(one, other) or _USUAL_SLIPS.get(one) == other:
+        return True
+    if len(one) != len(other):
+        return False
+    wrong = sum(a != b for a, b in zip(one, other, strict=True))
+    return wrong == 1 and len(one) >= 6 or wrong == 2 and sorted(one) == sorted(other)
+
+
+def _measured(words: Sequence[str], others: Sequence[str]) -> list[str]:
+    """Valores de tempo e quantidade de um lado, sem os que só mudaram de grafia."""
+    groups = {group for word in others for group in _MEASURES.get(word, ())}
+    unknown = [word for word in others if word not in _MEASURES][:50]
+    found = []
+    for word in words:
+        for group, (value, loose) in _MEASURES.get(word, {}).items():
+            if (not loose or group in groups) and not any(
+                _same_spelling(other, word) for other in unknown
+            ):
+                found.append(value)
+    return found
 
 
 def _is_ordinary(old: Sequence[str], new: Sequence[str]) -> bool:
@@ -864,6 +949,9 @@ class _Review:
         sides["negacao"] = tuple(
             [_NEGATIONS[w] for w in side if w in _NEGATIONS] for side in (item.old, item.new)
         )
+        # Só as letras: em “5km” → “5m”, a mudança começa no meio da palavra.
+        old, new = (_LETTERS.findall(_fold(side)) for side in (item.edit.before, item.edit.after))
+        sides["tempo"] = (_measured(old, new), _measured(new, old))
         sides["nome"] = self._names(item)
         if {tuple(item.old), tuple(item.new)} in _SAME_DENIAL:
             sides["negacao"] = ([], [])

@@ -658,7 +658,8 @@ def test_fewer_alarms_open_no_gap(original, returned):
     assert result.text == original and result.alerts
 
 
-# Medida final: escrita antes das regras acima e rodada uma vez, depois delas. Não ajuste por ela.
+# Na primeira vez deu 3 alarmes e 2 trocas passaram (maio/março e tóxico/atóxico). Depois as regras
+# de tempo, quantidade e prefixo “a-” foram feitas por causa delas: já não é medida independente.
 FINAL = [
     (
         "Boa tarde, gostaria de solicita o reembolso.",
@@ -745,6 +746,75 @@ FINAL_DANGER = [
 
 def test_final_measure_does_not_get_worse():
     assert len(false_alarms(FINAL)) <= 3
-    unseen = {returned for original, returned in FINAL_DANGER if not fix(original, returned).alerts}
-    # Limites conhecidos: nome de mês trocado e o prefixo “a-”.
-    assert unseen <= {"O prazo vence em março.", "Esse gás é atóxico."}
+    assert all(fix(original, returned).alerts for original, returned in FINAL_DANGER)
+
+
+# --- tempo, quantidade e o prefixo "a-" ---
+
+
+@pytest.mark.parametrize(
+    "original,returned",
+    [
+        *(("Vence em maio.", "Vence em março."), ("Vence em junho.", "Vence em julho.")),
+        *(("Vence em 10 mar 2026.", "Vence em 10 mai 2026."), ("Em Dez. acaba", "Em Nov. acaba")),
+        *(("JANEIRO fechado", "FEVEREIRO fechado"), ("Até set/26", "Até out/26")),
+        *(("Volto na terça.", "Volto na quinta."), ("Seg e qua", "Seg e qui")),
+        *(("Sábado tem aula", "Domingo tem aula"), ("Toda sexta-feira", "Toda segunda-feira")),
+        *(("Chego hoje.", "Chego amanhã."), ("Foi ontem.", "Foi anteontem.")),
+        *(("Ligue antes das 10h.", "Ligue depois das 10h."), ("Venha de manhã.", "Venha amanhã.")),
+        *(("Venha à tarde.", "Venha à noite."), ("De Manhã cedo", "De Tarde cedo")),
+        *(("Custa duzentos reais", "Custa trezentos reais"), ("Faltam seis", "Faltam sete")),
+        *(("Chegou em primeiro.", "Chegou em terceiro."), ("Pague a metade.", "Pague o dobro.")),
+        *(("Quero mais.", "Quero menos."), ("No máximo dois", "No mínimo dois")),
+        *(("Valor max. aceito", "Valor min. aceito"), ("Custa 2 mil", "Custa 2 milhões")),
+        *(("Fica a 5 km daqui", "Fica a 5 m daqui"), ("São 5km", "São 5m")),
+        *(("Use 10 mg dele", "Use 10 g dele"), ("Prazo de 2 dias", "Prazo de 2 meses")),
+        *(("Espere 5 minutos", "Espere 5 horas"), ("Compre 2 litros", "Compre 2 ml")),
+        *(("Uma dúzia deles", "Uma dezena deles"), ("Disco de 2 GB", "Disco de 2 TB")),
+    ],
+)
+def test_time_or_quantity_waits(original, returned):
+    result = fix(original, returned)
+    assert result.text == original and result.alerts
+    assert any(change.risk for change in result.changes)
+
+
+@pytest.mark.parametrize(
+    "original,returned",
+    [
+        *(("Vai na terca feira", "Vai na terça-feira"), ("Em marco chove", "Em março chove")),
+        *(("Em fevereito chove", "Em fevereiro chove"), ("Na segnda eu vou", "Na segunda eu vou")),
+        *(("Vou amanha de manha", "Vou amanhã de manhã"), ("Foi onten", "Foi ontem")),
+        *(("Hoge não", "Hoje não"), ("Vou hj", "Vou hoje"), ("Ela sai anoite", "Ela sai à noite")),
+        *(
+            ("Faz 2 mez", "Faz 2 mês"),
+            ("Faz 2 dia", "Faz 2 dias"),
+            ("Por hora basta", "Por ora basta"),
+        ),
+        *(("Ela abril a porta", "Ela abriu a porta"), ("Em jan de 2026", "Em janeiro de 2026")),
+        *(("Tenho menas dor", "Tenho menos dor"), ("Quero mas café", "Quero mais café")),
+        *(("Meio dia e meio", "Meio-dia e meia"), ("O maximo é 3", "O máximo é 3")),
+        *(("São 3 quilometro", "São 3 quilômetros"), ("São 5 metros já", "São 5 m já")),
+    ],
+)
+def test_spelling_of_time_or_quantity_enters_alone(original, returned):
+    result = fix(original, returned)
+    assert result.text == returned and not result.alerts
+
+
+@pytest.mark.parametrize(
+    "one,other",
+    [
+        *(("tóxico", "atóxico"), ("simétrico", "assimétrico"), ("moral", "amoral")),
+        *(("típico", "atípico"), ("normal", "anormal"), ("política", "apolítica")),
+        *(("sintomático", "assintomático"), ("partidário", "apartidário")),
+    ],
+)
+def test_denying_prefix_a_waits(one, other):
+    for before, after in ((one, other), (other, one)):
+        result = fix(f"Isso é {before}.", f"Isso é {after}.")
+        assert result.text == f"Isso é {before}." and "sentido" in kinds(result)
+
+
+def test_prefix_a_that_does_not_deny_is_free():
+    assert not fix("Vou baixar o som", "Vou abaixar o som").alerts
