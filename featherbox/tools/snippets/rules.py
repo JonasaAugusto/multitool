@@ -534,8 +534,11 @@ class _Scan:
         for target in command.targets:
             self._target(target)
         if command.expression:
-            if command.words and command.words[0].lower.startswith("$psdefaultparametervalues"):
+            name = command.words[0].lower if command.words else ""
+            if name.startswith("$psdefaultparametervalues"):
                 self.high(_HIDDEN)
+            elif _LOOKUP_VARIABLE.fullmatch(name.removeprefix("$env:")):
+                self.unknown()
             return
         if command.loop_set:
             if command.words and command.words[0].text[:1] in ("'", "`"):
@@ -678,6 +681,8 @@ class _Scan:
         return words
 
 
+# Mudam qual programa atende por um nome conhecido.
+_LOOKUP_VARIABLE = re.compile(r"path|pathext|comspec|systemroot|windir")
 _COMPARISONS = frozenset("equ neq lss leq gtr geq".split())
 _SENSITIVE = re.compile(
     r"\\windows(?:\\|$)|\\system32|%(?:systemroot|windir)%|\$env:(?:systemroot|windir)"
@@ -728,6 +733,10 @@ _EVERYTHING = re.compile(
     r"(?:[a-z]:)?[\\/]*(?:\*|\*\.\*)?|.*[\\/]\*(?:\.\*)?|~[\\/]*\*?|\.{1,2}[\\/]*\*?"
     r"|(?:\$home|\$env:\w+|%\w+%|\$\{?\w+\}?)[\\/]+\*?|(?:hklm|hkcu|hkcr|hku):.*"
 )
+_PERSONAL_FOLDER = re.compile(
+    r".*[\\/]users(?:[\\/][^\\/]+(?:[\\/](?:documents|desktop|downloads|pictures|videos|music"
+    r"|onedrive[^\\/]*|appdata|\.ssh))?)?[\\/]?|\$home|\$env:userprofile|%userprofile%"
+)
 _LOOP_VARIABLE = re.compile(r"\$_|%%?~?\w*[a-z]$", re.IGNORECASE)
 _ERASE_DISK = "Apaga ou formata um disco ou uma partição inteira."
 
@@ -754,6 +763,12 @@ def _remove(scan: _Scan, call: _Call) -> None:
     in_loop = any(w.lower in scan.loop_variables or _LOOP_VARIABLE.match(w.text) for w in call.args)
     if call.command.previous is not None or in_loop:
         scan.high("Apaga tudo o que outro comando ou uma repetição listar.")
+    if any(re.search(r"[*?]", word.text) for word in call.values if not word.dynamic):
+        scan.high("Apaga de uma vez todos os arquivos que combinarem com um padrão.")
+    if any(_PERSONAL_FOLDER.fullmatch(word.lower) for word in call.values):
+        scan.high("Apaga uma pasta pessoal inteira.")
+    if any(word.dynamic for word in call.args):
+        scan.unknown()  # o que será apagado só se conhece ao executar
     if call.splatted or any(w.dynamic and w.text[:1] in "-/" for w in call.args):
         scan.high("Apaga arquivos com opções que só se conhecem ao executar.")
 
@@ -806,6 +821,11 @@ def _mirror(scan: _Scan, call: _Call) -> None:
         scan.high("Espelha ou move pastas, apagando arquivos no destino ou na origem.")
 
 
+# Opções com que o Git executa outro programa.
+_GIT_RUNS = re.compile(
+    r"(?:^|\s)(?:--upload-p|--receive-p|--exec|--open-f|--ext-d|--textconv|--extcmd|-[xOu]|foreach"
+    r"|--config|--template)|ext::"
+)
 _GIT_VALUE_OPTIONS = ("-C", "--git-dir", "--work-tree", "--namespace")
 _GIT_READ = frozenset(
     "status log diff show blame describe rev-parse ls-files ls-tree ls-remote shortlog grep "
@@ -858,6 +878,8 @@ def _git(scan: _Scan, call: _Call) -> None:
     ):
         scan.high("Apaga ou reescreve o histórico no servidor do Git.")
     elif any(word.dynamic and word.text[:1] == "$" for word in args[1:]) and action == "push":
+        scan.unknown()
+    if _GIT_RUNS.search(" ".join(texts)):
         scan.unknown()
     if action in _GIT_CHANGE:
         listing = not texts or texts[:1] in (["list"], ["-v"], ["-a"], ["--list"], ["-r"])
@@ -1161,7 +1183,7 @@ def _download(scan: _Scan, call: _Call) -> None:
         scan.medium("Baixa um arquivo da internet e o grava no computador.")
         for word in call.values:
             scan.write(word.lower)
-    if call.splatted or call.has("config") or "K" in letters:
+    if call.splatted or call.has("config") or "K" in letters or "()" in call.text:
         scan.unknown()
 
 
@@ -1352,6 +1374,12 @@ def _mount(scan: _Scan, call: _Call) -> None:
 )
 def _write_file(scan: _Scan, call: _Call) -> None:
     scan.medium("Cria, substitui, copia ou move arquivos.")
+    wildcard = any("*" in word.text for word in call.values)
+    emptied = bool(call.values) and call.values[0].lower in ("nul", "$null", "/dev/null")
+    if (call.name == "clear-content" and (wildcard or call.command.previous is not None)) or (
+        wildcard and (call.name == "set-content" or emptied)
+    ):
+        scan.high("Apaga ou troca o conteúdo de vários arquivos de uma vez.")
     for word in call.args:
         scan.write(word.lower)
 
@@ -1489,7 +1517,10 @@ _POWERSHELL_ALIASES.update(
 @_rule("set")
 def _set(scan: _Scan, call: _Call) -> None:
     # O valor pode trazer um segundo comando, que só aparece quando a variável é usada.
-    if re.search(r"[&|<>]", call.text):
+    names = [word.lower for word in call.args if word.text[:1] != "/"]
+    name = names[0].partition("=")[0].strip() if names else ""
+    changes = len(names) > 1 or "=" in "".join(names)
+    if re.search(r"[&|<>]", call.text) or (changes and _LOOKUP_VARIABLE.fullmatch(name)):
         scan.unknown()
 
 

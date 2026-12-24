@@ -74,8 +74,11 @@ desfeitos antes de comparar.
 - **Não é um antivírus.** Um comando sem alerta pode ser perigoso, e há como escapar das regras.
 - Ela não lê arquivos: `script.ps1`, `npm run` e `python arquivo.py` ficam como não avaliados, e o
   nome de um comando conhecido pode ter sido trocado por outro programa no computador.
-- O conteúdo de variáveis não é conhecido: `Remove-Item $pasta` vale como risco médio, mesmo que
-  `$pasta` seja uma unidade inteira.
+- O conteúdo de variáveis não é conhecido: `Remove-Item $pasta` pede a confirmação a mais como não
+  avaliado, porque `$pasta` pode ser uma unidade inteira.
+- Risco médio aparece no aviso, mas não pede a confirmação a mais: gravar por cima de **um** arquivo
+  (`>`, `copy /y`) ou enviar o conteúdo de um arquivo pela internet está nesse caso.
+- Mostrar o conteúdo de um arquivo não gera alerta, mesmo que ele guarde senhas.
 - Um comando perigoso escrito dentro de um texto ou comentário pode dar alarme falso.
 
 ## Limites do terminal
