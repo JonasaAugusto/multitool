@@ -12,8 +12,10 @@ from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
 from featherbox_kit.cli_ai import (
     add_ai,
+    add_confirmation,
     add_preview,
     client_or_env,
+    confirm_sending,
     deepseek_client,
     show_sending,
     show_usage,
@@ -58,6 +60,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     add_ai(parser, "as notas e o público")
     add_preview(parser)
+    add_confirmation(parser)
     cli.add_output(parser)
     return parser
 
@@ -115,7 +118,9 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
             return
         # Antes do envio, para não gastar tokens com um resultado que não poderia ser gravado.
         _check_destination(args, args.arquivo)
-        result = asyncio.run(logic.generate(client_or_env(client), args.modelo, request))
+        ready = client_or_env(client)
+        confirm_sending(request.sending(), yes=args.sim)
+        result = asyncio.run(logic.generate(ready, args.modelo, request))
         if args.uso:
             show_usage(result.usage, result.model)
         review = checking.review(

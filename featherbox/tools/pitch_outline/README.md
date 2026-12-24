@@ -122,11 +122,15 @@ Pela linha de comando, com a DeepSeek e a chave na variável de ambiente `DEEPSE
 
 ```text
 python -m pitch_outline.cli projeto.md --publico "investidores" --minutos 5 --uso
-python -m pitch_outline.cli - --saida roteiro.md < projeto.md
+python -m pitch_outline.cli - --saida roteiro.md --sim < projeto.md
 python -m pitch_outline.cli README.md --ver-envio
 python -m pitch_outline.cli README.md --saida pitch.pptx
 python -m pitch_outline.cli --de-markdown roteiro.md --saida pitch.pptx
 ```
+
+Antes de enviar, o comando mostra no terminal as instruções e o texto exatos, já mascarados, e só envia se
+você responder `s`. Sem ninguém no terminal, como num script ou com a entrada redirecionada, nada sai sem
+`--sim`, que dispensa a prévia e a pergunta.
 
 `--ver-envio` mostra o texto exato e sai sem enviar nem exigir chave. `--de-markdown` não usa a IA e, sem
 as notas, não confere números nem nomes. `--sem-limpeza` mantém o arquivo como está e `--sem-mascara`
