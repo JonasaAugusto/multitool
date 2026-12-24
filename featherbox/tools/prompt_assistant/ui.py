@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QColor, QGuiApplication, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QComboBox,
+    QHBoxLayout,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -19,11 +21,13 @@ from PySide6.QtWidgets import (
 )
 
 from featherbox_kit.ai import AIError, AIResponseError, Usage, require_key
+from featherbox_kit.qt import theme
 from featherbox_kit.qt.ai_panel import AIPanel
 from featherbox_kit.qt.dialogs import confirm
 from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
+from featherbox_kit.textdiff import TextTooLargeError
 
-from . import logic
+from . import logic, versions
 from .versions import AI, EDITED, MAX_VERSIONS, History, Version
 
 PRIVACY = (
@@ -80,6 +84,133 @@ class Questions(QWidget):
         self.setVisible(bool(self.fields))
 
 
+def _box(name: str, height: int) -> QPlainTextEdit:
+    box = QPlainTextEdit()
+    box.setReadOnly(True)
+    box.setTabChangesFocus(True)
+    box.setAccessibleName(name)
+    box.setMinimumHeight(height)
+    return box
+
+
+class Comparison(Card):
+    """Duas versões lado a lado, só para ler. A conta é feita neste computador, sem IA."""
+
+    def __init__(self, ctx: Any) -> None:
+        super().__init__("Comparar versões")
+        self.ctx = ctx
+        self.task: asyncio.Task | None = None
+        self._items: dict[int, Version] = {}
+        self.old, self.new = QComboBox(), QComboBox()
+        for combo, name in ((self.old, "Versão antiga"), (self.new, "Versão nova")):
+            combo.setAccessibleName(name)
+            combo.setMinimumContentsLength(14)
+            policy = QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            combo.setSizeAdjustPolicy(policy)
+            combo.currentIndexChanged.connect(self.reset)
+        self.button = button("Comparar")
+        self.button.clicked.connect(self.compare)
+        choices = row(muted("De"), self.old, muted("para"), self.new, self.button)
+        self.body.addLayout(choices)
+        self.status = StatusLabel()
+        self.body.addWidget(self.status)
+        self.result = QWidget()
+        layout = QVBoxLayout(self.result)
+        layout.setContentsMargins(0, 0, 0, 0)
+        sides = QHBoxLayout()
+        self.before = _box("Texto antigo, com o retirado riscado", 200)
+        self.after = _box("Texto novo, com o incluído sublinhado", 200)
+        for title, box in (
+            ("Retirado: riscado", self.before),
+            ("Incluído: sublinhado", self.after),
+        ):
+            side = QVBoxLayout()
+            side.addWidget(muted(title))
+            side.addWidget(box)
+            sides.addLayout(side)
+        layout.addLayout(sides)
+        self.words = _box("Mudanças em palavras", 120)
+        layout.addWidget(self.words)
+        self.body.addWidget(self.result)
+        self.set_versions((), None)
+
+    def set_versions(self, items: tuple[Version, ...], current: Version | None) -> None:
+        """Atualiza as opções; por padrão, a anterior à atual e a atual."""
+        self._items = {version.number: version for version in items}
+        for combo in (self.old, self.new):
+            combo.blockSignals(True)
+            combo.clear()
+            for version in items:
+                combo.addItem(_title(version), version.number)
+            combo.blockSignals(False)
+        numbers = list(self._items)
+        if current is not None and current.number in self._items and len(numbers) > 1:
+            index = max(1, numbers.index(current.number))
+            self.old.setCurrentIndex(index - 1)
+            self.new.setCurrentIndex(index)
+        self.setVisible(len(numbers) > 1)
+        self.reset()
+
+    def reset(self) -> None:
+        """Tira da tela uma comparação que não é mais a escolhida."""
+        self.stop()
+        self.status.clear()
+        self.result.hide()
+        self.button.setEnabled(True)
+
+    def compare(self) -> None:
+        old = self._items[self.old.currentData()]
+        new = self._items[self.new.currentData()]
+        self.reset()
+
+        def work() -> tuple[tuple[list, list], str]:
+            edits = versions.compare(old, new)
+            return versions.marked(old.prompt, edits), versions.describe(old.prompt, edits)
+
+        def done(result: tuple[tuple[list, list], str]) -> None:
+            if self.task is task:
+                self.task = None
+                self._show(*result)
+
+        def failed(error: Exception) -> None:
+            if self.task is task:
+                self.reset()
+                known = isinstance(error, TextTooLargeError)
+                message = str(error) if known else "Não foi possível comparar."
+                self.status.show_message(message, "error")
+
+        self.button.setEnabled(False)
+        self.status.show_message("Comparando…", "busy")
+        self.task = task = self.ctx.run_async(asyncio.to_thread(work), done, failed)
+
+    def _show(self, sides: tuple[list, list], words: str) -> None:
+        self.button.setEnabled(True)
+        self.status.clear()
+        palette = theme.current()
+        for box, parts, color in (
+            (self.before, sides[0], palette.danger),
+            (self.after, sides[1], palette.accent),
+        ):
+            changed = QTextCharFormat()
+            changed.setBackground(QColor(color))
+            changed.setForeground(QColor(palette.accent_text))
+            changed.setFontStrikeOut(box is self.before)
+            changed.setFontUnderline(box is self.after)
+            box.clear()
+            cursor = QTextCursor(box.document())
+            cursor.beginEditBlock()
+            for text, is_changed in parts:
+                cursor.insertText(text, changed if is_changed else QTextCharFormat())
+            cursor.endEditBlock()
+        self.words.setPlainText(words)
+        self.result.show()
+
+    def stop(self) -> None:
+        task, self.task = self.task, None
+        if task is not None and not task.get_loop().is_closed():
+            task.cancel()
+
+
 class PromptAssistantPage(ToolPage):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(ctx, parent)
@@ -128,6 +259,8 @@ class PromptAssistantPage(ToolPage):
         self.body.addWidget(result)
         self.body.addWidget(self._build_adjust())
         self.body.addWidget(self._build_versions())
+        self.comparison = Comparison(ctx)
+        self.body.addWidget(self.comparison)
         self.body.addStretch(1)
         self._current: Version | None = None
         self._total, self._replies = Usage(), 0
@@ -345,6 +478,7 @@ class PromptAssistantPage(ToolPage):
         self.dropped.setText(f"Só as {MAX_VERSIONS} últimas ficam. Já saíram: {gone}.")
         self.dropped.setVisible(bool(gone))
         self.versions_card.setVisible(bool(self.history.items))
+        self.comparison.set_versions(self.history.items, self._current)
 
     def start_over(self) -> None:
         if (self.history.items or self.output.toPlainText().strip()) and not confirm(
@@ -377,6 +511,7 @@ class PromptAssistantPage(ToolPage):
 
     def shutdown(self) -> None:
         self.ai.shutdown()
+        self.comparison.stop()
 
 
 if __name__ == "__main__":

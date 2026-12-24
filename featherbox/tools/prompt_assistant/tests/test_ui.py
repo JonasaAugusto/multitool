@@ -180,7 +180,7 @@ def test_answers_go_along_and_come_back_after_an_error(page, cycle, fake_deepsee
     cycle("Dois.", "")
     text = fake_deepseek.requests[-1]["messages"][1]["content"]
     assert "Pergunta: Qual o tom?\nResposta: formal" in text and "Para quem?" not in text
-    assert len(fake_deepseek.requests) == sent + 1 and page.questions.isHidden()
+    assert sent == 2 and len(fake_deepseek.requests) == 3 and page.questions.isHidden()
 
 
 def test_same_prompt_back_creates_no_version(page, cycle):
@@ -232,3 +232,73 @@ def test_starting_over_asks_first(page, cycle, monkeypatch):
     assert prompts(page) == [] and page.output.toPlainText() == "" and len(asked) == 2
     page.restart_button.click()
     assert len(asked) == 2 and page.versions_card.isHidden() and "1 token" in page.total.text()
+
+
+# -- comparação ----------------------------------------------------------------
+def changed_parts(box):
+    """Os trechos destacados da caixa e se estão riscados e sublinhados."""
+    found, block = [], box.document().begin()
+    while block.isValid():
+        for item in block:
+            part = item.fragment()
+            style = part.charFormat()
+            if style.fontStrikeOut() or style.fontUnderline():
+                found.append((part.text(), style.fontStrikeOut(), style.fontUnderline()))
+        block = block.next()
+    return found
+
+
+def test_comparison_shows_what_left_and_what_came_without_ai(page, cycle, fake_deepseek, wait):
+    cycle("Use dois exemplos.")
+    assert page.comparison.isHidden()
+    cycle("Use três exemplos.", "a")
+    cycle("Use três casos.", "b")
+    view = page.comparison
+    assert (view.old.currentData(), view.new.currentData()) == (2, 3)
+    view.old.setCurrentIndex(0)
+    view.button.click()
+    wait(view.task)
+    assert view.before.toPlainText() == "Use dois exemplos." and view.before.isReadOnly()
+    assert view.after.toPlainText() == "Use três casos."
+    assert changed_parts(view.before) == [("dois", True, False), ("exemplos", True, False)]
+    assert changed_parts(view.after) == [("três", False, True), ("casos", False, True)]
+    assert "retirado “dois”; incluído “três”" in view.words.toPlainText()
+    assert "não diz qual versão funciona melhor" in view.words.toPlainText()
+    view.old.setCurrentIndex(1)
+    assert view.result.isHidden() and len(fake_deepseek.requests) == 3
+
+
+def test_text_above_the_limit_is_told(page, wait):
+    for text in ("a", "x" * 100_001):
+        page.output.setPlainText(text)
+        page._keep_edit()
+    page.comparison.compare()
+    wait(page.comparison.task)
+    assert "grande demais" in page.comparison.status.text() and page.comparison.result.isHidden()
+    assert page.comparison.button.isEnabled()
+
+
+def test_old_comparison_does_not_appear_after_the_choice_changed(page, cycle, wait):
+    cycle("Um.")
+    cycle("Dois.", "a")
+    page.comparison.compare()
+    task = page.comparison.task
+    page.comparison.old.setCurrentIndex(1)
+    wait(task)
+    assert page.comparison.result.isHidden() and page.comparison.button.isEnabled()
+
+
+@pytest.mark.parametrize("style", ["fluent", "material"])
+@pytest.mark.parametrize("mode", ["light", "dark"])
+def test_highlight_can_be_read(style, mode):
+    def light(color):
+        parts = [int(color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+        red, green, blue = (
+            c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in parts
+        )
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+    palette = ui.theme.palette_for(style, mode)
+    for background in (palette.danger, palette.accent):
+        low, high = sorted((light(background), light(palette.accent_text)))
+        assert (high + 0.05) / (low + 0.05) >= 4.5
