@@ -6,6 +6,7 @@ texto hostil não travar.
 
 from __future__ import annotations
 
+import datetime
 import re
 from collections.abc import Callable
 
@@ -125,5 +126,116 @@ _MONEY = (
 )
 
 
+# Datas e frações
+
+_MONTHS = (
+    "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro"
+).split()
+_FRACTIONS = "- - meio terço quarto quinto sexto sétimo oitavo nono".split()
+_GLYPHS = {"½": (1, 2), "¼": (1, 4), "¾": (3, 4), "⅓": (1, 3), "⅔": (2, 3)}
+# Depois destas palavras, "12/2026" é número de documento, não mês e ano.
+_DOCUMENT = re.compile(
+    r"(?:\bn\.?[º°o]\.?|\b(?:lei|edital|processo|decreto|portaria|resolução|contrato|pregão|ofício|"
+    r"protocolo|súmula|apto\.?|apartamento|bloco|sala|versão))\s{0,3}$",
+    re.IGNORECASE,
+)
+
+
+def _day_month(day: int, month: int, year: int) -> str | None:
+    try:
+        datetime.date(year, month, day)
+    except ValueError:
+        return None
+    return f"{'primeiro' if day == 1 else cardinal(day)} de {_MONTHS[month - 1]}"
+
+
+def _full_date(match: re.Match[str]) -> str | None:
+    year = match["y"]
+    if len(year) == 4 and not 1000 <= int(year) <= 2999:
+        return None
+    number = int(year) if len(year) == 4 else 2000 + int(year)
+    spoken = _day_month(int(match["d"]), int(match["m"]), number)
+    return spoken and f"{spoken} de {_integer(year)}"
+
+
+def _short_date(match: re.Match[str]) -> str | None:
+    if _DOCUMENT.search(_before(match)):
+        return None
+    return _day_month(int(match["d"].rstrip("º")), int(match["m"]), 2000)
+
+
+def _month_year(match: re.Match[str]) -> str | None:
+    month, year = int(match["m"]), int(match["y"])
+    if _DOCUMENT.search(_before(match)) or not (1 <= month <= 12 and 1000 <= year <= 2999):
+        return None
+    return f"{_MONTHS[month - 1]} de {cardinal(year)}"
+
+
+def _part(top: int, bottom: int) -> str:
+    return f"{cardinal(top)} {_FRACTIONS[bottom]}{'' if top == 1 else 's'}"
+
+
+def _mixed(match: re.Match[str]) -> str:
+    part = _part(int(match["n"]), int(match["b"]))
+    return f"{cardinal(int(match['w']))} e {part}" if match["w"] else part
+
+
+def _glyph(match: re.Match[str]) -> str:
+    before, _ = _neighbors(match)
+    part = _part(*_GLYPHS[match.group()])
+    return f"e {part}" if before.isdigit() else part
+
+
+_SEPARATORS = {".": " ponto ", ",": " vírgula ", "/": " barra ", ":": ", "}
+
+
+def _literal(match: re.Match[str]) -> str:
+    """Números emendados que não formam nada conhecido: cada um e o sinal entre eles."""
+    pieces = re.split(r"([.,/:])", match.group())
+    marks = pieces[1::2]
+    listed = len(marks) > 1 and set(marks) == {","}  # "1,2,3" é uma lista
+    return "".join(
+        (", " if listed else _SEPARATORS[piece]) if index % 2 else _integer(piece)
+        for index, piece in enumerate(pieces)
+    )
+
+
+_DATES = (
+    _rule(
+        "data",
+        _START + r"24/7" + _END,
+        lambda match: "vinte e quatro horas por dia, sete dias por semana",
+    ),
+    _rule(
+        "data",
+        _START + r"(?P<d>[0-9]{1,2})º?/(?P<m>[0-9]{1,2})/(?P<y>[0-9]{4}|[0-9]{2})" + _END,
+        _full_date,
+    ),
+    _rule(
+        "data",
+        _START + r"(?P<d>[0-9]{1,2})(?P<sep>[.-])(?P<m>[0-9]{1,2})(?P=sep)(?P<y>[0-9]{4})" + _END,
+        _full_date,
+    ),
+    _rule("data", _START + r"(?P<y>[0-9]{4})-(?P<m>[0-9]{2})-(?P<d>[0-9]{2})" + _END, _full_date),
+    _rule("data", _START + r"(?P<m>[0-9]{2})/(?P<y>[0-9]{4})" + _END, _month_year),
+    _rule("data", _START + r"(?P<d>[0-9]{2}|1º)/(?P<m>[0-9]{2})" + _END, _short_date),
+    _rule(
+        "fração",
+        _START + r"(?:(?P<w>[1-9][0-9]?) )?(?P<n>[1-9])/(?P<b>[2-9])" + _END,
+        _mixed,
+    ),
+    _rule("fração", "[½¼¾⅓⅔]", _glyph),
+)
+_LITERALS = (
+    _rule("número", _START + r"[0-9]{1,15}(?:[.,/:][0-9]{1,15}){1,20}(?![0-9])", _literal),
+    # o que sobrar de uma sequência mais longa que o limite acima
+    _rule("número", r"(?<=[0-9])[.,/:](?=[0-9])", lambda match: _SEPARATORS[match.group()]),
+)
+
+
 # Da mais específica para a mais geral.
-RULES: tuple[Rule, ...] = (*_MONEY,)
+RULES: tuple[Rule, ...] = (
+    *_MONEY,
+    *_DATES,
+    *_LITERALS,
+)

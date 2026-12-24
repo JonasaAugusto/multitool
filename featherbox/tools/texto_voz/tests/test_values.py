@@ -49,3 +49,39 @@ def test_change_keeps_position_and_original():
     (change,) = scan(text, RULES)
     assert (change.kind, change.before, change.after) == ("dinheiro", "R$ 2,00", "dois reais")
     assert text[change.start : change.end] == "R$ 2,00"
+
+
+DATE = "vinte e três de dezembro de dois mil e vinte e seis"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("23/12/2026", DATE),
+        ("2026-12-23", DATE),
+        ("23.12.2026", DATE),
+        ("23-12-2026", DATE),
+        ("23/12/26", "vinte e três de dezembro de vinte e seis"),
+        ("01/05/1999", "primeiro de maio de mil novecentos e noventa e nove"),
+        ("1º/05/2026", "primeiro de maio de dois mil e vinte e seis"),
+        ("29/02/2028", "vinte e nove de fevereiro de dois mil e vinte e oito"),
+        ("12/2026", "dezembro de dois mil e vinte e seis"),
+        ("Edital nº 12/2026", None),
+        ("05/06", "cinco de junho"),
+        ("31/02/2026", "trinta e um barra zero dois barra dois mil e vinte e seis"),
+        ("12/23/2026", "doze barra vinte e três barra dois mil e vinte e seis"),
+        ("23/12/0999", "vinte e três barra doze barra zero nove nove nove"),
+        ("1/2", "um meio"),
+        ("3/4", "três quartos"),
+        ("1 1/2", "um e um meio"),
+        ("½", "um meio"),
+        ("5/12", "cinco barra doze"),
+        ("24/7", "vinte e quatro horas por dia, sete dias por semana"),
+        ("1,2,3", "um, dois, três"),
+    ],
+)
+def test_dates_and_fractions(text, expected):
+    if expected is None:
+        assert "doze barra dois mil e vinte e seis" in read(text)
+    else:
+        assert read(text) == expected
