@@ -18,6 +18,10 @@ FOUR = {"a.txt": "b.txt", "b.txt": "c.txt", "c.txt": "a.txt", "d.txt": "é novo.
 ORIGINALS = {name: name for name in FOUR}
 RENAMED = {new: old for old, new in FOUR.items()}
 
+# Num ambiente virtual, o python.exe é um lançador que abre outro processo: encerrá-lo não espera o
+# Python de verdade, que ainda pode segurar um arquivo. Este é o Python direto, sem o lançador.
+PYTHON = sys._base_executable
+
 # Um processo de verdade, morto sem aviso no ponto pedido: os._exit não executa nenhum "finally".
 CHILD = """
 import importlib, json, os, sys, tempfile, time
@@ -73,7 +77,7 @@ def command(folder, tmp_path, work, kind, point, changes=FOUR):
     (tmp_path / "trava").mkdir(exist_ok=True)
     values = [PACKAGE, folder, tmp_path / "diário" / "histórico.json", tmp_path / "trava"]
     values += [work, kind, point, json.dumps(changes)]
-    return [sys.executable, "-X", "utf8", "-c", CHILD, *map(str, values)]
+    return [PYTHON, "-X", "utf8", "-c", CHILD, *map(str, values)]
 
 
 def environment():
