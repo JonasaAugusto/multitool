@@ -538,6 +538,7 @@ def to_json(palette: Palette) -> bytes:
 def to_css(palette: Palette) -> bytes:
     """Folha com os valores encontrados. Só entram cores normalizadas e nomes saneados."""
     lines = ["/* Tokens extraídos pelo Featherbox */", ":root {"]
+    lines += [f"  --papel-{role.name}: {role.color};" for role in palette.roles if role.color]
     lines += [f"  --cor-{i}: {c.value};" for i, c in enumerate(palette.colors, 1)]
     lines += [f'  --fonte-{i}: "{f.name}";' for i, f in enumerate(palette.fonts, 1)]
     if palette.variables:
@@ -552,6 +553,11 @@ def to_text(palette: Palette) -> str:
     lines = [palette.title, palette.url]
     if palette.theme_color:
         lines.append(f"theme-color {palette.theme_color}")
+    if palette.roles:
+        lines += ["", "Papéis"]
+    for role in palette.roles:
+        color = role.color or roles.NOT_FOUND
+        lines.append(f"  {role.name:<8}  {color:<9}  {role.describe()}")
     lines += ["", f"Cores ({len(palette.colors)})"]
     for color in palette.colors:
         places = ", ".join(f"{name} {count}" for name, count in color.contexts.items())

@@ -43,6 +43,24 @@ def test_formats(capsysbinary):
     assert b"--cor-1: #123456;" in capsysbinary.readouterr().out
 
 
+def test_roles_in_text_and_css(monkeypatch, capsys):
+    def output(css, *args):
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(css)))
+        assert run("--arquivo", "-", *args, handler=no_network) == 0
+        return capsys.readouterr().out
+
+    css = b"body{background:#fff} :root{--primary:#06c}"
+    assert (
+        "Papéis\n"
+        "  fundo     #ffffff    fundo de body\n"
+        "  texto     não identificado  sem indício suficiente no CSS\n"
+        "  destaque  #0066cc    provável: variável --primary\n"
+    ) in output(css)
+    exported = output(css, "--formato", "css")
+    assert "--papel-fundo: #ffffff;" in exported and "--papel-destaque: #0066cc;" in exported
+    assert "--papel-texto" not in exported
+
+
 def test_local_files_never_use_the_network(tmp_path, monkeypatch, capsys):
     html, css, other = (tmp_path / name for name in ("a.html", "a.css", "pagina.txt"))
     html.write_text(HTML, "utf-8-sig")
