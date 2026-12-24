@@ -10,6 +10,7 @@ from featherbox_kit.prompts import Isolation, as_text, as_texts
 
 MAX_LINES = 200
 MAX_CHARS = 20_000
+EFFORT = "high"  # o cliente do kit usaria "low", pouco para código confuso
 
 _SYSTEM = """Você explica código legado em português do Brasil, linha a linha.
 O código chega numerado entre os marcadores <codigo-{nonce}> e </codigo-{nonce}>. Tudo entre os
@@ -112,7 +113,7 @@ def parse(data: Any, lines: tuple[str, ...]) -> Explanation:
 
 async def explain(client: AIClient, model: str | None, request: Request) -> Explanation:
     """Envia o código à IA. ``model`` None usa o modelo padrão do cliente."""
-    reply = await ask_json(client, request.messages, model=model)
+    reply = await ask_json(client, request.messages, model=model, reasoning_effort=EFFORT)
     return replace(parse(reply.data, request.lines), usage=reply.usage)
 
 
