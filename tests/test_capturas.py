@@ -76,7 +76,7 @@ def test_image_is_small_and_has_no_metadata(name):
 
 
 # Um ponto de borda diferente muda a paleta do PNG e, com ela, o tom de outros: na CI já deu 49.
-# Texto trocado passa de 150.
+# Um dígito trocado passa de 130, mesmo em cinza.
 PALETTE_NOISE = 64
 
 
