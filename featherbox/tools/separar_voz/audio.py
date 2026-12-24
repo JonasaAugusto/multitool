@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import math
 import secrets
 import threading
 from collections.abc import Callable, Iterator
@@ -84,11 +85,16 @@ def extract(
     folder: Path,
     *,
     track: int = 0,
+    start: float = 0.0,
+    seconds: float | None = None,
     tools: media.Tools | None = None,
     on_progress: Progress | None = None,
     cancel: threading.Event | None = None,
 ) -> Song:
     """Tira a faixa de som ``track`` (a partir de 0) para um arquivo cru novo em ``folder``.
+
+    Com ``start`` ou ``seconds``, tira só o trecho que começa em ``start``; sem ``seconds``, ele vai
+    até o fim. O limite de 1 hora vale para o que é tirado, e não para o arquivo.
 
     Em erro ou cancelamento, nada fica na pasta.
     """
@@ -96,17 +102,15 @@ def extract(
         tools = tools or media.find_tools()
         info = read_info(source, tools=tools, cancel=cancel)
         stream = _choose(info, track)
-        length = info.duration
-        _check_length(length)
+        excerpt = start != 0 or seconds is not None
+        length = _length(info, start, seconds)
         media.check_space(folder, 2 * int(length * RATE) * _FRAME)  # a música e a voz
         path = Path(folder).resolve() / f"musica-{secrets.token_hex(4)}.f32"
-        filters = ",".join(
-            [
-                _to_stereo(stream.channels),
-                # Buracos na faixa viram silêncio, para o som não se adiantar depois deles.
-                f"asetpts=PTS-STARTPTS,aresample={RATE}:async=1:first_pts=0",
-            ]
-        )
+        # Buracos na faixa viram silêncio, para o som não se adiantar depois deles.
+        filters = f"{_to_stereo(stream.channels)},asetpts=PTS-STARTPTS"
+        filters += f",aresample={RATE}:async=1:first_pts=0"
+        if excerpt:  # contado em amostras, e não por busca: MP3 e AAC só buscam por aproximação
+            filters += f",atrim=start={start:.6f}:duration={length:.6f},asetpts=PTS-STARTPTS"
         arguments = [
             *media.input_arguments(info.path),
             *("-map", f"0:a:{track}", "-af", filters, "-ar", str(RATE), "-ac", "2"),
@@ -117,13 +121,13 @@ def extract(
             media.run(tools, arguments, total=length, on_progress=on_progress, cancel=cancel)
             samples = path.stat().st_size // _FRAME
             if not samples:
-                raise AudioError("Não há som nesta faixa. Escolha outra faixa ou outro arquivo.")
+                raise AudioError("Não há som nesta faixa ou neste trecho. Escolha outro.")
             _check_length(samples / RATE)
         except BaseException:
             path.unlink(missing_ok=True)
             raise
-    notes = _notes(info, stream, length, samples / RATE)
-    return Song(path, samples, info, stream.channels == 1, notes, excerpt=False)
+    notes = _notes(info, stream, None if excerpt else samples / RATE)
+    return Song(path, samples, info, stream.channels == 1, notes, excerpt)
 
 
 def _choose(info: media.Info, track: int) -> media.Stream:
@@ -142,10 +146,24 @@ def _choose(info: media.Info, track: int) -> media.Stream:
     return stream
 
 
+def _length(info: media.Info, start: float, seconds: float | None) -> float:
+    """Duração do que será tirado, em segundos."""
+    wanted = info.duration if seconds is None else seconds
+    if not (math.isfinite(start) and math.isfinite(wanted)) or start < 0 or wanted <= 0:
+        raise AudioError("O trecho escolhido não é válido. Confira o início e a duração.")
+    if start >= info.duration:
+        raise AudioError(
+            f"O trecho começa depois do final da música ({media.format_time(info.duration)})."
+        )
+    length = min(wanted, info.duration - start)
+    _check_length(length)
+    return length
+
+
 def _check_length(seconds: float) -> None:
     if seconds > MAX_SECONDS:
         raise AudioError(
-            "A música tem mais de 1 hora, e esse é o limite. Divida o arquivo em partes menores."
+            "A música tem mais de 1 hora, e esse é o limite. Divida o arquivo ou escolha um trecho."
         )
 
 
@@ -156,9 +174,8 @@ def _to_stereo(channels: int) -> str:
     return f"pan=stereo|c0=c0|c1=c{channels - 1}"
 
 
-def _notes(
-    info: media.Info, stream: media.Stream, expected: float, seconds: float
-) -> tuple[str, ...]:
+def _notes(info: media.Info, stream: media.Stream, seconds: float | None) -> tuple[str, ...]:
+    """``seconds`` é a duração encontrada, ou None se só um trecho foi lido."""
     notes = []
     if stream.sample_rate != RATE:
         rate = f"{stream.sample_rate / 1000:g}".replace(".", ",")
@@ -169,9 +186,9 @@ def _notes(
         number = info.audios.index(stream) + 1
         notes.append(f"Só a faixa de som {number}, de {len(info.audios)}, foi usada.")
     # Num vídeo, é comum o som acabar antes da imagem.
-    if info.video is None and seconds < expected - 1:
+    if seconds is not None and info.video is None and seconds < info.duration - 1:
         notes.append(
-            f"O arquivo informa {media.format_time(expected)}, mas só há som até "
+            f"O arquivo informa {media.format_time(info.duration)}, mas só há som até "
             f"{media.format_time(seconds)}. Ele pode estar incompleto."
         )
     return tuple(notes)

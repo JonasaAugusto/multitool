@@ -183,6 +183,50 @@ def test_file_cut_in_the_middle_is_reported(tmp_path):
     assert song.samples < 3 * RATE and "incompleto" in song.notes[-1]
 
 
+# -- trecho --
+@needs_ffmpeg
+@pytest.mark.parametrize("suffix", [".wav", ".mp3", ".m4a"])
+def test_excerpt_starts_in_the_right_place(tmp_path, suffix):
+    pulse = "if(between(t,12,12.001),0.8,0)"
+    song = audio.extract(
+        generated(tmp_path / f"a{suffix}", pulse, "0", seconds=40), tmp_path, start=10, seconds=20
+    )
+    assert song.excerpt and not song.notes and song.samples == 20 * RATE
+    assert abs(onset(raw(song)[:, 0]) - 2 * RATE) <= 0.002 * RATE
+
+
+@needs_ffmpeg
+def test_excerpt_is_the_same_piece_of_the_whole_song(tmp_path):
+    file = generated(tmp_path / "a.flac", "random(0)-0.5", "random(1)-0.5")
+    whole = raw(audio.extract(file, tmp_path))
+    song = audio.extract(file, tmp_path, start=1.5, seconds=1)
+    assert np.array_equal(raw(song), whole[RATE * 3 // 2 : RATE * 5 // 2])
+
+
+@needs_ffmpeg
+def test_excerpt_goes_at_most_to_the_end(tmp_path):
+    file = generated(tmp_path / "a.wav")
+    for seconds in (None, 99):
+        song = audio.extract(file, tmp_path, start=3.5, seconds=seconds)
+        assert song.excerpt and song.samples == RATE // 2
+
+
+@needs_ffmpeg
+def test_excerpt_of_a_file_longer_than_the_limit(tmp_path):
+    file = generated(tmp_path / "a.wav", "0", rate=8_000, seconds=3_700)
+    assert audio.extract(file, tmp_path, start=3_650, seconds=1).samples == RATE
+    assert "mais de 1 hora" in refused(file, tmp_path / "t", start=10)
+
+
+@needs_ffmpeg
+def test_invalid_excerpt(tmp_path):
+    file = generated(tmp_path / "a.wav", seconds=1)
+    nan = float("nan")
+    for start, seconds in [(-1, 1), (0, 0), (0, -1), (nan, 1), (0, nan), (0, float("inf"))]:
+        assert "não é válido" in refused(file, tmp_path / "t", start=start, seconds=seconds)
+    assert "depois do final" in refused(file, tmp_path / "t", start=1, seconds=1)
+
+
 # -- recusas --
 def refused(source: Path, folder: Path, **options) -> str:
     """A mensagem da recusa, conferindo que nada ficou na pasta e que ela não mostra o caminho."""
