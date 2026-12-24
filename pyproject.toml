@@ -62,7 +62,7 @@ ocr = ["rapidocr==3.10.0", "onnxruntime==1.31.1", "numpy==2.5.4", "pillow==13.0.
 painel_status = ["httpx==0.28.1"]
 paleta_site = ["httpx==0.28.1"]
 pdf_split_merge = ["cryptography==50.0.2", "pypdf==7.2.0"]
-pdf_summary = ["cryptography==50.0.2", "httpx==0.28.1", "pypdf==7.2.0"]
+pdf_summary = ["cryptography==50.0.2", "httpx==0.28.1", "pypdf==7.2.0", "pypdfium2==5.15.2", "pillow==13.0.0"]
 ping = ["apscheduler==3.11.3", "httpx==0.28.1"]
 pitch_outline = ["python-pptx==1.0.2"]
 proofreader = ["httpx==0.28.1"]
