@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-SUFFIXES = (".srt", ".vtt")
+SUFFIXES = (".srt", ".vtt", ".ass", ".ssa")
 MAX_BYTES = 5_000_000
 MAX_CUES = 20_000
 MAX_FONT_NAME = 64
@@ -29,6 +29,7 @@ _BOMS = (
 _CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 _CLOCK = r"(?:(\d{1,4}):)?(\d{1,2}):(\d{1,2})[,.](\d{1,3})"
 _TIMING = re.compile(rf"[ \t]*{_CLOCK}[ \t]*-->[ \t]*{_CLOCK}(?:[ \t]+(.*))?", re.ASCII)
+_ASS_CLOCK = re.compile(r"(\d{1,4}):(\d{1,2}):(\d{1,2})[.:,](\d{1,3})", re.ASCII)
 _JOINER = "\u2060"  # sem largura: depois da barra, impede que ela e a letra seguinte virem comando
 
 _ITALIC_AND_CO = r"</?[ibus]>"
@@ -57,6 +58,21 @@ _COLORS = {
     "grey": "808080",
 }
 
+_SCRIPT_KEYS = {
+    key.lower(): key
+    for key in (
+        "ScriptType",
+        "PlayResX",
+        "PlayResY",
+        "LayoutResX",
+        "LayoutResY",
+        "WrapStyle",
+        "ScaledBorderAndShadow",
+        "Collisions",
+        "Kerning",
+        "YCbCr Matrix",
+    )
+}
 _STYLE_FIELDS = (
     "Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, "
     "Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
@@ -72,7 +88,7 @@ class SubtitleError(Exception):
 @dataclass(frozen=True)
 class Subtitle:
     text: str  # como está no arquivo, já decodificado e com "\n" no fim das linhas
-    kind: str  # "srt" ou "vtt"
+    kind: str  # "srt", "vtt" ou "ass" (também para .ssa)
     encoding: str  # "UTF-8", "UTF-16" ou "Windows-1252"
     cues: tuple[tuple[float, float], ...]  # início e fim, em segundos, por ordem de início
     notes: tuple[str, ...]
@@ -83,7 +99,7 @@ def read(path: Path) -> Subtitle:
     """Lê e confere a legenda; ``SubtitleError`` diz o que há de errado."""
     path = Path(path)
     if path.suffix.lower() not in SUFFIXES:
-        raise SubtitleError("Escolha uma legenda .srt ou .vtt.")
+        raise SubtitleError("Escolha uma legenda .srt, .vtt, .ass ou .ssa.")
     try:
         with path.open("rb") as file:
             data = file.read(MAX_BYTES + 1)
@@ -95,14 +111,18 @@ def read(path: Path) -> Subtitle:
         raise SubtitleError("A legenda tem mais de 5 MB, e esse é o limite.")
     text, encoding = _decode(data)
     kind = _kind(text, path.suffix.lower())
-    found, notes = _parse_cues(text, kind)
-    cues = [time for time, _ in found]
-    if kind == "srt" and any(
-        _OVERRIDE.fullmatch(part) and re.sub(_SIMPLE_OVERRIDE, "", part) != "{}"
-        for _, body in found
-        for part in _SRT_PARTS.split(body)[1::2]
-    ):
-        notes = (*notes, "Posições e efeitos escritos dentro da legenda foram ignorados.")
+    if kind == "ass":
+        script = _parse_ass(text)
+        cues, notes = [event.time for event in script.events], script.notes
+    else:
+        found, notes = _parse_cues(text, kind)
+        cues = [time for time, _ in found]
+        if kind == "srt" and any(
+            _OVERRIDE.fullmatch(part) and re.sub(_SIMPLE_OVERRIDE, "", part) != "{}"
+            for _, body in found
+            for part in _SRT_PARTS.split(body)[1::2]
+        ):
+            notes = (*notes, "Posições e efeitos escritos dentro da legenda foram ignorados.")
     if not cues:
         raise SubtitleError("Não há nenhuma fala com início e fim válidos nesta legenda.")
     return Subtitle(text, kind, encoding, tuple(sorted(cues)), tuple(notes))
@@ -127,9 +147,13 @@ def _kind(text: str, suffix: str) -> str:
     """O conteúdo decide; a extensão só vale quando ele não diz nada."""
     if re.match(r"\s*WEBVTT(?:\s|$)", text):
         return "vtt"
+    if re.match(r"\s*[\[;!]", text) and re.search(
+        r"^[ \t]*\[(?:Script Info|Events)\]", text, re.M | re.I
+    ):
+        return "ass"
     if any(_TIMING.match(line) for line in text.split("\n")):
         return "srt"
-    return suffix[1:]
+    return "ass" if suffix == ".ssa" else suffix[1:]
 
 
 def _seconds(hours: str | None, minutes: str, seconds: str, fraction: str) -> float:
@@ -223,6 +247,89 @@ def _tag(tag: str) -> str:
     return f"{{\\{tag.strip('</>')}{0 if tag[1] == '/' else 1}}}"
 
 
+# -- ASS recebido -------------------------------------------------------------
+@dataclass(frozen=True)
+class _Event:
+    time: tuple[float, float]
+    fields: dict[str, str]
+
+
+@dataclass(frozen=True)
+class _Script:
+    info: dict[str, str]
+    old: bool  # [V4 Styles], do SSA: o alinhamento tem outra numeração
+    style_fields: list[str]
+    styles: list[dict[str, str]]
+    events: list[_Event]
+    notes: tuple[str, ...]
+
+
+def _names(value: str) -> list[str]:
+    return [re.sub(r"[^a-z]", "", name.lower()) for name in value.split(",")]
+
+
+def _parse_ass(text: str) -> _Script:
+    section, info, old = "", {}, False
+    default = _names(_STYLE_FIELDS)
+    style_fields, event_fields = default, _names(_EVENT_FIELDS)
+    styles: list[dict[str, str]] = []
+    events: list[_Event] = []
+    removed = wrong = 0
+    for raw in text.split("\n"):
+        line = _CONTROLS.sub("", raw).strip()
+        if line.startswith("["):
+            section = line.lower()
+            removed += section.startswith(("[fonts", "[graphics"))
+            old = old or section.startswith("[v4 styles")
+            continue
+        key, colon, value = line.partition(":")
+        key, value = key.strip().lower(), value.strip()
+        if not colon:
+            continue
+        if section.startswith("[script info") and key in _SCRIPT_KEYS:
+            info[_SCRIPT_KEYS[key]] = value[:40]
+        elif section.startswith(("[v4 styles", "[v4+ styles")):
+            if key == "format":
+                names = _names(value)
+                known = {*default, "tertiarycolour", "alphalevel"}
+                if set(names) <= known and {"name", "fontname", "fontsize"} <= set(names):
+                    style_fields = names
+            elif key == "style" and len(styles) < MAX_CUES:
+                values = [part.strip() for part in value.split(",")]
+                if len(values) >= len(style_fields):
+                    styles.append(dict(zip(style_fields, values, strict=False)))
+        elif section.startswith("[events"):
+            if key == "format":
+                names = _names(value)
+                if {"start", "end", "text"} <= set(names) and names[-1] == "text":
+                    event_fields = names
+            elif key == "dialogue":
+                values = value.split(",", len(event_fields) - 1)
+                fields = dict(zip(event_fields, values, strict=False))
+                times = [
+                    _ASS_CLOCK.fullmatch(fields.get(name, "").strip()) for name in ("start", "end")
+                ]
+                if not all(times) or "text" not in fields:
+                    wrong += 1
+                    continue
+                start, end = (_seconds(*match.groups()) for match in times)
+                if end <= start:
+                    wrong += 1
+                    continue
+                events.append(_Event((start, end), fields))
+                if len(events) > MAX_CUES:
+                    raise _too_many()
+    notes = []
+    if removed:
+        notes.append(
+            "Fontes e imagens embutidas na legenda não são usadas, por segurança: as letras podem "
+            "sair diferentes."
+        )
+    if wrong:
+        notes.append(f"Falas com tempo inválido foram ignoradas: {wrong}.")
+    return _Script(info, old, style_fields, styles, events, tuple(notes))
+
+
 # -- ASS gerado ---------------------------------------------------------------
 def check_style(font: str, size: float, position: str) -> None:
     """``SubtitleError`` se o estilo não puder ser escrito com segurança no ASS."""
@@ -244,14 +351,18 @@ def write_ass(
     font: str,
     size: float,
     position: str = "base",
+    keep_original: bool = True,
 ) -> str:
     """O ASS a desenhar num vídeo que aparece com ``width`` por ``height`` pontos.
 
     ``size`` é a porcentagem do lado menor da imagem: num vídeo deitado, a altura; em pé, a
-    largura, para a frase caber.
+    largura, para a frase caber. ``keep_original`` só vale para ASS e mantém os estilos dele.
     """
     check_style(font, size, position)
-    lines = _converted(subtitle, width, height, font, size, position)
+    if subtitle.kind == "ass":
+        lines = _restyled(_parse_ass(subtitle.text), font, size, position, keep_original)
+    else:
+        lines = _converted(subtitle, width, height, font, size, position)
     return "\n".join(lines) + "\n"
 
 
@@ -281,3 +392,59 @@ def _clock(seconds: float) -> str:
     minutes, rest = divmod(rest, 60)
     hours, minutes = divmod(minutes, 60)
     return f"{hours}:{minutes:02}:{rest:02}.{hundredths:02}"
+
+
+def _restyled(script: _Script, font: str, size: float, position: str, keep: bool) -> Iterator[str]:
+    info = {"ScriptType": "v4.00" if script.old else "v4.00+", **script.info}
+    yield "[Script Info]"
+    yield from (f"{key}: {value}" for key, value in info.items())
+    yield from ("", "[V4 Styles]" if script.old else "[V4+ Styles]")
+    yield f"Format: {', '.join(script.style_fields)}"
+    top = position == "topo"
+    alignment = (6 if top else 2) if script.old else (8 if top else 2)
+    mine = {
+        "fontname": font.strip(),
+        "fontsize": f"{_canvas_height(script.info) * size / 100:.2f}",
+        "alignment": str(alignment),
+    }
+    styles = script.styles
+    if not keep and not styles:
+        styles = [dict.fromkeys(_names(_STYLE_FIELDS), "0") | {"name": "Default"}]
+        styles[0] |= {"primarycolour": "&H00FFFFFF", "scalex": "100", "scaley": "100"}
+        styles[0] |= {"borderstyle": "1", "outline": "2"}
+    for style in styles:
+        if not keep:
+            style = {**style, **mine}
+        yield "Style: " + ",".join(style.get(name, "") for name in script.style_fields)
+    yield from ("", "[Events]", f"Format: {_EVENT_FIELDS}")
+    for event in script.events:
+        get = {name: value.strip() for name, value in event.fields.items() if name != "text"}.get
+        text = event.fields["text"]
+        if not keep:
+            text = re.sub(r"\{[^}]*\}", _without_font, text)
+        layer = get("layer", "0")
+        margins = ",".join(get(name) or "0" for name in ("marginl", "marginr", "marginv"))
+        start, end = map(_clock, event.time)
+        yield (
+            f"Dialogue: {layer if layer.isdecimal() else 0},{start},{end},"
+            f"{get('style') or 'Default'},{get('name', '')},{margins},{get('effect', '')},{text}"
+        )
+
+
+def _without_font(block: re.Match[str]) -> str:
+    return re.sub(r"\\fn[^\\})]*|\\fs[\d.+\-]+", "", block[0])
+
+
+def _canvas_height(info: dict[str, str]) -> float:
+    """A altura em que os tamanhos do ASS são medidos, com os mesmos padrões do libass."""
+
+    def number(key: str) -> int:
+        match = re.match(r"\d{1,6}", info.get(key, ""), re.ASCII)
+        return int(match[0]) if match else 0
+
+    height, width = number("PlayResY"), number("PlayResX")
+    if height:
+        return height
+    if not width:
+        return 288
+    return 1024 if width == 1280 else max(1, width * 3 / 4)

@@ -9,6 +9,31 @@ from ..subtitles import SubtitleError
 
 PHRASE = "Ação, coração, você: “às vezes” — ü ñ €"
 STYLE = {"font": "Noto Sans", "size": 5.5}
+ASS = """\
+[Script Info]
+; comentário
+Title: qualquer
+PlayResX: 640
+PlayResY: 360
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, Alignment, Encoding
+Style: Default,Arial,20,&H00FFFFFF,2,1
+Style: Placa,Georgia,30,&H0000FFFF,8,1
+
+[Fonts]
+fontname: mal.ttf
+!!!!
+
+[Graphics]
+filename: mal.bmp
+
+[Events]
+Format: Layer, Start, End, Style, Text
+Comment: 0,0:00:01.00,0:00:02.00,Default,não aparece
+Dialogue: 0,0:00:03.00,0:00:04.50,Placa,{\\fnGeorgia\\fs40\\fscx90\\an7}Olá, mundo
+Dialogue: 1,0:00:01.00,0:00:02.00,Default,Ação, sim
+"""
 
 
 @pytest.fixture
@@ -119,6 +144,46 @@ def test_vtt(save):
 
 def test_content_decides_the_kind(save):
     assert subtitles.read(save("WEBVTT\n\n00:01.000 --> 00:02.000\nx", "a.srt")).kind == "vtt"
+    assert subtitles.read(save(ASS, "a.srt")).kind == "ass"
+    assert subtitles.read(save(srt("[Events]"), "a.ass")).kind == "srt"
+
+
+def test_ass_keeps_styles_but_not_embedded_files(save):
+    subtitle = subtitles.read(save(ASS, "a.ass"))
+    assert subtitle.cues == ((1.0, 2.0), (3.0, 4.5))
+    assert "por segurança" in subtitle.notes[0]
+    output = build(subtitle)
+    assert "Georgia,30," in output and "PlayResY: 360" in output
+    assert spoken(output) == [r"{\fnGeorgia\fs40\fscx90\an7}Olá, mundo", "Ação, sim"]
+    for forbidden in ("[Fonts]", "[Graphics]", "mal.", "!!!!", "Comment", "Title"):
+        assert forbidden not in output
+
+
+@pytest.mark.parametrize(
+    "header", ["[fonts]", " [FONTS]", "[Fonts] x", "\x0b[Fonts]", "\x01[Fonts]", "[Outra]"]
+)
+def test_disguised_sections(save, header):
+    output = build(subtitles.read(save(ASS + f"{header}\nfontname: a.ttf\n#$%&\n", "a.ass")))
+    assert "a.ttf" not in output and "#$%&" not in output
+    sections = [line for line in output.split("\n") if line.lstrip().startswith("[")]
+    assert sections == ["[Script Info]", "[V4+ Styles]", "[Events]"]
+
+
+def test_ass_with_my_style(save):
+    output = build(subtitles.read(save(ASS, "a.ass")), keep_original=False, position="topo")
+    styles = [line for line in output.split("\n") if line.startswith("Style: ")]
+    assert styles == [
+        "Style: Default,Noto Sans,19.80,&H00FFFFFF,8,1",
+        "Style: Placa,Noto Sans,19.80,&H0000FFFF,8,1",
+    ]
+    assert spoken(output)[0] == r"{\fscx90\an7}Olá, mundo"
+
+
+def test_ssa_alignment(save):
+    text = ASS.replace("V4+", "V4").replace("Layer", "Marked").replace(": 1,0:", ": Marked=0,0:")
+    output = build(subtitles.read(save(text, "a.ssa")), keep_original=False, position="topo")
+    assert "[V4 Styles]" in output and "Placa,Noto Sans,19.80,&H0000FFFF,6," in output
+    assert "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Ação, sim" in output
 
 
 @pytest.mark.parametrize(
@@ -161,6 +226,7 @@ def test_bad_style(save, options, reason):
         (codecs.BOM_UTF16_LE + b"a", "a.srt", "UTF-8"),
         (b"a" * 5_000_001, "a.srt", "5 MB"),
         ("00:00:01,000 --> 00:00:02,000\nx\n" * 20_001, "a.srt", "20.000"),
+        ("[Events]\n" + "Dialogue: 0,0:0:1.0,0:0:2.0,,,,,,,x\n" * 20_001, "a.ass", "20.000"),
     ],
 )
 def test_refused(save, content, name, reason):
