@@ -38,20 +38,22 @@ motivos, e estas mudanças ficam fora do texto, com aviso:
 
 Texto que encolhe mais de 10% ou cresce mais de 30% também gera aviso.
 
-Na tela, essas mudanças vêm marcadas com “Confira” e começam fora do texto. “Aceitar todas” não as
-inclui; para aceitá-las em bloco há outro botão, que pede confirmação e diz quantas são. A tela só diz
-“Concluído” quando não há aviso nem mudança por decidir. Se você editar o texto à mão, ela pergunta
+Na tela, cada mudança diz “Por decidir”, “Aceita” ou “Recusada”. As de cima vêm com “Confira”, começam
+por decidir e ficam fora do texto até você aceitar. Use o mouse, a barra de espaço ou os botões “Aceitar
+esta” e “Recusar esta”. “Aceitar todas” não as inclui: para decidi-las em bloco há dois botões, que pedem
+confirmação. “Concluído” aparece quando nada falta decidir, mesmo com recusas; onde você recusou, o texto
+fica como era. Os avisos continuam à vista. Se você editar o texto à mão, ela pergunta
 antes de refazê-lo. Mudança só de espaço no fim da linha já entra e aparece à parte, no botão “Ver”.
 
-**Limites.** A comparação não julga o sentido. Os contrários vêm de uma lista fixa e de prefixos (des-,
-in-, im-, ir-…): outros escapam. Troca por palavra parecida entra no texto e aparece só na lista: “casa”
-por “caso”, “avô” por “avó”. O mesmo vale para pontuação, artigos e preposições. Em Markdown, dois
-espaços no fim da linha são quebra de linha, e a IA pode tirá-los.
+**Limites.** A comparação não julga o sentido. Contrários e palavras quase iguais (“casa” e “caso”, “avó” e
+“avô”) vêm de listas fixas e de prefixos (des-, in-, im-, ir-…): outros escapam, entram no texto e aparecem
+só na lista. Em 20 trocas perigosas escritas antes de testar, duas passaram: “maio” por “março” e “tóxico”
+por “atóxico”. O mesmo vale para pontuação, artigos e preposições. Em Markdown, dois espaços no fim da
+linha são quebra de linha, e a IA pode tirá-los.
 
-No sentido contrário, correções certas podem esperar. Em 40 correções comuns escritas depois de as
-regras ficarem prontas, 11 pediram decisão: palavra retirada (“há dois anos atrás”), ordem mudada (“Me
-empresta”) e palavra no começo da frase que parece nome (“Quizeram”). Leia a lista antes de usar o
-texto.
+No sentido contrário, correções certas podem esperar: 3 de 40 frases comuns, também escritas antes de
+testar, como “Nois” por “Nós” no começo da frase, que parece nome. São frases curtas, não textos reais.
+Leia a lista antes de usar o texto.
 
 ## Usar em outro projeto
 
