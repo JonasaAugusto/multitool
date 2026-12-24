@@ -75,6 +75,7 @@ Python a partir do lock.
 | [pyside6-essentials](https://pypi.org/project/pyside6-essentials/6.12.0/) | 6.12.0 | LGPL-3.0-only (o wheel também é oferecido sob GPL ou comercial; aqui vale a LGPL) | sim |
 | [python-docx](https://pypi.org/project/python-docx/1.2.0/) | 1.2.0 | MIT | sim |
 | [python-dotenv](https://pypi.org/project/python-dotenv/1.2.4/) | 1.2.4 | BSD-3-Clause | sim |
+| [python-pptx](https://pypi.org/project/python-pptx/1.0.2/) | 1.0.2 | MIT | sim |
 | [pyyaml](https://pypi.org/project/pyyaml/6.0.3/) | 6.0.3 | MIT | sim |
 | [qasync](https://pypi.org/project/qasync/0.28.0/) | 0.28.0 | BSD-2-Clause | sim |
 | [qt-material](https://pypi.org/project/qt-material/2.17/) | 2.17 | BSD-2-Clause | sim |
@@ -101,6 +102,7 @@ Python a partir do lock.
 | [uritemplate](https://pypi.org/project/uritemplate/4.2.0/) | 4.2.0 | BSD-3-Clause OR Apache-2.0 | sim |
 | [urllib3](https://pypi.org/project/urllib3/2.8.0/) | 2.8.0 | MIT | sim |
 | [win32-setctime](https://pypi.org/project/win32-setctime/1.2.1/) | 1.2.1 | MIT | sim |
+| [xlsxwriter](https://pypi.org/project/xlsxwriter/3.3.1/) | 3.3.1 | BSD-2-Clause | sim |
 | [yt-dlp](https://pypi.org/project/yt-dlp/2026.12.12/) | 2026.12.12 | Unlicense | sim |
 | [yt-dlp-ejs](https://pypi.org/project/yt-dlp-ejs/0.9.0/) | 0.9.0 | Unlicense AND MIT AND ISC | sim |
 
