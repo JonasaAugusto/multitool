@@ -15,6 +15,9 @@ from pathlib import Path
 from typing import Protocol
 
 from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.hashes import SHA256
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 from featherbox_kit.files import flush_to_disk
@@ -113,6 +116,12 @@ def load_or_create_data_key(path: Path, protector: KeyProtector) -> bytes:
 class Cipher:
     def __init__(self, key: bytes) -> None:
         self._fernet = Fernet(key)
+        self._key = base64.urlsafe_b64decode(key)
+
+    def derived(self, label: bytes) -> ChaCha20Poly1305:
+        """Cifra autenticada só para o uso que ``label`` nomeia; a chave não sai daqui."""
+        kdf = HKDF(algorithm=SHA256(), length=32, salt=None, info=label)
+        return ChaCha20Poly1305(kdf.derive(self._key))
 
     def encrypt_bytes(self, data: bytes) -> bytes:
         return self._fernet.encrypt(data)

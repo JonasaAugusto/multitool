@@ -38,6 +38,11 @@ class AppPaths:
         return self.root / "chave-dados.dpapi"
 
     @property
+    def credentials(self) -> Path:
+        """Chaves e tokens cifrados."""
+        return self.root / "chaves.sqlite3"
+
+    @property
     def staging(self) -> Path:
         """Arquivos gerados e ainda não salvos (aparecem na Lixeira)."""
         return self.root / "staging"
