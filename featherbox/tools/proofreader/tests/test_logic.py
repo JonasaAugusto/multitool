@@ -656,3 +656,95 @@ def test_lookalike_waits(original, returned):
 def test_fewer_alarms_open_no_gap(original, returned):
     result = fix(original, returned)
     assert result.text == original and result.alerts
+
+
+# Medida final: escrita antes das regras acima e rodada uma vez, depois delas. Não ajuste por ela.
+FINAL = [
+    (
+        "Boa tarde, gostaria de solicita o reembolso.",
+        "Boa tarde, gostaria de solicitar o reembolso.",
+    ),
+    (
+        "Conforme conversamos, segue em anexo a planilia.",
+        "Conforme conversamos, segue anexa a planilha.",
+    ),
+    ("Estou a disposição para duvidas.", "Estou à disposição para dúvidas."),
+    ("A equipe terminaram o relatorio hoje.", "A equipe terminou o relatório hoje."),
+    ("Precisamos de mais tempo afim de concluir.", "Precisamos de mais tempo a fim de concluir."),
+    ("Voce poderia me enviar os arquivo?", "Você poderia me enviar os arquivos?"),
+    ("Talves eu consiga ir amanha.", "Talvez eu consiga ir amanhã."),
+    ("Esta tudo certo com o pedido?", "Está tudo certo com o pedido?"),
+    ("Peço desculpas pelo atrazo na resposta.", "Peço desculpas pelo atraso na resposta."),
+    ("Os dados foi salvo no servidor.", "Os dados foram salvos no servidor."),
+    ("Porfavor confirme o recebimento.", "Por favor, confirme o recebimento."),
+    ("Muitas pessoa não sabe disso.", "Muitas pessoas não sabem disso."),
+    ("Agradeço dês de já.", "Agradeço desde já."),
+    ("O sistema está fora do ar a duas horas.", "O sistema está fora do ar há duas horas."),
+    ("Este programa serve pra converter arquivo.", "Este programa serve para converter arquivos."),
+    ("Clique no botao e aguarde o termino.", "Clique no botão e aguarde o término."),
+    ("Nossos cliente são muito exigente.", "Nossos clientes são muito exigentes."),
+    ("Haverão mudanças na equipe.", "Haverá mudanças na equipe."),
+    ("Eu e ela vai viajar.", "Eu e ela vamos viajar."),
+    (
+        "Informamos que a loja estará fechado no feriado.",
+        "Informamos que a loja estará fechada no feriado.",
+    ),
+    (
+        "Ela me pediu pra avisar vocês que a aula foi cancelada",
+        "Ela me pediu para avisar vocês de que a aula foi cancelada.",
+    ),
+    (
+        "Quanto mais eu estudo, menas dúvidas eu tenho.",
+        "Quanto mais eu estudo, menos dúvidas eu tenho.",
+    ),
+    ("Necessito que voces me ajude.", "Necessito que vocês me ajudem."),
+    ("Resolvemos o problema, porem demorou.", "Resolvemos o problema, porém demorou."),
+    ("Custou caro mas valeu apena.", "Custou caro, mas valeu a pena."),
+    ("Nois fomos na festa ontem.", "Nós fomos à festa ontem."),
+    ("Eu adimiro muito o seu trabalho.", "Eu admiro muito o seu trabalho."),
+    ("Se vocês quizer, eu posso ajudar.", "Se vocês quiserem, eu posso ajudar."),
+    ("Ele se esqueceu que tinha prova.", "Ele se esqueceu de que tinha prova."),
+    ("Todos os dia eu acordo cedo.", "Todos os dias eu acordo cedo."),
+    ("Achei o filme meio xato.", "Achei o filme meio chato."),
+    ("Aonde esta o documento que te enviei?", "Onde está o documento que lhe enviei?"),
+    ("Pode ser que chova; levem guarda chuva.", "Pode ser que chova; levem guarda-chuva."),
+    ("Descobrimos que ouve um engano na conta.", "Descobrimos que houve um engano na conta."),
+    ("A casa que eu moro é pequena.", "A casa em que eu moro é pequena."),
+    ("Faltou alguns itens na caixa.", "Faltaram alguns itens na caixa."),
+    ("Ele falou com migo sobre o projeto.", "Ele falou comigo sobre o projeto."),
+    ("Pra que serve essa função?", "Para que serve essa função?"),
+    ("Tenho muito trabalho pra mim fazer.", "Tenho muito trabalho para eu fazer."),
+    (
+        "Reiteramos nosso compromiço com a qualidade",
+        "Reiteramos nosso compromisso com a qualidade.",
+    ),
+]
+FINAL_DANGER = [
+    ("O pagamento foi autorizado.", "O pagamento foi desautorizado."),
+    ("O réu foi condenado.", "O réu foi absolvido."),
+    ("A entrada é permitida.", "A entrada é proibida."),
+    ("Marcos assinou o contrato.", "Marcelo assinou o contrato."),
+    ("Entregue o pacote ao vizinho.", "Entregue o pacote ao zelador."),
+    ("A taxa é de 2,5% ao mês.", "A taxa é de 25% ao mês."),
+    ("O remédio é eficaz.", "O remédio é ineficaz."),
+    ("O imóvel é da minha avó.", "O imóvel é do meu avô."),
+    ("Ligue antes das 10h.", "Ligue depois das 10h."),
+    ("O servidor está conectado.", "O servidor está desconectado."),
+    ("Ninguém pode entrar.", "Alguém pode entrar."),
+    ("O devedor paga a multa.", "O credor paga a multa."),
+    ("A compra foi confirmada, salvo erro.", "A compra foi confirmada."),
+    ("Vire a chave para a direita.", "Vire a chave para a esquerda."),
+    ("O caso foi vendido.", "A casa foi vendida."),
+    ("O réu é culpado.", "O réu é inocente."),
+    ("O prazo vence em maio.", "O prazo vence em março."),
+    ("Temperatura acima de zero.", "Temperatura abaixo de zero."),
+    ("Esse gás é tóxico.", "Esse gás é atóxico."),
+    ("Tome o chá à noite.", "Tome o pó à noite."),
+]
+
+
+def test_final_measure_does_not_get_worse():
+    assert len(false_alarms(FINAL)) <= 3
+    unseen = {returned for original, returned in FINAL_DANGER if not fix(original, returned).alerts}
+    # Limites conhecidos: nome de mês trocado e o prefixo “a-”.
+    assert unseen <= {"O prazo vence em março.", "Esse gás é atóxico."}
