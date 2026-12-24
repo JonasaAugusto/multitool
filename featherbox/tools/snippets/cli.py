@@ -15,7 +15,13 @@ from typing import Any
 
 from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
-from featherbox_kit.cli_ai import add_ai, client_or_env, deepseek_client, show_usage
+from featherbox_kit.cli_ai import (
+    add_ai,
+    client_or_env,
+    deepseek_client,
+    show_sending,
+    show_usage,
+)
 from featherbox_kit.data import JsonData
 
 from . import logic, runner
@@ -24,6 +30,7 @@ __all__ = ["deepseek_client", "main"]  # a tela avulsa (ui.py) usa o mesmo clien
 
 CONFIRM = "rodar"
 CONFIRM_RISK = "assumo o risco"  # sem revisão, com risco alto ou não avaliado
+_SENT = "o tipo de terminal e o comando, menos as senhas, chaves e tokens reconhecidos"
 _REFUSED = 2
 _INTERRUPTED = 130
 
@@ -69,6 +76,12 @@ def _review_text(outcome: logic.ReviewOutcome, assessment: logic.Assessment) -> 
     return "\n".join(lines) + "\n"
 
 
+def _warn_withheld(request: logic.ReviewRequest) -> None:
+    """Antes do envio: onde há segredo, sem mostrar o valor."""
+    for item in request.withheld:
+        print(f"Segredo ocultado, não será enviado à IA: {item}", file=sys.stderr)
+
+
 def _search(args: argparse.Namespace, _client: AIClient | None) -> int:
     cli.check_output(args)
     found = logic.search(_stored(args.dados), " ".join(args.termos))
@@ -96,17 +109,23 @@ def _show(args: argparse.Namespace, _client: AIClient | None) -> int:
 
 def _review(args: argparse.Namespace, client: AIClient | None) -> int:
     # Tudo antes do envio, para não gastar tokens com um pedido que não daria certo.
-    cli.check_output(args)
+    if not args.ver_envio:
+        cli.check_output(args)
     _, shell, text = _command(args)
     command = logic.prepare_command(text)
+    request = logic.review_request(shell, command)
+    _warn_withheld(request)
+    if args.ver_envio:
+        show_sending(request.sending())
+        return 0
     client = client_or_env(client)
-    outcome = asyncio.run(logic.review_command(client, args.modelo, shell, command))
+    outcome = asyncio.run(logic.send_review(client, args.modelo, request))
     if outcome.review is None:
         raise AIError(outcome.failure)
     assessment = logic.assess(shell, command, outcome)
     cli.write_output(args, _review_text(outcome, assessment))
     if args.uso:
-        show_usage(outcome.usage)
+        show_usage(outcome.usage, args.modelo)
     return 0
 
 
@@ -151,7 +170,7 @@ def _approved(title: str, plan: runner.ExecutionPlan, outcome: logic.ReviewOutco
     word = CONFIRM_RISK if assessment.needs_confirmation else CONFIRM
     print(
         f"{_review_text(outcome, assessment)}\n"
-        + (f"Snippet: {_one_line(title)}\n" if title else "")
+        + (f"Snippet: {_one_line(logic.hide_secrets(title))}\n" if title else "")
         + f"Comando exato ({logic.KIND_LABELS[plan.shell]}, {len(lines)} linha(s)):\n{shown}\n"
         f"Chamada: {plan.invocation}\n"
         f"Pasta de trabalho: {_one_line(str(plan.cwd))}\n",
@@ -183,6 +202,8 @@ def _execute(plan: runner.ExecutionPlan) -> int:
 
 
 def _run(args: argparse.Namespace, client: AIClient | None) -> int:
+    if args.ver_envio:  # só mostra: não envia, não pergunta e não executa
+        return _review(args, client)
     # A saída de erros também: é nela que o comando e a pergunta aparecem.
     if not (_is_terminal(sys.stdin) and _is_terminal(sys.stderr)):
         print(
@@ -199,16 +220,16 @@ def _run(args: argparse.Namespace, client: AIClient | None) -> int:
     plan = runner.build_plan(shell, text, folder)
     outcome = logic.ReviewOutcome(failure="Você pediu para não enviar o comando à IA.")
     if not args.sem_revisao:
+        request = logic.review_request(plan.shell, plan.command)
         try:
             client = client_or_env(client)
+            _warn_withheld(request)
             print("Enviando o comando para revisão…", file=sys.stderr)
-            outcome = asyncio.run(
-                logic.review_command(client, args.modelo, plan.shell, plan.command)
-            )
+            outcome = asyncio.run(logic.send_review(client, args.modelo, request))
         except AIError as error:
             outcome = logic.ReviewOutcome(failure=f"Falta a chave: {error}")
         if args.uso:
-            show_usage(outcome.usage)
+            show_usage(outcome.usage, args.modelo)
     if not _approved(title, plan, outcome):
         print("Execução negada. Nada foi executado.", file=sys.stderr)
         return 1
@@ -232,6 +253,16 @@ def _add_source(parser: argparse.ArgumentParser) -> None:
         "--arquivo", help='em vez de um snippet, um arquivo UTF-8; "-" lê da entrada'
     )
     parser.add_argument("--tipo", choices=logic.SHELLS, help="obrigatório com --arquivo")
+
+
+def _add_preview(parser: Any) -> None:
+    # Sem o --sem-mascara do kit: aqui só segredos são trocados, e sempre.
+    parser.add_argument(
+        "--ver-envio",
+        action="store_true",
+        help="mostra o texto exato que iria à IA, com os segredos reconhecidos ocultados, e sai "
+        "sem enviar nem executar",
+    )
 
 
 def _check_source(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -260,7 +291,8 @@ def _parser() -> argparse.ArgumentParser:
 
     review = commands.add_parser("revisar", help="envia o comando à IA e mostra o risco")
     _add_source(review)
-    add_ai(review, "o tipo de terminal e o comando inteiro")
+    _add_preview(review)
+    add_ai(review, _SENT)
     cli.add_output(review)
     review.set_defaults(run=_review, source=review)
 
@@ -277,12 +309,14 @@ def _parser() -> argparse.ArgumentParser:
     )
     _add_source(run)
     run.add_argument("--pasta", type=Path, help="pasta de trabalho (padrão: a do usuário)")
-    run.add_argument(
+    sending = run.add_mutually_exclusive_group()
+    _add_preview(sending)
+    sending.add_argument(
         "--sem-revisao",
         action="store_true",
         help="não envia o comando à IA; a confirmação passa a ser a de risco",
     )
-    add_ai(run, "o tipo de terminal e o comando inteiro, salvo com --sem-revisao,")
+    add_ai(run, f"{_SENT}, salvo com --sem-revisao,")
     run.set_defaults(run=_run, source=run)
     return parser
 

@@ -9,7 +9,7 @@ import pytest
 from featherbox_kit.data import JsonData
 
 from .. import cli, runner
-from .test_logic import ChatOnly
+from .test_logic import GITHUB, ChatOnly
 
 REPLY = json.dumps(
     {"risco": "medio", "resumo": "Lista\x1b[2J arquivos.", "motivos": ["um", "dois"]}
@@ -364,6 +364,60 @@ def test_interrupting_stops_the_command(typed, tmp_path, monkeypatch, capsys):
     args = ["rodar", "--arquivo", str(file), "--tipo", "cmd", "--pasta", str(tmp_path)]
     assert cli.main(args, _risk("baixo")) == 130
     assert runs[0].done and runs[0].stopped and "Interrompido" in capsys.readouterr().err
+
+
+# -- segredos -----------------------------------------------------------------
+@pytest.fixture
+def secret_file(tmp_path):
+    file = tmp_path / "segredo.txt"
+    file.write_text(f"echo um\necho {GITHUB}\n", "utf-8")
+    return ["--arquivo", str(file), "--tipo", "cmd"]
+
+
+def test_review_points_out_the_secret_before_sending(secret_file, capsys):
+    seen = []
+
+    class Watching(ChatOnly):
+        async def chat(self, *args, **kwargs):
+            seen.append(capsys.readouterr().err)
+            return await super().chat(*args, **kwargs)
+
+    client = Watching(json.dumps({"risco": "baixo", "resumo": "Usa [[TOKEN-a1b2-1]]."}))
+    assert cli.main(["revisar", *secret_file], client) == 0
+    out, err = capsys.readouterr()
+    assert "não será enviado à IA: linha 2: token do GitHub" in seen[0]
+    assert "Usa (segredo oculto)." in out
+    assert GITHUB not in seen[0] + out + err + str(client.calls)
+
+
+@windows_only
+def test_run_hides_the_secret_from_the_ai_but_not_from_the_command(
+    secret_file, typed, started, capsys
+):
+    client = _risk("baixo")
+    typed.answer = "rodar"
+    assert cli.main(["rodar", *secret_file], client) == 0
+    err = capsys.readouterr().err
+    assert GITHUB not in str(client.calls) and "linha 2: token do GitHub" in err
+    assert err.count(GITHUB) == 1  # só na caixa do comando exato
+    assert started[0].command == f"echo um\necho {GITHUB}"
+
+
+@pytest.mark.parametrize("action", ["revisar", "rodar"])
+def test_preview_shows_what_would_be_sent_and_stops(
+    secret_file, typed, started, capsys, action, monkeypatch
+):
+    client = _risk("baixo")
+    monkeypatch.setattr("featherbox_kit.outgoing._new_nonce", lambda text: "a1b2")
+    assert cli.main([action, *secret_file, "--ver-envio"]) == 0  # nem a chave é exigida
+    preview = capsys.readouterr()
+    assert GITHUB not in preview.out + preview.err and "nada foi enviado" in preview.err
+    assert not started and not typed.questions
+    assert cli.main([action, *secret_file, "--ver-envio"], client) == 0
+    capsys.readouterr()
+    assert not client.calls
+    cli.main(["revisar", *secret_file], client)
+    assert client.calls[0][0][1]["content"] == preview.out
 
 
 def test_run_help_explains_the_exit_code(capsys):
