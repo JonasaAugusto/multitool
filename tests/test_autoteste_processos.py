@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from featherbox import selftest_processos as processos
+from featherbox_kit import media
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -54,6 +55,29 @@ def test_proof_passes_in_the_real_process(tmp_path, started, tool_id, targets):
     assert result["ok"] and result["testado"], result["detalhe"]
     assert started == targets
     assert result["segundos"] > 0
+
+
+@pytest.fixture
+def without_ffmpeg(monkeypatch):
+    def fails():
+        raise media.MediaError("O ffmpeg não foi encontrado.")
+
+    monkeypatch.setattr(media, "find_tools", fails)
+
+
+def test_voice_separation_uses_a_declared_fake_engine(tmp_path, started):
+    result = prove("separar_voz", tmp_path)
+    if not result["testado"]:
+        pytest.skip(result["detalhe"])
+    assert result["ok"], result["detalhe"]
+    assert result["detalhe"].startswith("motor falso; modelo ainda não escolhido")
+    assert started == ["featherbox.tools.separar_voz.logic._run"]
+
+
+def test_without_ffmpeg_the_voice_separation_is_not_tested(tmp_path, started, without_ffmpeg):
+    result = prove("separar_voz", tmp_path)
+    assert (result["ok"], result["testado"]) == (False, False)
+    assert "ffmpeg" in result["detalhe"] and started == []
 
 
 # -- resultado -----------------------------------------------------------------
