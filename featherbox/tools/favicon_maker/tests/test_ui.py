@@ -7,10 +7,10 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
-from featherbox.tools.favicon_maker.logic import IconError
-from featherbox.tools.favicon_maker.ui import render_svg
 from featherbox.ui import dialogs
 
+from ..logic import IconError
+from ..ui import render_svg
 from .test_logic import _logo, _open
 
 
