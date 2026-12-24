@@ -1,5 +1,6 @@
 import asyncio
 import json
+from dataclasses import replace
 
 import pytest
 from PySide6.QtWidgets import QLabel
@@ -192,3 +193,40 @@ def test_opens_with_any_saved_style(qtbot, make_services, value):
         services.tool_context("tone_checker").data.set("estilo", value)
     shown = make_page(qtbot, services).style_box.toPlainText()
     assert shown == (value if isinstance(value, str) else "")
+
+
+def test_alerts_and_original_stay_with_the_rewrite(page, fake_deepseek, wait):
+    page.message.setPlainText("Não entrego às 15h.")
+    point = {"trecho": "seu <b>inútil</b>", "problema": "ofende"}
+    reply = {"tom": "ok", "reescrita": "Entrego às 16h.", "pontos": [point]}
+    fake_deepseek.reply = json.dumps(reply)
+    page.run(True)
+    wait(page.ai.send_now())
+    page.message.setPlainText("outra coisa")  # o resultado guarda o original dele
+    assert page.original.toPlainText() == "Não entrego às 15h." and page.original.isReadOnly()
+    assert not page.original.isHidden() and page.editor.toPlainText() == "Entrego às 16h."
+    assert "saiu 15h; entrou 16h" in page.alerts.text() and "negação" in page.alerts.text()
+    assert "avisos" in page.status.text() and "não substitui orientação" in _labels(page)
+    assert "não conferida" in page.analysis.text() and "inútil" not in page.analysis.text()
+    body = page.result_card.body
+    assert body.indexOf(page.alerts) < body.indexOf(page.editor)
+
+    fake_deepseek.reply = json.dumps({"tom": "ok"})
+    page.run(False)
+    wait(page.ai.send_now())
+    assert page.alerts.isHidden() and page.original.isHidden()
+    assert page.editor.toPlainText() == "outra coisa" and page.status.text() == "Concluído."
+
+
+def test_cut_reply_does_not_become_a_result(qtbot, wait):
+    class Cut(ChatOnly):
+        async def chat(self, *args, **options):
+            result = await super().chat(*args, **options)
+            return replace(result, finish_reason="length")
+
+    page = ToneCheckerPage(StandaloneContext("tone_checker", ai=Cut()))
+    qtbot.addWidget(page)
+    page.message.setPlainText("oi")
+    page.run(True)
+    wait(page.ai.send_now())
+    assert page.result_card.isHidden() and page.status.text() and "15" in page.ai.usage.text()

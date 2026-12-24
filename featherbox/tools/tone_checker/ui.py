@@ -20,6 +20,12 @@ PRIVACY = (
     "só são enviados à API da DeepSeek depois do “Enviar agora”; as amostras de estilo, só ao "
     "reescrever."
 )
+LIMITS = (
+    "Gerado por IA. A conferência automática compara números, datas, links, nomes, negações e uma "
+    "lista de condições e compromissos; outra mudança pode passar sem aviso. Compare com o "
+    "original antes de usar. Em contrato, cobrança ou processo, isto não substitui orientação "
+    "profissional."
+)
 _STYLE_KEY = "estilo"
 _LEVELS = {"ok": "ok", "agressivo": "error", "confuso": "warn"}
 
@@ -90,11 +96,26 @@ class ToneCheckerPage(ToolPage):
         self.result_card = Card("Resultado")
         self.verdict = StatusLabel()
         self.analysis = muted("")
+        self.original_title = muted("Sua mensagem original, para comparar:")
+        self.original = _box("", 110)
+        self.original.setReadOnly(True)
+        self.original.setAccessibleName("Mensagem original")
+        self.alerts = StatusLabel()
         self.editor_title = muted("")
         self.editor = _box("", 160)
+        self.editor.setAccessibleName("Texto para ajustar e copiar")
         copy = button("Copiar texto")
         copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.editor.toPlainText()))
-        for widget in (self.verdict, self.analysis, self.editor_title, self.editor):
+        for widget in (
+            self.verdict,
+            self.analysis,
+            self.original_title,
+            self.original,
+            self.alerts,
+            self.editor_title,
+            self.editor,
+            muted(LIMITS),
+        ):
             self.result_card.body.addWidget(widget)
         self.result_card.body.addLayout(row(copy))
         self.result_card.hide()
@@ -155,7 +176,7 @@ class ToneCheckerPage(ToolPage):
         self.ai.propose(
             request.sending(),
             lambda: logic.review(self.ctx.ai, self.ctx.ai_model, request),
-            self._show,
+            lambda result: self._show(request, result),
             model=self.ctx.ai_model,
         )
 
@@ -168,7 +189,7 @@ class ToneCheckerPage(ToolPage):
     def shutdown(self) -> None:
         self.ai.shutdown()
 
-    def _show(self, result: logic.Review) -> None:
+    def _show(self, request: logic.Request, result: logic.Review) -> None:
         self.ai.show_usage(result.usage, result.model)
         self.verdict.show_message(logic.TONES[result.tone], _LEVELS[result.tone])
         self.analysis.setText(logic.render_analysis(result))
@@ -178,8 +199,18 @@ class ToneCheckerPage(ToolPage):
             else "Sua mensagem original (ajuste à vontade antes de usar):"
         )
         self.editor.setPlainText(result.text)
+        self.original.setPlainText(request.original)
+        self.original_title.setVisible(result.rewritten)
+        self.original.setVisible(result.rewritten)
+        self.alerts.show_message(
+            f"Confira antes de usar:\n{logic.render_alerts(result)}" if result.alerts else "",
+            "warn",
+        )
         self.result_card.show()
-        self.status.show_message("Concluído.", "ok")
+        if result.alerts:
+            self.status.show_message("Concluído, com avisos para conferir no resultado.", "warn")
+        else:
+            self.status.show_message("Concluído.", "ok")
 
 
 if __name__ == "__main__":
