@@ -1,0 +1,177 @@
+import pytest
+
+from .. import transcript
+from ..transcript import TranscriptError, clock, decode, parse
+
+SRT = """1
+00:00:01,000 --> 00:00:03,500
+Bom dia a todos.
+
+2
+00:00:04,000 --> 00:00:06,000
+Vamos começar
+pela pauta.
+"""
+
+
+def summary(result):
+    return [(line.start, line.end, line.text) for line in result.lines]
+
+
+def squeezed(text):
+    return "".join(text.split())
+
+
+def said(result):
+    return squeezed("".join(line.text for line in result.lines))
+
+
+@pytest.mark.parametrize(
+    ("seconds", "expected"),
+    [
+        (None, "sem horário"),
+        (0, "00:00:00"),
+        (59.999, "00:00:59"),
+        (4325, "01:12:05"),
+        (360000, "100:00:00"),
+    ],
+)
+def test_clock(seconds, expected):
+    assert clock(seconds) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        SRT,
+        "\ufeff" + SRT,
+        SRT.replace("\n", "\r\n"),
+        SRT.replace("\n", "\r"),
+        SRT.replace(",", "."),
+        SRT.replace("00:00:0", "0:00:0"),
+        SRT.replace("1\n00", "00").replace("2\n00", "00"),
+        SRT.replace("\n\n", "\n"),
+        SRT.replace("\n\n", "\n\n\n\n"),
+        SRT.replace("Bom dia", "<i>Bom</i> <font color='red'>dia</font>"),
+        SRT.replace("Bom dia", r"{\an8}Bom dia"),
+        SRT.replace("03,500", "03,500 X1:10 Y1:-5"),
+    ],
+)
+def test_srt_variants_read_the_same(text):
+    result = parse(text, "reuniao.srt")
+    assert summary(result) == [
+        (1.0, 3.5, "Bom dia a todos."),
+        (4.0, 6.0, "Vamos começar pela pauta."),
+    ]
+    assert [line.id for line in result.lines] == [1, 2]
+    assert (result.kind, result.source, result.warnings) == ("srt", "reuniao.srt", ())
+    assert not any(line.speaker for line in result.lines)
+
+
+def test_srt_keeps_numbers_and_arrows_that_are_speech():
+    text = SRT.replace("pela pauta.", "42\n\n10 --> 20 pessoas\n\nfim")
+    assert parse(text).lines[1].text == "Vamos começar 42 10 --> 20 pessoas fim"
+
+
+def test_srt_without_numbers_keeps_a_number_said_before_the_next_time():
+    text = "00:00:01,0 --> 00:00:02,0\nQuantos?\n42\n00:00:03,0 --> 00:00:04,0\nCerto.\n"
+    assert [line.text for line in parse(text).lines] == ["Quantos? 42", "Certo."]
+
+
+def test_srt_text_on_the_time_line_is_not_lost():
+    result = parse("1\n00:00:01,000 --> 00:00:02,000 Decisão: pague\nhoje\n")
+    assert summary(result) == [(1.0, 2.0, "Decisão: pague hoje")]
+
+
+def test_srt_broken_time_keeps_the_text_and_says_the_line():
+    result = parse(SRT.replace("00:00:04,000", "00:00:0x"), "a.srt")
+    assert result.lines[0].start == 1.0
+    assert (result.lines[1].start, result.lines[1].end) == (None, None)
+    assert result.lines[1].text.endswith("Vamos começar pela pauta.")
+    assert len(result.warnings) == 1
+    assert "Linha 6" in result.warnings[0]
+
+
+def test_srt_time_that_does_not_exist_has_no_time():
+    result = parse(SRT.replace("00:00:04,000", "00:75:04,000"))
+    assert result.lines[1].start is None
+    assert result.lines[1].text == "00:75:04,000 --> 00:00:06,000 Vamos começar pela pauta."
+    assert "Linha 6" in result.warnings[0]
+
+
+def test_srt_end_before_start_keeps_the_start():
+    result = parse(SRT.replace("00:00:06,000", "00:00:02,000"))
+    assert (result.lines[1].start, result.lines[1].end) == (4.0, None)
+    assert "Linha 6" in result.warnings[0]
+
+
+def test_srt_time_going_back_keeps_the_file_order():
+    result = parse(SRT.replace("00:00:01,000", "00:00:05,000").replace("03,500", "09,500"))
+    assert [line.start for line in result.lines] == [5.0, 4.0]
+    assert "Linha 6" in result.warnings[0] and "volta" in result.warnings[0]
+
+
+def test_srt_overlapping_lines_are_all_kept():
+    result = parse(SRT.replace("00:00:03,500", "00:00:05,500"))
+    assert [(line.start, line.end) for line in result.lines] == [(1.0, 5.5), (4.0, 6.0)]
+    assert result.warnings == ()
+
+
+def test_srt_text_before_the_first_time_and_empty_cue_are_reported():
+    result = parse("Abertura\n\n" + SRT + "\n3\n00:00:07,000 --> 00:00:08,000\n\n")
+    assert summary(result)[0] == (None, None, "Abertura")
+    assert len(result.lines) == 3
+    assert "Linha 1:" in result.warnings[0]
+    assert result.warnings[1].endswith("deixados de fora: 1.")
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "cp1252", "utf-16"])
+def test_decode_keeps_accents(encoding):
+    text = "Decisão: “ação” é já — não"
+    assert decode(text.encode(encoding)) == text
+
+
+def test_one_broken_byte_does_not_garble_the_other_accents():
+    text = decode("ação é decisão ".encode() + b"\xff" + SRT.encode())
+    assert text.startswith("ação é decisão \ufffd")
+    assert "ilegíveis" in parse(text).warnings[0]
+
+
+@pytest.mark.parametrize(
+    "data", [b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", b"\x01\x02\x03\x81\x8d", b"MZ\0"]
+)
+def test_binary_is_refused(data):
+    with pytest.raises(TranscriptError, match="não parece ser texto"):
+        parse(decode(data))
+
+
+@pytest.mark.parametrize("text", ["", "  \n\n", "\ufeff"])
+def test_empty_is_refused(text):
+    with pytest.raises(TranscriptError, match="vazia"):
+        parse(text)
+
+
+def test_size_limits(monkeypatch):
+    with pytest.raises(TranscriptError, match="5.000.000"):
+        parse("a" * (transcript.MAX_CHARS + 1))
+    with pytest.raises(TranscriptError, match="grande demais"):
+        decode(b"a" * (transcript.MAX_BYTES + 1))
+    monkeypatch.setattr(transcript, "MAX_LINES", 1)
+    with pytest.raises(TranscriptError, match="falas demais"):
+        parse(SRT)
+
+
+def test_many_warnings_are_summed_up():
+    block = "00:00:01,000 --> 00:00:00,500\noi\n\n"
+    warnings = parse(block * 50).warnings
+    assert len(warnings) == transcript.MAX_WARNINGS + 1
+    assert warnings[-1].endswith(": 30.")
+
+
+def test_long_meeting_keeps_every_line():
+    blocks = [
+        f"{i}\n{clock(i * 2)},000 --> {clock(i * 2 + 2)},000\nfala {i}\n" for i in range(1, 5401)
+    ]
+    result = parse("\n".join(blocks))
+    assert said(result) == "".join(f"fala{i}" for i in range(1, 5401))
+    assert result.lines[-1].start == 10800.0
