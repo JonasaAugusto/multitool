@@ -11,6 +11,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from featherbox.core import http_status
+
 TIMEOUT_SECONDS = 60.0  # serviços "dormindo" podem demorar a responder
 MAX_NAME = 80
 MAX_LABEL = 40
@@ -129,10 +131,11 @@ async def check(url: str, client: httpx.AsyncClient, timeout: float = TIMEOUT_SE
     started = time.perf_counter()
     try:
         async with asyncio.timeout(timeout):
-            async with client.stream("GET", url) as response:
-                status = response.status_code
+            status = await http_status.status(client, url)
     except (TimeoutError, httpx.TimeoutException):
         return CheckResult(False, None, None, "Tempo esgotado", time.time())
+    except http_status.RedirectError as error:
+        return CheckResult(False, None, None, str(error), time.time())
     except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
         return CheckResult(False, None, None, "Sem resposta", time.time())
     latency = int((time.perf_counter() - started) * 1000)
@@ -149,7 +152,6 @@ async def check_all(
     gate = asyncio.Semaphore(_CONCURRENCY)
     async with httpx.AsyncClient(
         timeout=timeout,
-        follow_redirects=True,
         transport=transport,
         headers={"User-Agent": "Featherbox-Status"},
     ) as client:

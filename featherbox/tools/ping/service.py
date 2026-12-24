@@ -114,7 +114,6 @@ class PingService(ToolService):
                 return
             async with httpx.AsyncClient(
                 timeout=logic.TIMEOUT_SECONDS,
-                follow_redirects=True,
                 transport=self.transport,
                 headers={"User-Agent": "Featherbox-Ping"},
             ) as client:
