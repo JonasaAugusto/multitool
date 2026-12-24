@@ -5,6 +5,7 @@ import xml.etree.ElementTree as ElementTree
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QScrollArea
 
 from featherbox.ui import dialogs
 
@@ -195,6 +196,21 @@ def test_any_change_withdraws_the_names_preview(ai_page, fake_deepseek, tmp_path
     _wait(loop, page)
     assert page.names is None and not page._items() and page.read_button.isEnabled()
     assert fake_deepseek.requests == []
+
+
+def test_preview_is_not_covered_by_the_buttons(ai_page, qtbot, tmp_path, loop):
+    area = QScrollArea()
+    qtbot.addWidget(area)
+    area.setWidgetResizable(True)
+    area.setWidget(ai_page)
+    area.resize(700, 600)
+    area.show()
+    ai_page.tabs.setCurrentIndex(1)
+    _read(loop, ai_page, _project(tmp_path / "p"))
+    ai_page.generate_from_names()
+    panel = ai_page.names_ai
+    qtbot.waitUntil(lambda: panel.send_button.y() > panel.preview.geometry().bottom() > 100)
+    area.takeWidget()
 
 
 def test_only_one_request_at_a_time(ai_page, fake_deepseek, tmp_path, loop):

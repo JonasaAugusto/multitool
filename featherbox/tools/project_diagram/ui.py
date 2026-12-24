@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPlainTextEdit,
     QSpinBox,
-    QTabWidget,
+    QTabBar,
     QVBoxLayout,
     QWidget,
 )
@@ -38,6 +38,7 @@ _FORMATS = (
     ("svg", "Imagem SVG"),
     ("png", "Imagem PNG"),
 )
+_TAB_TITLES = ("De uma pasta", "De uma pasta (IA)", "De uma descrição (IA)")
 _TABS = {"pasta": 0, "pasta-ia": 1, "texto": 2}
 _NAMES_PRIVACY = (
     "Vão à DeepSeek só os nomes marcados na lista, depois da prévia e do seu clique em “Enviar "
@@ -85,11 +86,17 @@ class DiagramPage(ToolPage):
         self.names: scan.ScanResult | None = None  # o que foi lido na aba com IA
         self.notes = ""
 
-        self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_folder(), "De uma pasta")
-        self.tabs.addTab(self._build_names(), "De uma pasta (IA)")
-        self.tabs.addTab(self._build_text(), "De uma descrição (IA)")
+        # QTabWidget ignora a altura dos textos com quebra de linha e corta a prévia do envio.
+        self.tabs = QTabBar()
+        self.tabs.setExpanding(False)
+        self.tabs.setDrawBase(False)
         self.body.addWidget(self.tabs)
+        self.pages = [self._build_folder(), self._build_names(), self._build_text()]
+        for title, tab in zip(_TAB_TITLES, self.pages, strict=True):
+            self.tabs.addTab(title)
+            self.body.addWidget(tab)
+        self.tabs.currentChanged.connect(self._show_tab)
+        self._show_tab(0)
         self.status = StatusLabel()
         self.body.addWidget(self.status)
 
@@ -142,6 +149,10 @@ class DiagramPage(ToolPage):
             self.description.setPlainText(params["descricao"])
             self.tabs.setCurrentIndex(_TABS["texto"])
 
+    def _show_tab(self, index: int) -> None:
+        for position, tab in enumerate(self.pages):
+            tab.setVisible(position == index)
+
     def shutdown(self) -> None:
         for panel in (self.names_ai, self.text_ai):
             panel.shutdown()
@@ -187,7 +198,6 @@ class DiagramPage(ToolPage):
                 "node_modules, .venv e build são sempre ignoradas."
             )
         )
-        layout.addStretch(1)
         return tab
 
     def choose_folder(self) -> None:
@@ -274,7 +284,6 @@ class DiagramPage(ToolPage):
         self.names_ai = AIPanel(self.ctx, _NAMES_PRIVACY, "Gerar com DeepSeek", maskable=True)
         self.names_ai.run_button.clicked.connect(self.generate_from_names)
         layout.addWidget(self.names_ai)
-        layout.addStretch(1)
         # A lista e a prévia nunca podem ser de outras opções.
         self.names_depth.valueChanged.connect(self._forget_names)
         self.names_extra.textChanged.connect(self._forget_names)
@@ -422,7 +431,6 @@ class DiagramPage(ToolPage):
         self.description.textChanged.connect(self.text_ai.withdraw)
         self.text_direction.currentIndexChanged.connect(self.text_ai.withdraw)
         layout.addWidget(self.text_ai)
-        layout.addStretch(1)
         return tab
 
     def generate_from_text(self) -> None:
