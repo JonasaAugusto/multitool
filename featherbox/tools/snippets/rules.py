@@ -699,7 +699,9 @@ def _produces_nothing(words: list[_Word]) -> bool:
     if not words:
         return True
     names = {word.lower for word in words}
-    return bool(names & _EMPTY_SOURCES) or (len(words) == 1 and names <= {"break", ":", "true"})
+    return bool(names & _EMPTY_SOURCES) or (
+        len(words) == 1 and names <= {"break", ":", "true", "echo.", "echo:", "rem"}
+    )
 
 
 # Mudam qual programa atende por um nome conhecido.
@@ -914,6 +916,9 @@ def _git(scan: _Scan, call: _Call) -> None:
         (action == "clean" and force and "n" not in letters and not long("--dry-run"))
         or (action == "reset" and long("--hard", 3))
         or (action in ("checkout", "switch") and (force or long("--discard-changes")))
+        or (action == "checkout" and ("--" in texts or "." in texts))
+        or (action == "restore" and not (long("--staged") and not long("--worktree")))
+        or (action == "branch" and ("D" in letters or ("d" in letters and force)))
         or (action == "stash" and texts[:1] in (["drop"], ["clear"]))
         or (action == "reflog" and texts[:1] in (["expire"], ["delete"]))
         or action in ("filter-branch", "filter-repo")
@@ -1285,6 +1290,9 @@ _RUN_KEY = re.compile(
     r"currentversion\\(?:policies\\explorer\\)?run|winlogon|image file execution options"
     r"|\\services\\|appinit_dlls|\\shell\\open\\command"
 )
+_PROTECTION_SERVICE = re.compile(
+    r"\b(?:windefend|wdnissvc|mpssvc|bfe|wuauserv|wscsvc|securityhealthservice|eventlog|vss)\b"
+)
 _PROTECTION_KEY = re.compile(r"windows defender|\\policies\\|disable")
 
 
@@ -1345,6 +1353,8 @@ def _net(scan: _Scan, call: _Call) -> None:
     elif call.action in ("stop", "start", "pause", "continue"):
         if more:
             scan.medium(_SERVICES)
+        if call.action in ("stop", "pause") and _PROTECTION_SERVICE.search(call.text):
+            scan.high(_PROTECTION)
     elif call.action == "share" and more:
         scan.high("Compartilha uma pasta na rede ou desfaz um compartilhamento.")
     elif call.action == "use" and more:
@@ -1376,6 +1386,8 @@ def _sc(scan: _Scan, call: _Call) -> None:
         scan.high("Cria, apaga ou muda um serviço do Windows.")
     elif action in ("start", "stop", "pause", "continue"):
         scan.medium(_SERVICES)
+        if action in ("stop", "pause") and _PROTECTION_SERVICE.search(call.text):
+            scan.high(_PROTECTION)
     elif not action.startswith(("query", "qc", "qdescription", "enumdepend", "getdisplayname")):
         scan.unknown()
         if call.shell == "powershell":  # no PowerShell, sc sem ".exe" é Set-Content
@@ -1442,6 +1454,10 @@ def _write_file(scan: _Scan, call: _Call) -> None:
     piped = call.command.previous is not None
     many = any(re.search(r"[*?]", path) for path in paths)
     many |= any(w.lower in scan.loop_variables or _LOOP_VARIABLE.match(w.text) for w in call.args)
+    forced = call.has("y", "force", "forc", "for", "fo")
+    creates_file = call.name == "new-item" and "directory" not in call.text
+    if forced and (copies or moves or creates_file or call.name == "expand-archive"):
+        scan.high("Substitui arquivos que já existem, sem perguntar.")
     if copies and any(path in _EMPTY_SOURCES for path in paths):
         scan.high(_EMPTIES)
     if empties:
@@ -1491,12 +1507,35 @@ _STOPS = "Encerra programas que estão abertos."
 _CHANGES_ENVIRONMENT = "Muda variáveis de ambiente de forma permanente."
 _POWERSHELL_ALIASES.update(spsv="stop-service", sasv="start-service", spps="stop-process")
 _POWERSHELL_ALIASES["kill"] = "stop-process"
-_MEDIUM.update(
+
+
+@_rule("stop-service", "start-service", "restart-service", "set-service", "suspend-service")
+def _service(scan: _Scan, call: _Call) -> None:
+    scan.medium(_SERVICES)
+    if _PROTECTION_SERVICE.search(call.text) or "disabled" in call.text:
+        scan.high(_PROTECTION)
+    if call.name == "stop-service" and _many(call):
+        scan.high("Para vários serviços do Windows de uma vez.")
+
+
+@_rule("taskkill", "tskill", "stop-process", "kill", "pkill", "killall")
+def _stop_program(scan: _Scan, call: _Call) -> None:
+    scan.medium(_STOPS)
+    if _many(call) or re.search(r"(?:^|\s)-1$", call.text):
+        scan.high("Encerra vários programas de uma vez; o que não foi salvo se perde.")
+
+
+def _many(call: _Call) -> bool:
+    piped = call.command.previous is not None
+    return piped or any("*" in word.text for word in call.values)
+
+
+_HIGH.update(
     dict.fromkeys(
-        "stop-service start-service restart-service set-service suspend-service".split(), _SERVICES
+        ("disable-windowsoptionalfeature", "uninstall-windowsfeature", "remove-windowsfeature"),
+        "Remove uma parte do Windows.",
     )
 )
-_MEDIUM.update(dict.fromkeys("taskkill tskill stop-process kill pkill killall".split(), _STOPS))
 _MEDIUM["setx"] = _CHANGES_ENVIRONMENT
 _MEDIUM["clear-recyclebin"] = "Apaga de vez os arquivos excluídos que ainda dava para restaurar."
 _MEDIUM["attrib"] = "Muda atributos de arquivos, como oculto e somente leitura."
@@ -1504,8 +1543,8 @@ _MEDIUM["set-clipboard"] = _MEDIUM["clip"] = "Substitui o que está na área de 
 _MEDIUM.update(
     dict.fromkeys(
         "install-module update-module uninstall-module install-package uninstall-package "
-        "install-script add-appxpackage remove-appxpackage enable-windowsoptionalfeature "
-        "disable-windowsoptionalfeature".split(),
+        "install-script add-appxpackage remove-appxpackage "
+        "enable-windowsoptionalfeature".split(),
         _INSTALLS,
     )
 )

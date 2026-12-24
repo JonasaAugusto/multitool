@@ -329,7 +329,12 @@ def test_system_queries_have_no_alert(command):
         ("cmd", "winget install x"),
         ("cmd", "pip install x"),
         ("cmd", "setx A b"),
-        ("cmd", "copy /y a b"),
+        ("cmd", "copy a.txt b.txt"),
+        ("cmd", "net stop spooler"),
+        ("cmd", "git restore --staged a.txt"),
+        ("cmd", "git branch -d antiga"),
+        ("cmd", "git checkout -b nova"),
+        ("powershell", "New-Item -ItemType Directory -Force pasta"),
         ("powershell", "Set-Content a.txt 'x'"),
     ],
 )
@@ -590,6 +595,16 @@ copy /y nul importante.docx
 type nul > importante.docx
 > importante.docx
 break > importante.docx
+echo. > importante.docx
+copy /y a.docx importante.docx
+xcopy a b /e /y
+taskkill /f /im *
+net stop WinDefend
+sc stop WinDefend
+git checkout -- .
+git checkout -- a.txt
+git restore .
+git branch -D antiga
 ren *.docx *.x
 move *.docx D:\outro
 move C:\Users\alguem\Documents D:\x
@@ -614,6 +629,13 @@ Get-ChildItem | Move-Item -Destination D:\x
 Get-ChildItem | Rename-Item -NewName { $_.Name + '.x' }
 Move-Item ~\Documents D:\x
 Copy-Item NUL a.docx
+Copy-Item a\* b -Recurse -Force
+Expand-Archive a.zip b -Force
+New-Item a.docx -Force
+Get-Process | Stop-Process
+Get-Service | Stop-Service
+Set-Service WinDefend -StartupType Disabled
+Disable-WindowsOptionalFeature -Online -FeatureName x
 """,
     ),
     *_cases(
