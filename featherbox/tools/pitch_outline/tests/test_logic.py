@@ -1,5 +1,6 @@
 import asyncio
 import json
+import random
 
 import pytest
 
@@ -76,3 +77,86 @@ def test_generate_passes_the_model():
 def test_bad_reply_is_an_ai_error(reply, expected):
     with pytest.raises(AIError, match=expected):
         asyncio.run(logic.generate(ChatOnly(reply), None, logic.prepare("Um app")))
+
+
+# -- Markdown ------------------------------------------------------------------
+PIECES = (
+    *("ação", "é", "👋🏽", "&", "<b>", "<script>alert(1)</script>", "\\", "\\<", "](x)", "[a][b]"),
+    *("[a](javascript:x)", "![i](http://e.com/i.png)", "[x]: y", "- ", "* ", "#", "## 1.", "3. "),
+    *(
+        "> ",
+        "_",
+        "**",
+        "---",
+        "Objetivo:",
+        "Dicas",
+        "`c`",
+        "=1+1",
+        "2026",
+        "[informar x]",
+        "•",
+        "+",
+    ),
+)
+
+
+def random_text(rng):
+    return " ".join("".join(rng.choices(PIECES, k=rng.randint(1, 6))).split()) or "x"
+
+
+@pytest.mark.parametrize("seed", range(50))
+def test_markdown_round_trip(seed):
+    rng = random.Random(seed)
+
+    def some(least=0):
+        return tuple(random_text(rng) for _ in range(rng.randint(least, 5)))
+
+    slides = tuple(
+        logic.Slide(random_text(rng), rng.choice(["", random_text(rng)]), some())
+        for _ in range(rng.randint(1, 8))
+    )
+    outline = logic.Outline(random_text(rng), rng.choice(["", random_text(rng)]), slides, some())
+    text = logic.to_markdown(outline)
+    assert logic.from_markdown(text) == outline
+    assert logic.from_markdown(text.replace("\n", "\r\n")) == outline
+
+
+def test_edited_markdown_loses_nothing():
+    outline = logic.from_markdown(
+        "solto antes\n# Título\n> um\n#marca\n## Sem número\n*Objetivo: meta*\n* asterisco\n"
+        "   - recuado\n1. ordenado\nlinha solta\n### Subtítulo\n> citação\nObjetivo: outro\n"
+        "# Título solto\n## \n+ mais\n## dicas\numa dica\n* outra\n## 9. Fim\n---\n<b>oi</b>"
+    )
+    assert outline == logic.Outline(
+        "Apresentação",
+        "",
+        (
+            logic.Slide("Abertura", "", ("solto antes",)),
+            logic.Slide("Título", "", ("> um", "#marca")),
+            logic.Slide(
+                "Sem número",
+                "meta",
+                ("asterisco", "recuado", "1. ordenado", "linha solta", "Subtítulo", "> citação")
+                + ("Objetivo: outro",),
+            ),
+            logic.Slide("Título solto", "", ()),
+            logic.Slide(logic.UNTITLED, "", ("mais",)),
+            logic.Slide("Fim", "", ("<b>oi</b>",)),
+        ),
+        ("uma dica", "outra"),
+    )
+
+
+def test_markdown_has_no_active_html_link_or_image():
+    bad = (
+        "<script>x</script>",
+        "![a](http://e.com)",
+        "[a](javascript:x)",
+        "[a]: http://e",
+        "[a][b]",
+    )
+    text = logic.to_markdown(
+        logic.Outline(bad[0], bad[1], (logic.Slide(bad[2], bad[3], bad),), bad)
+    )
+    clean = text.replace("\\<", "").replace("\\]", "")
+    assert "<" not in clean and not any(mark in clean for mark in ("](", "]:", "]["))
