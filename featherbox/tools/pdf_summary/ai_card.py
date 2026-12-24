@@ -126,11 +126,12 @@ class AICard(Card):
         self.panel.status.show_message(text, "error")
 
     # -- resultado ---------------------------------------------------------------------
-    def _publish(self, text: str) -> bool:
+    def _publish(self, text: str, *, whole: bool = True) -> bool:
         """Deixa o Markdown pronto para copiar e salvar."""
         self._text = text
         self.copy_button.setEnabled(True)
-        name = f"{self._stem}-{time.strftime('%Y%m%d-%H%M%S')}.md"
+        stem = self._stem if whole else f"{self._stem}-parcial"
+        name = f"{stem}-{time.strftime('%Y%m%d-%H%M%S')}.md"
         try:
             artifact = self.ctx.files.create(name, text.encode("utf-8", "replace"))
         except (FileError, OSError):

@@ -35,6 +35,8 @@ class ReadingCard(Card):
     def __init__(self, ctx: Any) -> None:
         super().__init__("Documento")
         self.ctx = ctx
+        self.may_forget: Callable[[], bool] = lambda: True  # a página pergunta o que se perderia
+        self._read_url = ""
         self.path: Path | None = None
         self.source: source.Source | None = None
         self.task: asyncio.Task | None = None
@@ -101,6 +103,8 @@ class ReadingCard(Card):
     # -- origem ------------------------------------------------------------------
     def set_file(self, path: Path | None) -> None:
         """Um arquivo é lido assim que é escolhido; um link espera o clique."""
+        if not self.may_forget():
+            return
         self._forget()
         self.path = Path(path) if path else None
         self.file_label.setText(self.path.name if self.path else "Nenhum arquivo escolhido.")
@@ -110,11 +114,19 @@ class ReadingCard(Card):
         self._show_state()
 
     def set_url(self, url: str) -> None:
-        self.set_file(None)
+        if not self.may_forget():
+            return
+        self._forget()
+        self.path = None
+        self.file_label.setText("Nenhum arquivo escolhido.")
         self.url.setText(url)
+        self._show_state()
 
     def _url_edited(self, text: str) -> None:
         if self.path is not None or self.source is not None or self.busy:
+            if not self.may_forget():
+                self.url.setText("" if self.path else self._read_url)
+                return
             self._forget()
             self.path = None
             self.file_label.setText("Nenhum arquivo escolhido.")
@@ -142,7 +154,10 @@ class ReadingCard(Card):
             except (SummaryError, NetError) as error:
                 self.status.show_message(str(error), "error")
                 return
+        if not self.may_forget():
+            return
         self._forget()
+        self._read_url = "" if path else url
         cancel = self._cancel
 
         async def load() -> source.Source:

@@ -22,6 +22,7 @@ class PdfSummaryPage(ToolPage):
         self.digest = DigestCard(ctx)
         self.questions = QuestionCard(ctx)
         self.reading.changed.connect(self._document_changed)
+        self.reading.may_forget = self.digest.may_forget
         self.viewer = PageView(ctx, self)
         for card in (self.digest, self.questions):
             card.output.opened.connect(self.show_page)

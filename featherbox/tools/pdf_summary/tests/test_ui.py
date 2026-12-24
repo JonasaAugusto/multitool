@@ -7,16 +7,18 @@ from dataclasses import replace
 
 import pytest
 from PySide6.QtCore import Qt, QUrl
+from PySide6.QtWidgets import QMessageBox
 
 from featherbox.ui import dialogs
 from featherbox_kit.ai import Usage
 from featherbox_kit.outgoing import sending
 from featherbox_kit.qt.host import StandaloneContext
 
-from .. import digest, page_view, pages, reading_ui, spending, ui
+from .. import ai_card, digest, digest_ui, page_view, pages, reading_ui, saving, spending, ui
 from ..logic import SummaryError
 from ..proof import Citation, Point
 from ..result_view import ResultView
+from ..saving import CANCEL, DROP, SAVE
 from .test_blocks import make_document
 from .test_digest import FACTS, Scripted, honest
 from .test_logic import REPLY, ChatOnly, make_pdf
@@ -35,6 +37,22 @@ def loop():
     loop.run_until_complete(loop.shutdown_default_executor())
     loop.close()
     asyncio.set_event_loop(None)
+
+
+@pytest.fixture(autouse=True)
+def asked(monkeypatch):
+    """Respostas ao aviso de andamento não salvo, sem abrir janela; guarda o que foi perguntado."""
+
+    class Asked(list):
+        answers = ()
+
+        def __call__(self, _parent, ready, total, *, can_cancel):
+            self.append((ready, total, can_cancel))
+            return self.answers.pop(0) if self.answers else DROP
+
+    state = Asked()
+    monkeypatch.setattr(digest_ui, "ask_unsaved", state)
+    return state
 
 
 @pytest.fixture
@@ -603,3 +621,168 @@ def test_changing_the_input_while_preparing_drops_the_preview(make_standalone, u
     assert card.panel.status.text() == ""
     until(lambda: not page.ctx._tasks)
     assert card.panel.preview_box.isHidden() and card.panel.send_now() is None
+
+
+@pytest.fixture
+def partial(make_standalone, until, tmp_path, monkeypatch):
+    """Um PDF de cinco páginas com a terceira sem resposta."""
+    split = digest.split_blocks
+    monkeypatch.setattr(digest, "split_blocks", lambda pages: split(pages, 200))
+    broken = [True]
+
+    def answer(text):
+        return "ruim" if broken[0] and "cláusula 3 " in text else honest(text)
+
+    page = make_standalone(Scripted(answer))
+    open_file(page, until, write(tmp_path, pdf(*[lines(fact) for fact in FACTS])))
+    page.digest.focus.setText("prazos")
+    preview(page, until)
+    send(page, until)
+    broken[0] = False
+    return page
+
+
+def save_to(monkeypatch, *targets):
+    chosen = [str(target) if target else "" for target in targets]
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: chosen.pop(0))
+
+
+def test_partial_says_so_on_screen_copy_and_file(partial, tmp_path, monkeypatch):
+    card = partial.digest
+    copied = []
+
+    class Clipboard:
+        setText = staticmethod(copied.append)  # noqa: N815
+
+    monkeypatch.setattr(
+        ai_card, "QGuiApplication", type("Gui", (), {"clipboard": staticmethod(Clipboard)})
+    )
+    card.copy_button.click()
+    save_to(monkeypatch, tmp_path / "r.md")
+    assert card.save_button.artifact.name.startswith("resumo-parcial-")
+    card.save_button.save()
+    for text in (card.output.toPlainText(), *copied, (tmp_path / "r.md").read_text("utf-8")):
+        assert "Resumo incompleto. Ficaram de fora: página 3" in text
+
+
+def test_changing_the_file_asks_about_paid_parts(partial, until, tmp_path, monkeypatch, asked):
+    other = write(tmp_path, make_pdf(), "outro.pdf")
+    card = partial.digest
+    asked.answers = [CANCEL, SAVE, CANCEL, CANCEL]
+    save_to(monkeypatch, None)  # desiste ao escolher onde salvar
+    partial.set_file(other)
+    partial.set_file(other)
+    partial.apply_params({"url": "https://site.test"})
+    qt_url = partial.reading.url
+    qt_url.setText("h")
+    qt_url.textEdited.emit("h")
+    assert asked == [(4, 5, True)] * 4 and qt_url.text() == ""
+    assert partial.reading.path.name == "edital.pdf" and card.result is not None
+    assert not list(tmp_path.glob("*.json"))
+    asked.answers = [SAVE]
+    save_to(monkeypatch, tmp_path / "a.json")
+    partial.set_file(other)
+    until(lambda: not partial.reading.busy)
+    assert partial.reading.document.source == "outro.pdf" and card.result is None
+    assert len(json.loads((tmp_path / "a.json").read_text("utf-8"))["replies"]) == 4
+
+
+def test_answers_that_arrive_during_the_sending_count(make_standalone, until, five, asked):
+    page = make_standalone(Slow(honest, stop_at=3))
+    page.digest.set_document(five)
+    preview(page, until)
+    page.digest.panel.send_button.click()
+    until(lambda: len(page.ctx.ai.calls) == 3)
+    page.shutdown()
+    assert asked == [(2, 5, False)]
+    page.shutdown()
+    assert len(asked) == 1
+
+
+def test_closing_asks_again_until_saved_or_dropped(partial, tmp_path, monkeypatch, asked):
+    asked.answers = [SAVE, SAVE]
+    save_to(monkeypatch, None, tmp_path / "a.json")
+    partial.shutdown()
+    assert asked == [(4, 5, False)] * 2 and (tmp_path / "a.json").exists()
+
+
+def test_saved_or_empty_does_not_ask(partial, until, tmp_path, monkeypatch, asked):
+    card = partial.digest
+    save_to(monkeypatch, tmp_path / "a.json", tmp_path / "r.md")
+    card.keep_button.click()
+    assert "Andamento salvo" in card.panel.status.text() and card.may_forget()
+    card.retry_button.click()
+    until(lambda: not card.panel.preview_box.isHidden())
+    send(partial, until)
+    assert card.result.complete and card._unsaved()  # chegou mais uma depois de salvar
+    card.save_button.save()  # completo e salvo: nada a perder
+    partial.set_file(None)
+    partial.shutdown()
+    assert asked == []
+
+
+def test_saved_progress_opens_and_asks_only_for_the_rest(
+    partial, make_standalone, until, tmp_path, monkeypatch, asked
+):
+    save_to(monkeypatch, tmp_path / "a.json")
+    partial.digest.keep()
+    page = make_standalone(Scripted(honest))
+    card, client = page.digest, page.ctx.ai
+    card.open_button.click()
+    assert "Escolha e leia" in card.panel.status.text()
+    open_file(page, until, tmp_path / "edital.pdf")
+    monkeypatch.setattr(dialogs, "ask_open_paths", lambda *a, **k: [tmp_path / "a.json"])
+    card.open_button.click()
+    until(lambda: card.result is not None)
+    assert "4 de 5 partes" in card.panel.status.text() and not client.calls
+    assert "Ficaram de fora: página 3" in card.output.toPlainText()
+    assert card.focus.text() == "prazos" and card.may_forget() and not asked
+    card.retry_button.click()
+    until(lambda: not card.panel.preview_box.isHidden())
+    shown = card.panel.preview.toPlainText()
+    assert "1 pedido" in card.panel.summary.text() and not client.calls
+    send(page, until)
+    assert [call[1]["content"] for call in client.calls] == [shown] and card.result.complete
+
+
+def test_progress_of_something_else_is_refused(
+    partial, make_standalone, until, tmp_path, monkeypatch
+):
+    save_to(monkeypatch, tmp_path / "a.json")
+    partial.digest.keep()
+    (tmp_path / "ruim.json").write_text("[]", "utf-8")
+    page = make_standalone(Scripted(honest))
+    card = page.digest
+    open_file(page, until, tmp_path / "edital.pdf")
+
+    def refused(name):
+        card.open_progress(tmp_path / name)
+        until(lambda: card.panel.status.property("level") == "error")
+        assert card.result is None
+        return card.panel.status.text()
+
+    assert "não pôde ser lido" in refused("ruim.json")
+    assert "não pôde ser lido" in refused("nada.json")
+    open_file(page, until, write(tmp_path, make_pdf(), "outro.pdf"))
+    assert "outro documento" in refused("a.json")
+    card.panel.mask_box.setChecked(False)
+    assert "com a máscara" in refused("a.json")
+
+
+def test_the_warning_window(qtbot, monkeypatch):
+    """As respostas do aviso de verdade, inclusive fechar pela tecla Esc."""
+    for can_cancel, label, expected in (
+        (True, "Salvar andamento", SAVE),
+        (True, "Descartar", DROP),
+        (True, "Cancelar", CANCEL),
+        (False, "Descartar", DROP),
+    ):
+
+        def press(box, label=label):
+            assert "4 partes de 5" in box.text() and "sem máscara" in box.text()
+            next(b for b in box.buttons() if b.text() == label).click()
+
+        monkeypatch.setattr(QMessageBox, "exec", press)
+        assert saving.ask_unsaved(None, 4, 5, can_cancel=can_cancel) == expected
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: box.escapeButton().click())
+    assert saving.ask_unsaved(None, 4, 5, can_cancel=True) == CANCEL

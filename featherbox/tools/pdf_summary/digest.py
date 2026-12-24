@@ -297,8 +297,26 @@ def dump(request: Request) -> str:
         str(number): [r.title, r.summary, list(r.points), _numbers(r.usage), r.model]
         for number, r in request.replies.items()
     }
-    saved = {"id": _fingerprint(request), "refused": _numbers(request.refused), "replies": replies}
+    # O foco e a máscara só servem para dizer, ao abrir, com que opções o resumo foi pedido.
+    options = {"focus": request.focus, "personal": request.personal}
+    saved = {
+        "id": _fingerprint(request),
+        **options,
+        "refused": _numbers(request.refused),
+        "replies": replies,
+    }
     return json.dumps(saved, ensure_ascii=False)
+
+
+def options(saved: str) -> tuple[str | None, bool | None]:
+    """Foco e máscara do andamento; None no que ele não diz, como nos feitos antes disto."""
+    try:
+        data = json.loads(saved)
+        focus, personal = data.get("focus"), data.get("personal")
+    except (ValueError, AttributeError, RecursionError):
+        raise SummaryError("O andamento salvo não pôde ser lido.") from None
+    focus = focus if isinstance(focus, str) else None
+    return focus, personal if isinstance(personal, bool) else None
 
 
 def load(request: Request, saved: str) -> int:
@@ -310,7 +328,8 @@ def load(request: Request, saved: str) -> int:
         data = json.loads(saved)
         same = data["id"] == _fingerprint(request)
         replies = {}
-        for number, (title, summary, points, usage, model) in data["replies"].items():
+        items = data["replies"].items() if same else ()  # de outro documento, nem se lê
+        for number, (title, summary, points, usage, model) in items:
             if not 1 <= int(number) <= len(request.parts) or not isinstance(points, list):
                 raise ValueError
             texts = as_text(title), as_text(summary)

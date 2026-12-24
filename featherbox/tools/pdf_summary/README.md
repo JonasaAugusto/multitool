@@ -54,6 +54,16 @@ enviadas.
 - O conteúdo do documento vai para a IA como dado, não como instrução. Isso reduz, mas não elimina, o
   risco de um documento tentar mandar na IA; a resposta nunca é executada nem vira link.
 
+## Guardar para continuar depois
+
+Trocar de arquivo ou fechar com partes já respondidas e não salvas mostra um aviso, que oferece "Salvar
+andamento". Esse arquivo só é gravado quando você pede e tem trechos do documento **sem máscara**. "Abrir
+andamento" traz as partes de volta, no mesmo documento, e só o que falta é pedido, com a própria prévia. É
+o mesmo arquivo do `--andamento` da linha de comando. Se o resumo incluía páginas digitalizadas, faça o OCR
+antes de abrir. O resumo único da junção não vai no andamento: use Salvar.
+
+Um resumo com parte faltando diz isso na tela, na cópia e no arquivo, que se chama `resumo-parcial-…md`.
+
 **Saída (`output_type`):** `texto`, `arquivo:md` (área temporária; use Salvar).
 
 **Parâmetros pré-configuráveis:** `url`, `foco` e `pergunta` (só preenchem a tela).
