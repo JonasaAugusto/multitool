@@ -22,6 +22,7 @@ from featherbox.core.staging import Artifact, StagingError
 from featherbox.ui import dialogs
 from featherbox.ui.api import EmptyState, button, heading, muted, row, save_artifact
 from featherbox.ui.preview import PreviewDialog
+from featherbox_kit.qt.widgets import plain_tip
 
 _COLUMNS = ("Arquivo", "Ferramenta", "Tamanho", "Expira em", "Ações")
 
@@ -97,7 +98,7 @@ class TrashPage(QWidget):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 created = time.strftime("%d/%m/%Y %H:%M", time.localtime(artifact.created_at))
-                item.setToolTip(f"{value}\nCriado em {created}")
+                item.setToolTip(plain_tip(f"{value}\nCriado em {created}"))
                 item.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 self.table.setItem(index, column, item)
             self.table.setCellWidget(index, len(values), self._actions(artifact))

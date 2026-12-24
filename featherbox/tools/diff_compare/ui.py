@@ -35,6 +35,7 @@ from featherbox_kit.qt.widgets import (
     ToolPage,
     button,
     muted,
+    plain_tip,
     row,
 )
 
@@ -254,7 +255,7 @@ class DiffPage(ToolPage):
             )
             for column, value in enumerate(values):
                 cell = QTableWidgetItem(value.replace("\t", "    "))
-                cell.setToolTip(value[:1000] if column in (1, 3) else "")
+                cell.setToolTip(plain_tip(value[:1000]) if column in (1, 3) else "")
                 if item.kind in _TINTS:
                     cell.setBackground(_TINTS[item.kind])
                 table.setItem(index, column, cell)
@@ -597,7 +598,7 @@ class DiffPage(ToolPage):
             )
             for column, value in enumerate(values):
                 cell = QTableWidgetItem(value)
-                cell.setToolTip(value)
+                cell.setToolTip(plain_tip(value))
                 cell.setBackground(_TINTS[change.kind])
                 self.json_table.setItem(index, column, cell)
         self.json_export.setEnabled(bool(changes))

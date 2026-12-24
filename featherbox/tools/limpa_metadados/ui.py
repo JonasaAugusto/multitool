@@ -27,6 +27,7 @@ from featherbox_kit.qt.widgets import (
     ToolPage,
     button,
     muted,
+    plain_tip,
     row,
     subtitle,
 )
@@ -129,7 +130,7 @@ class CleanerPage(ToolPage):
             if len(known) < MAX_FILES:
                 known.add(path.resolve())
                 item = QListWidgetItem(path.name)
-                item.setToolTip(str(path))
+                item.setToolTip(plain_tip(str(path)))
                 item.setData(Qt.ItemDataRole.UserRole, path)
                 self.files.addItem(item)
         self._changed()
@@ -274,7 +275,7 @@ class CleanerPage(ToolPage):
     def _add_card(self, source: Path) -> Card:
         card = Card()
         title = subtitle(source.name)
-        title.setToolTip(str(source))
+        title.setToolTip(plain_tip(str(source)))
         card.body.addWidget(title)
         self.results_box.addWidget(card)
         return card

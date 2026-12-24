@@ -21,7 +21,15 @@ from PySide6.QtWidgets import (
 
 from featherbox_kit.ai import AIError, require_key
 from featherbox_kit.qt.ai_panel import AIPanel
-from featherbox_kit.qt.widgets import Card, SaveButton, StatusLabel, ToolPage, button, muted
+from featherbox_kit.qt.widgets import (
+    Card,
+    SaveButton,
+    StatusLabel,
+    ToolPage,
+    button,
+    muted,
+    plain_tip,
+)
 from featherbox_kit.qt.widgets import row as in_row
 
 from . import ics, logic, rows
@@ -252,7 +260,7 @@ class TaskExtractorPage(ToolPage):
         for column, value in enumerate((*values, "; ".join(task.issues))):
             item = self.table.item(line, column)
             item.setText(value)
-            item.setToolTip(value)
+            item.setToolTip(plain_tip(value))
 
     def _edited(self, item: QTableWidgetItem) -> None:
         line, column = item.row(), item.column()

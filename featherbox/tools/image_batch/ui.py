@@ -38,6 +38,7 @@ from featherbox_kit.qt.widgets import (
     ToolPage,
     button,
     muted,
+    plain_tip,
     row,
 )
 
@@ -448,7 +449,7 @@ class ImageBatchPage(ToolPage):
         for path in map(Path, paths):
             if path not in known:
                 item = QListWidgetItem(path.name)
-                item.setToolTip(str(path))
+                item.setToolTip(plain_tip(str(path)))
                 item.setData(Qt.ItemDataRole.UserRole, path)
                 self.files.addItem(item)
                 known.add(path)

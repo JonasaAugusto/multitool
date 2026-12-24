@@ -8,6 +8,7 @@ fora dele. Aqui só se usam ``ctx.manifest.name``, ``ctx.manifest.description`` 
 
 from __future__ import annotations
 
+import html
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ __all__ = [
     "heading",
     "icons",
     "muted",
+    "plain_tip",
     "restyle",
     "row",
     "save_artifact",
@@ -63,6 +65,15 @@ def subtitle(text: str) -> QLabel:
 
 def muted(text: str) -> QLabel:
     return _label(text, "muted")
+
+
+def plain_tip(text: str) -> str:
+    """Dica (``setToolTip``) que mostra ``text`` como é.
+
+    O Qt adivinha se uma dica é HTML. Use sempre que o texto vier de arquivo, da rede, da IA ou de
+    quem usa.
+    """
+    return f'<p style="white-space: pre-wrap">{html.escape(text)}</p>' if text else ""
 
 
 def button(text: str, role: str = "", icon: str = "") -> QPushButton:

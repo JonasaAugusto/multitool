@@ -12,6 +12,7 @@ from featherbox import APP_NAME
 from featherbox.core.context import ToolSignal
 from featherbox.core.registry import ToolRegistry
 from featherbox.ui import icons, theme
+from featherbox_kit.qt.widgets import plain_tip
 
 EXPANDED_WIDTH = 236
 COLLAPSED_WIDTH = 62
@@ -176,9 +177,9 @@ class Sidebar(QFrame):
                 signal = self._signals.get(key[5:])
                 button.dot = None if signal is None else self._color(signal.level)
                 if signal is not None and not self.expanded:
-                    button.setToolTip(f"{button.label}\n{signal.text}")
+                    button.setToolTip(plain_tip(f"{button.label}\n{signal.text}"))
                 elif signal is not None:
-                    button.setToolTip(signal.text)
+                    button.setToolTip(plain_tip(signal.text))
                 else:
                     button.set_expanded(self.expanded)
                 button.update()

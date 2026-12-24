@@ -30,6 +30,7 @@ from featherbox_kit.qt.widgets import (
     ToolPage,
     button,
     muted,
+    plain_tip,
     row,
 )
 
@@ -122,7 +123,7 @@ class PdfPage(ToolPage):
                 errors.append(str(error))
                 continue
             item = QListWidgetItem(f"{source.path.name} — {source.pages} página(s)")
-            item.setToolTip(str(source.path))
+            item.setToolTip(plain_tip(str(source.path)))
             item.setData(Qt.ItemDataRole.UserRole, source)
             self.files.addItem(item)
         self.merge_save.set_artifact(None)
