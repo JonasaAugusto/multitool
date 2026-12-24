@@ -1,0 +1,118 @@
+import io
+import zipfile
+
+import pytest
+from PIL import Image, ImageDraw
+
+from .. import logic
+from ..background import Mask
+
+BLUE, RED, GREEN = (90, 140, 190), (210, 60, 40), (0, 255, 0)
+
+
+def _load(data):
+    return Image.open(io.BytesIO(data))
+
+
+def _mask(size, box, value=255):
+    """Máscara de um ponto por pixel, com o assunto no retângulo."""
+    image = Image.new("L", size, 0)
+    image.paste(value, box)
+    return Mask(*size, image.tobytes())
+
+
+def _scene(path, size=(900, 300), box=(40, 60, 220, 240), color=BLUE):
+    image = Image.new("RGBA" if len(color) == 4 else "RGB", size, color)
+    ImageDraw.Draw(image).rectangle((box[0], box[1], box[2] - 1, box[3] - 1), fill=RED)
+    image.save(path)
+    return path, _mask(size, box)
+
+
+# -- fundo -------------------------------------------------------------------
+@pytest.mark.parametrize("kind", ["keep", "png", "webp"])
+def test_transparent_background(tmp_path, kind):
+    path, mask = _scene(tmp_path / "a.png")
+    options = logic.Options(background="transparent", format=kind)
+    image = _load(logic.process(path, options, mask=mask)[1])
+    assert image.mode == "RGBA" and image.size == (900, 300)
+    assert image.getpixel((500, 150))[3] == 0 and image.getpixel((130, 150))[3] == 255
+    assert image.getpixel((130, 150))[:3] == pytest.approx(RED, abs=6)
+    assert image.getchannel("A").getbbox() == pytest.approx((40, 60, 220, 240), abs=1)
+
+
+def test_removed_background_cannot_be_recovered(tmp_path):
+    path, _ = _scene(tmp_path / "a.png")
+    faint = _mask((900, 300), (0, 0, 900, 300), 5)
+    subject = Image.frombytes("L", (900, 300), faint.data)
+    subject.paste(255, (40, 60, 220, 240))
+    mask = Mask(900, 300, subject.tobytes())
+    options = logic.Options(background="transparent")
+    image = _load(logic.process(path, options, mask=mask)[1])
+    assert image.getpixel((500, 150)) == (0, 0, 0, 0)
+
+
+@pytest.mark.parametrize("name", ["a.png", "a.jpg", "a.bmp", "a.gif"])
+def test_colored_background(tmp_path, name):
+    path, mask = _scene(tmp_path / name)
+    image = _load(logic.process(path, logic.Options(background="#00ff00"), mask=mask)[1])
+    image = image.convert("RGB")
+    assert image.getpixel((500, 150)) == pytest.approx(GREEN, abs=6)
+    assert image.getpixel((130, 150)) == pytest.approx(RED, abs=10)
+
+
+def test_formats_without_transparency_are_refused_before_processing(tmp_path, monkeypatch):
+    path, mask = _scene(tmp_path / "a.png")
+    with pytest.raises(logic.ImageError, match="cor de fundo"):
+        logic.process(path, logic.Options(background="transparent", format="jpg"), mask=mask)
+    monkeypatch.setattr(logic, "_cut_out", lambda *_: pytest.fail("não devia processar"))
+    for name in ("a.jpg", "a.bmp", "a.gif"):
+        path, mask = _scene(tmp_path / name)
+        with pytest.raises(logic.ImageError, match=f"^{name}: .*cor de fundo"):
+            logic.process(path, logic.Options(background="transparent"), mask=mask)
+    with pytest.raises(logic.ImageError, match="#RRGGBB"):
+        logic.Options(background="verde").validate()
+
+
+def test_existing_transparency_is_kept(tmp_path):
+    path, _ = _scene(tmp_path / "a.png", (100, 100), (0, 0, 50, 100), (0, 0, 0, 0))
+    options = logic.Options(background="transparent")
+    both = _mask((100, 100), (0, 0, 100, 50))
+    alpha = _load(logic.process(path, options, mask=both)[1]).getchannel("A")
+    assert alpha.getbbox() == (0, 0, 50, 50)
+    with pytest.raises(logic.ImageError, match="^a.png: .*já era transparente"):
+        logic.process(path, options, mask=_mask((100, 100), (60, 0, 100, 100)))
+
+
+def test_background_comes_before_the_watermark(tmp_path):
+    path, mask = _scene(tmp_path / "a.png")
+    options = logic.Options(
+        background="transparent", text="Marca", position="right", opacity=100, size=30
+    )
+    alpha = _load(logic.process(path, options, mask=mask)[1]).getchannel("A")
+    assert alpha.crop((500, 0, 900, 300)).getextrema()[1] == 255
+
+
+def test_old_operations_ignore_the_mask(tmp_path):
+    path, mask = _scene(tmp_path / "a.png")
+    options = logic.Options(resize="percent", percent=50, text="Marca")
+    assert not options.needs_mask
+    assert logic.process(path, options, mask=mask) == logic.process(path, options)
+
+
+def test_batch_leaves_out_what_has_no_subject(tmp_path):
+    good, mask = _scene(tmp_path / "boa.png")
+    lost, _ = _scene(tmp_path / "perdida.png")
+    forgotten, _ = _scene(tmp_path / "esquecida.png")
+    before = good.read_bytes()
+    options = logic.Options(background="transparent")
+    masks = {good: mask, lost: "perdida.png: assunto não identificado."}
+    result = logic.run_batch([lost, good, forgotten], options, tmp_path, masks=masks)
+    assert result.count == 1
+    assert result.errors[0] == "perdida.png: assunto não identificado."
+    assert result.errors[1].startswith("esquecida.png: falta separar")
+    with zipfile.ZipFile(result.path) as archive:
+        assert archive.namelist() == ["boa_editado.png"]
+    assert good.read_bytes() == before
+    with pytest.raises(logic.ImageError, match="não identificado"):
+        logic.run_batch([lost], options, tmp_path, masks=masks)
+    assert not (tmp_path / "perdida_editado.png").exists()

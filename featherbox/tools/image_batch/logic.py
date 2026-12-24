@@ -5,12 +5,15 @@ from __future__ import annotations
 import io
 import re
 import zipfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from featherbox_kit import images
+
+if TYPE_CHECKING:
+    from .background import Mask
 
 IMAGE_TYPES = ("png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff")
 RESIZE_MODES = ("none", "fit", "exact", "percent")
@@ -27,6 +30,7 @@ POSITIONS = (
     "bottom-right",
     "tile",
 )
+BACKGROUNDS = ("keep", "transparent")  # ou uma cor #RRGGBB
 FORMATS = ("keep", "jpg", "png", "webp")
 MAX_FILES = 500
 MAX_PIXELS = 100_000_000
@@ -42,6 +46,8 @@ _EXTENSIONS = {
     "GIF": "gif",
 }
 _TARGETS = {"jpg": "JPEG", "png": "PNG", "webp": "WEBP"}
+_TRANSPARENT = ("PNG", "WEBP", "TIFF")  # os que guardam o contorno suave
+_FAINT = 8  # de 0 a 255: abaixo disto, o ponto é fundo
 _COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
@@ -67,10 +73,16 @@ class Options:
     color: str = "#ffffff"
     format: str = "keep"
     quality: int = 90
+    background: str = "keep"
 
     @property
     def has_watermark(self) -> bool:
         return bool(self.text.strip() or self.logo)
+
+    @property
+    def needs_mask(self) -> bool:
+        """Se é preciso separar o assunto antes, com ``background.masks``."""
+        return self.background != "keep"
 
     def validate(self) -> None:
         if self.crop not in CROP_MODES or self.resize not in RESIZE_MODES:
@@ -93,10 +105,14 @@ class Options:
             raise ImageError("O percentual deve ficar entre 1 e 1000.")
         if not _COLOR.match(self.color):
             raise ImageError("Use a cor no formato #RRGGBB.")
+        if self.background not in BACKGROUNDS and not _COLOR.match(self.background):
+            raise ImageError("Escolha fundo transparente ou uma cor no formato #RRGGBB.")
+        if self.background == "transparent" and self.format == "jpg":
+            raise ImageError("JPG não guarda transparência. Escolha uma cor de fundo, PNG ou WebP.")
         if self.text.strip() and self.logo:
             raise ImageError("Use texto ou imagem como marca d'água, não os dois.")
         untouched = self.crop == "none" and self.resize == "none" and self.format == "keep"
-        if untouched and not self.has_watermark:
+        if untouched and not (self.has_watermark or self.needs_mask):
             raise ImageError("Escolha pelo menos uma operação.")
 
 
@@ -253,16 +269,56 @@ def _watermark(image, options: Options, logo: Any):
     return Image.alpha_composite(image.convert("RGBA"), layer).convert(image.mode)
 
 
-def process(path: Path, options: Options, logo: Any = None) -> tuple[str, bytes]:
-    """Aplica as operações a uma imagem e devolve (nome sugerido, bytes)."""
+def _cut_out(image, mask: Mask, color: str):
+    """Tira o fundo, sem mexer nas cores do assunto. A transparência que já havia continua."""
+    from PIL import Image, ImageChops
+
+    alpha = mask.image(image.size).point(lambda value: value if value >= _FAINT else 0)
+    if image.mode == "RGBA":
+        alpha = ImageChops.multiply(alpha, image.getchannel("A"))
+    if alpha.getextrema()[1] < 128:
+        raise ImageError("o assunto está na parte que já era transparente.")
+    behind = Image.new("RGB", image.size, "#000000" if color == "transparent" else color)
+    if color != "transparent":
+        return Image.composite(image.convert("RGB"), behind, alpha)
+    # A cor sai junto: só com a transparência, o fundo ainda poderia ser recuperado do arquivo.
+    seen = alpha.point(lambda value: 255 if value else 0)
+    result = Image.composite(image.convert("RGB"), behind, seen)
+    result.putalpha(alpha)
+    return result
+
+
+def process(
+    path: Path, options: Options, logo: Any = None, mask: Mask | str | None = None
+) -> tuple[str, bytes]:
+    """Aplica as operações a uma imagem e devolve (nome sugerido, bytes).
+
+    ``mask`` é a resposta de ``background.masks`` para esta imagem, exigida por
+    ``options.needs_mask``. Se for texto, é o motivo da falha, e vira o erro.
+    """
     from PIL import Image
 
     options.validate()
     if options.logo and logo is None:
         logo = load_logo(options.logo)
     path = Path(path)
+    if options.needs_mask and isinstance(mask, str):
+        raise ImageError(mask)
+    if options.needs_mask and mask is None:
+        raise ImageError(f"{path.name}: falta separar o assunto do fundo.")
     image, kind, icc = open_image(path)
+    if options.format == "keep":
+        extension, target = _EXTENSIONS[kind], "JPEG" if kind == "MPO" else kind
+    else:
+        extension, target = options.format, _TARGETS[options.format]
+    if options.background == "transparent" and target not in _TRANSPARENT:
+        raise ImageError(
+            f"{path.name}: {extension.upper()} não guarda o fundo transparente. "
+            "Escolha PNG, WebP ou uma cor de fundo."
+        )
     try:
+        if options.background != "keep":
+            image = _cut_out(image, mask, options.background)
         box = crop_box(image.size, options)
         if box != (0, 0, *image.size):
             image = image.crop(box)
@@ -274,10 +330,6 @@ def process(path: Path, options: Options, logo: Any = None) -> tuple[str, bytes]
     except ImageError as error:
         raise ImageError(f"{path.name}: {error}") from error
 
-    if options.format == "keep":
-        extension, target = _EXTENSIONS[kind], "JPEG" if kind == "MPO" else kind
-    else:
-        extension, target = options.format, _TARGETS[options.format]
     if target in ("JPEG", "BMP") and image.mode == "RGBA":
         background = Image.new("RGB", image.size, (255, 255, 255))
         background.paste(image, (0, 0), image)
@@ -332,17 +384,23 @@ def run_batch(
     options: Options,
     out_dir: Path,
     progress: Callable[[int, int], None] | None = None,
+    *,
+    masks: Mapping[Path, Mask | str] | None = None,
 ) -> BatchResult:
-    """Uma imagem gera um arquivo; várias geram um ZIP. Falhas não interrompem o lote."""
+    """Uma imagem gera um arquivo; várias geram um ZIP. Falhas não interrompem o lote.
+
+    ``masks`` é o resultado de ``background.masks``, exigido por ``options.needs_mask``.
+    """
     options.validate()
     if not paths:
         raise ImageError("Adicione pelo menos uma imagem.")
     if len(paths) > MAX_FILES:
         raise ImageError(f"Limite de {MAX_FILES} imagens por lote.")
     logo = load_logo(options.logo) if options.logo else None
+    masks = masks or {}
     out_dir = Path(out_dir)
     if len(paths) == 1:
-        name, data = process(paths[0], options, logo)
+        name, data = process(paths[0], options, logo, masks.get(Path(paths[0])))
         (out_dir / name).write_bytes(data)
         return BatchResult(out_dir / name, 1, [])
     target = out_dir / "imagens-editadas.zip"
@@ -352,7 +410,7 @@ def run_batch(
     with zipfile.ZipFile(target, "w", zipfile.ZIP_STORED) as archive:
         for index, path in enumerate(paths, 1):
             try:
-                name, data = process(path, options, logo)
+                name, data = process(path, options, logo, masks.get(Path(path)))
                 archive.writestr(_unique(name, used), data)
             except ImageError as error:
                 errors.append(str(error))
