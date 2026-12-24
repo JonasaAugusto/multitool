@@ -285,6 +285,24 @@ def test_window_on_the_user_desktop_ends_the_program(program, env, tmp_path):
     assert problem.endswith("abriu uma janela na tela do usuário e foi encerrado.")
 
 
+def test_indicator_on_the_user_desktop_is_the_reason_for_ending(monkeypatch):
+    ended = []
+    running = executavel.Running(7, None, None, None, time.perf_counter())
+    monkeypatch.setattr(executavel, "current_desktop", lambda: "usuário")
+    monkeypatch.setattr(executavel, "visible_windows", lambda desktop: [])
+    watcher = executavel.Watcher(running)
+    monkeypatch.setattr(executavel.Running, "pids", lambda self: [7])
+    monkeypatch.setattr(executavel.Running, "total", lambda self: 1)
+    monkeypatch.setattr(executavel.Running, "end", lambda self: ended.append(True))
+    monkeypatch.setattr(executavel, "_process_name", lambda pid: "programa.exe")
+    monkeypatch.setattr(executavel, "_window_text", lambda *_: "UAC Input Indicator")
+    monkeypatch.setattr(executavel, "visible_windows", lambda desktop: [(123, 7)])
+    watcher.sample()
+    assert ended
+    (problem,) = watcher.problems()
+    assert problem.endswith("abriu uma janela na tela do usuário e foi encerrado.")
+
+
 # -- provar --------------------------------------------------------------------
 @pytest.fixture
 def as_program(monkeypatch):

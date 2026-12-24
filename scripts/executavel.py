@@ -428,7 +428,7 @@ class Watcher:
         if (window, pid) in self.windows:
             return
         kind = _window_text("GetClassNameW", window)
-        if kind in _INDICATORS:
+        if kind in _INDICATORS and not on_user_desktop:  # na tela do usuário, é o motivo do fim
             return
         # O indicador pode fechar antes desta leitura, e a classe vem vazia. Ignora só a janela que
         # já não existe; na tela do usuário, nem essa.
