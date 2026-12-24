@@ -356,7 +356,7 @@ def test_excerpt_comes_first_and_brings_the_estimate(loaded, loop, work, context
     assert context.signal == ("busy", "Separando um trecho")
     finish(loop, loaded)
     assert calls == [(65.0, 20.0)] and context.signal is None
-    assert "6 min neste computador" in loaded.hint.text()
+    assert "cerca de 6 min neste computador" in loaded.hint.text()
     assert (
         "00:01:05" in loaded.result_label.text()
         and "Trecho separado" in loaded.separation.message.text()
@@ -591,6 +591,7 @@ def test_saves_both_tracks_with_the_names_shown_before(separated, loop, output, 
     finish(loop, separated)
     assert contents(output) == {VOICE: "voz wav", REST: "instrumental wav"}
     message = separated.saving.message.text()
+    assert separated.separation.message.isHidden()  # dizia que faltava salvar
     assert str(output) in message and "Aviso da gravação." in message and test_logic.NOTE in message
     separated.format.setCurrentIndex(separated.format.findData("flac"))
     assert "Canção - voz.flac" in separated.names_label.text()

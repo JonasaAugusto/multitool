@@ -361,6 +361,7 @@ class SeparationPage(ToolPage):
     def _separate(
         self, signal: str, track: int, start: int | None, done: Callable[[_Result], None]
     ) -> None:
+        self.saving.message.clear()
         job = _Job(signal, self.separation)
         path, model, models_dir = self.info.path, self.model, self.ctx.models_dir
         part = {} if start is None else {"start": float(start), "seconds": float(SAMPLE_SECONDS)}
@@ -489,6 +490,7 @@ class SeparationPage(ToolPage):
                 )
 
         def done(saved: audio.Saved) -> None:
+            self.separation.message.clear()  # dizia que faltava salvar
             text = f"Salvo em {voice.parent}:\n{saved.vocals.name}\n{saved.instrumental.name}"
             message.show_message("\n".join([text, *saved.notes]), "ok")
             self.ctx.notify(self.ctx.manifest.name, "A voz e o instrumental foram salvos.")
@@ -617,9 +619,10 @@ class SeparationPage(ToolPage):
         self.whole_button.setEnabled(free and not whole_problem)
         hint = whole_problem
         if not hint:
+            estimate = self._estimates[self._track()]
             hint = (
-                f"Estimativa para a música inteira: {_span(self._estimates[self._track()])} "
-                "neste computador, sem contar leitura e gravação."
+                f"Estimativa para a música inteira: cerca de {_span(estimate)} neste computador, "
+                "sem contar leitura e gravação."
             )
         self.hint.setText(hint)
         self.result_label.setText(self._describe(current))
