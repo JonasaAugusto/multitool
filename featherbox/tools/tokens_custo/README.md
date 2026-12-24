@@ -32,7 +32,8 @@ alguns tokens de formatação. Quebras de linha do Windows são contadas como `\
   você. "Restaurar preço original" desfaz.
 - **Atualizar:** o botão baixa cerca de 7 MB de `https://models.dev/api.json`, que **não é a página
   oficial dos provedores**, mostra as mudanças e só as aplica com outro clique. O que você editou fica.
-  Os preços vindos de lá são marcados "models.dev, não oficial". O preço de pico não consta na lista.
+  Só o preço que mudou e o modelo novo passam a "models.dev, não oficial"; valor igual ao oficial mantém
+  a fonte e a data oficiais. O preço de pico não consta na lista.
 
 Não entram na conta: descontos de lote, modos rápidos, cache de duração maior, imagem e áudio.
 

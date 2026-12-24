@@ -84,17 +84,33 @@ def test_pico_do_deepseek_continua_o_embutido(table):
     assert (off_peak.input, off_peak.checked, off_peak.origin) == (D("0.2"), TODAY, "atualizado")
     assert peak == table.prices("deepseek-flash")[1]
     assert "Pico: das 01:00" in off_peak.note
-    assert result.changes[0].startswith("deepseek/deepseek-flash (fora do pico): entrada 0,15,")
-    assert result.changes[1:] == (
-        "deepseek/deepseek-flash (pico): não consta no models.dev; continua o de 24/12/2026",
-    )
+    (change,) = result.changes
+    assert change.startswith("deepseek/deepseek-flash (fora do pico): entrada 0,15,")
 
 
-def test_mesmo_preco_so_muda_a_data(table):
+def test_preco_igual_ao_embutido_continua_oficial(table):
     cost = {"input": 0.15, "output": 0.6, "cache_read": 0.003}
-    result = update(table, answer(deepseek={"deepseek-flash": item(cost)}))
+    result = update(table, answer(deepseek={"deepseek-flash": item(cost, "Outro nome")}))
     assert result.changes == ()
-    assert [p.checked for p in result.table.prices("deepseek-flash")] == [TODAY, date(2026, 12, 24)]
+    assert result.table.prices("deepseek-flash") == table.prices("deepseek-flash")
+    assert result.table.to_dict()["precos"] == []
+
+
+def test_so_a_faixa_que_mudou_deixa_de_ser_oficial(table):
+    low, high = table.prices("gpt-6.2-sol")
+    tier = {"input": 4, "output": 15, "cache_read": 0.2, "cache_write": 5}
+    tier["tier"] = {"type": "context", "size": 272000}
+    cost = {"input": 3, "output": 10, "cache_read": 0.1, "cache_write": 2.5, "tiers": [tier]}
+    result = update(table, answer(openai={"gpt-6.2-sol": item(cost)}))
+    changed, same = result.table.prices("gpt-6.2-sol")
+    assert (changed.input, changed.origin, changed.checked) == (3, "atualizado", TODAY)
+    assert same == high and len(result.changes) == 1
+    saved = json.loads(json.dumps(result.table.to_dict()))
+    assert PriceTable.load(saved).prices("gpt-6.2-sol") == [changed, high]
+    # Se a lista volta ao valor oficial, a fonte oficial volta junto.
+    cost["input"] = 2
+    back = update(result.table, answer(openai={"gpt-6.2-sol": item(cost)}))
+    assert back.table.prices("gpt-6.2-sol") == [low, high] and len(back.changes) == 1
 
 
 def test_deepseek_novo_nao_finge_ter_preco_unico(table):
@@ -110,10 +126,7 @@ def test_preco_editado_e_mantido(table):
     result = update(edited, data)
     low, high = result.table.prices("gpt-6.2-sol")
     assert low.input == 5 and high == edited.prices("gpt-6.2-sol")[1]
-    assert (
-        "openai/gpt-6.2-sol (acima de 272.000 tokens): mantido o preço que você editou"
-        in result.changes
-    )
+    assert len(result.changes) == 1 and "acima de" not in result.changes[0]
 
 
 def test_modelo_do_usuario_com_outras_faixas_fica_como_esta(table):
@@ -121,7 +134,7 @@ def test_modelo_do_usuario_com_outras_faixas_fica_como_esta(table):
     edited = table.edited(price)
     result = update(edited, answer(deepseek={"deepseek-v9": item({"input": 1, "output": 2})}))
     assert result.table.prices("deepseek-v9") == edited.prices("deepseek-v9")
-    assert result.changes == ("deepseek/deepseek-v9: mantido o preço que você editou",)
+    assert result.changes == ()
 
 
 def test_faixas_por_tamanho(table):

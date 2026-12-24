@@ -446,8 +446,15 @@ def _clean(text: object) -> str:
 
 
 def _merge(before: tuple[Price, ...], fresh: tuple[Price, ...]) -> tuple[Price, ...]:
-    """Preço novo entra; o editado e o de pico, que a lista não traz, ficam."""
+    """Preço novo entra; o editado e o de pico, que a lista não traz, ficam.
+
+    Valor igual ao embutido continua oficial, com a fonte e a data dele.
+    """
     rows = {(p.band, p.above): p for p in fresh}
+    for price in _builtin().get(fresh[0].model, ()):
+        same = rows.get((price.band, price.above))
+        if same and all(getattr(same, field) == getattr(price, field) for field in _VALUES):
+            rows[price.band, price.above] = price
     for price in before:
         if price.origin == "editado" or price.band == "pico":
             rows[price.band, price.above] = price
@@ -458,26 +465,19 @@ def _merge(before: tuple[Price, ...], fresh: tuple[Price, ...]) -> tuple[Price, 
 
 
 def _describe(model: str, before: tuple[Price, ...], after: tuple[Price, ...]) -> list[str]:
+    """Só o que muda de valor."""
     old = {(p.band, p.above): p for p in before}
     new = {(p.band, p.above): p for p in after}
     lines = []
-    updated = False
     for key in old | new:
         name = model + _suffix(*key)
         was, now = old.get(key), new.get(key)
-        if now is not None and now.origin == "editado":
-            lines.append(f"{name}: mantido o preço que você editou")
-        elif was is None:
+        if was is None:
             lines.append(f"{name}: sem preço → {_values(now)}")
         elif now is None:
             lines.append(f"{name}: {_values(was)} → faixa retirada")
         elif _values(was) != _values(now):
-            updated = True
             lines.append(f"{name}: {_values(was)} → {_values(now)}")
-    if updated and (peak := new.get(("pico", 0))) and peak.origin != "editado":
-        lines.append(
-            f"{model} (pico): não consta no models.dev; continua o de {peak.checked:%d/%m/%Y}"
-        )
     return lines
 
 

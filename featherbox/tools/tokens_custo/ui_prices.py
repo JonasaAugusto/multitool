@@ -219,8 +219,8 @@ class PricesCard(Card):
         count = len(update.changes)
         self.status.show_message(
             f"{count} {'mudança' if count == 1 else 'mudanças'}, em dólar por 1 milhão de tokens. "
-            "Ao aplicar, todo modelo que está no models.dev passa a ter essa fonte, não oficial, e "
-            "a data de hoje, mesmo se o valor for igual. O que você editou fica.",
+            "Ao aplicar, só estes preços passam a ter o models.dev como fonte, não oficial, com a "
+            "data de hoje. Os demais e os que você editou ficam como estão.",
             "warn",
         )
 
