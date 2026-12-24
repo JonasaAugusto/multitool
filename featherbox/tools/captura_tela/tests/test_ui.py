@@ -272,6 +272,21 @@ def test_redaction_to_the_edge_leaves_nothing_uncovered(edit):
     assert screens.is_blank(edit.image)
 
 
+def test_redaction_reaches_the_edge_at_any_width(qtbot):
+    """A largura mostrada passa por conta quebrada; nenhum tamanho pode deixar a borda à vista."""
+    canvas = editor.Canvas()
+    qtbot.addWidget(canvas)
+    canvas.show()  # escondido, o Qt adia o ajuste de altura
+    areas = []
+    canvas.dragged.connect(lambda first, last, area: areas.append(area))
+    for image in (Image.new("RGB", (800, 400)), Image.new("RGB", (1366, 768))):
+        canvas.show_image(image)
+        for width in range(200, 800):
+            canvas.resize(width, canvas.height())
+            drag(canvas, 0, 0, canvas.width() - 1, canvas.height() - 1)
+            assert areas.pop() == logic.Rect(0, 0, *image.size), width
+
+
 def test_redaction_that_covers_nothing_is_reported(edit):
     edit.choose("tarja")
     draw(edit, 900, 100, 990, 200)

@@ -123,7 +123,8 @@ class Canvas(QWidget):
 
         def span(first: float, last: float, shown: float, limit: int) -> tuple[int, int]:
             low, high = min(first, last), max(first, last)
-            if high >= shown - 1:  # o mouse pode não passar do último ponto
+            # o mouse pode não passar do último ponto; a folga absorve o arredondamento da conta
+            if high >= shown - 1 - 1e-6:
                 high = max(high, shown)
             start, end = math.floor(low / self.factor), math.ceil(high / self.factor)
             return min(max(start, 0), limit), min(max(end, 0), limit)
