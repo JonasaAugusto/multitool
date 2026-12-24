@@ -1,0 +1,55 @@
+"""Imagens aceitas, com arquivos gerados no próprio teste; o resto é recusado sem leitura."""
+
+import pytest
+from PIL import Image
+
+from featherbox.tools.diff_compare import logic
+
+ACCEPTED = [
+    ("png", "PNG", False),
+    ("png", "PNG", True),
+    ("jpg", "JPEG", False),
+    ("jpg", "MPO", True),  # foto de celular com mais de uma imagem
+    ("webp", "WEBP", False),
+    ("webp", "WEBP", True),
+    ("bmp", "BMP", False),
+    ("gif", "GIF", False),
+    ("gif", "GIF", True),
+    ("tif", "TIFF", False),
+    ("tiff", "TIFF", True),
+]
+
+
+def _save(path, kind, several):
+    frames = [Image.new("RGB", (40, 30), color) for color in ("red", "blue")]
+    frames[0].save(
+        path, kind, **({"save_all": True, "append_images": frames[1:]} if several else {})
+    )
+    return path
+
+
+@pytest.mark.parametrize("suffix,kind,several", ACCEPTED)
+def test_accepted_images(tmp_path, suffix, kind, several):
+    path = _save(tmp_path / f"a.{suffix}", kind, several)
+    reference = _save(tmp_path / "b.png", "PNG", False)
+    assert logic.image_diff(path, reference, tolerance=15).equal  # o primeiro quadro
+
+
+@pytest.mark.parametrize("suffix", ["png", "jpg"])
+def test_other_readers_are_never_tried(tmp_path, monkeypatch, suffix):
+    """A extensão não basta: só os leitores da lista podem ser tentados."""
+    path = tmp_path / f"a.{suffix}"
+    path.write_bytes(b"conteudo de outro formato")
+    Image.init()
+    called = []
+    for kind in set(Image.OPEN) - {"PNG", "JPEG", "WEBP", "BMP", "GIF", "TIFF"}:
+
+        def reader(*args, kind=kind):
+            called.append(kind)
+            raise SyntaxError
+
+        monkeypatch.setitem(Image.OPEN, kind, (reader, None))
+    with pytest.raises(logic.DiffError) as caught:
+        logic.image_diff(path, path)
+    assert not called
+    assert "PNG, JPEG, WebP, BMP, GIF ou TIFF" in str(caught.value)

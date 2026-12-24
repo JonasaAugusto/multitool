@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from featherbox.core import images
+
 MAX_TEXT_BYTES = 5 * 1024 * 1024
 MAX_LINES = 20_000
 MAX_PIXELS = 40_000_000
@@ -308,7 +310,7 @@ def _load(path: Path, label: str):
     from PIL import Image, ImageOps
 
     try:
-        with Image.open(path) as source:
+        with Image.open(path, formats=images.FORMATS) as source:
             if source.width * source.height > MAX_PIXELS:
                 raise DiffError(f"Imagem {label} grande demais (limite de 40 megapixels).")
             image = ImageOps.exif_transpose(source).convert("RGBA")
@@ -317,7 +319,7 @@ def _load(path: Path, label: str):
     except DiffError:
         raise
     except (OSError, SyntaxError, ValueError) as error:
-        raise DiffError(f"Não foi possível abrir a imagem {label}.") from error
+        raise DiffError(f"Não foi possível abrir a imagem {label}. {images.HINT}") from error
     # A cor "escondida" sob pixels totalmente transparentes não conta como diferença.
     visible = image.getchannel("A").point(lambda a: 255 if a else 0)
     clean = Image.new("RGBA", image.size, (0, 0, 0, 0))
