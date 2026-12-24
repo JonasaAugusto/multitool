@@ -11,6 +11,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from featherbox_kit import net
+
 TIMEOUT_SECONDS = 60.0  # serviços "dormindo" podem demorar a responder
 DEFAULT_INTERVAL_MINUTES = 10
 MIN_INTERVAL_SECONDS = 5.0  # repetir sem pausa sobrecarregaria o serviço verificado
@@ -56,10 +58,11 @@ async def check(url: str, client: httpx.AsyncClient) -> CheckResult:
     started = time.perf_counter()
     try:
         # Só o cabeçalho interessa: o corpo não é baixado.
-        async with client.stream("GET", url) as response:
-            status = response.status_code
+        status = await net.status(client, url)
     except httpx.TimeoutException:
         return CheckResult(False, None, None, "Tempo esgotado", time.time())
+    except net.NetError as error:  # redirecionamento que não pode ser seguido
+        return CheckResult(False, None, None, str(error), time.time())
     except (httpx.HTTPError, httpx.InvalidURL):
         return CheckResult(False, None, None, "Sem resposta", time.time())
     latency = int((time.perf_counter() - started) * 1000)
@@ -70,7 +73,6 @@ def open_client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.Asyn
     """Cliente com o tempo limite e a identificação do ping. Use com ``async with``."""
     return httpx.AsyncClient(
         timeout=TIMEOUT_SECONDS,
-        follow_redirects=True,
         transport=transport,
         headers={"User-Agent": "Featherbox-Ping"},
     )

@@ -77,3 +77,32 @@ def test_overall_timeout_per_request():
         logic.check_all(["https://a.test"], transport=httpx.MockTransport(stuck), timeout=0.2)
     )
     assert results["https://a.test"].detail == "Tempo esgotado"
+
+
+def redirecting(hits: list[str]):
+    """93.184.216.34 é da internet e manda para a rede interna; 192.168.0.10 manda para /entrar."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        hits.append(str(request.url))
+        if request.url.host == "93.184.216.34":
+            return httpx.Response(302, headers={"Location": "http://192.168.0.1/reiniciar"})
+        if request.url.path == "/":
+            return httpx.Response(307, headers={"Location": "/entrar"})
+        return httpx.Response(200)
+
+    return respond
+
+
+def test_redirect_from_the_internet_to_the_internal_network_is_not_followed():
+    hits: list[str] = []
+    urls = ["http://93.184.216.34/", "http://192.168.0.10/"]
+    found = asyncio.run(logic.check_all(urls, transport=httpx.MockTransport(redirecting(hits))))
+    outside, inside = found[urls[0]], found[urls[1]]
+    assert (outside.ok, outside.status) == (False, None)
+    assert outside.detail.startswith("Redirecionamento recusado")
+    assert (inside.ok, inside.status) == (True, 200)  # quem a pessoa escolheu segue como antes
+    assert sorted(hits) == [
+        "http://192.168.0.10/",
+        "http://192.168.0.10/entrar",
+        "http://93.184.216.34/",
+    ]
