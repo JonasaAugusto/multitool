@@ -3,11 +3,14 @@
 ``prepare_digest`` monta os pedidos, ``Request.preview`` mostra o que vai sair e ``digest`` envia.
 Cada resposta fica no próprio ``Request`` assim que chega: depois de erro ou cancelamento,
 ``assemble`` entrega o que já veio, e outro ``digest`` com o mesmo pedido só pede o que falta.
+``dump`` e ``load`` levam as respostas a um arquivo e de volta.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -32,6 +35,7 @@ from .proof import (
 
 MAX_POINTS = 60  # por parte
 NOT_ASKED = "ainda não foi pedida"
+_FORMAT = 1  # do andamento salvo; mude se a divisão ou a leitura da resposta mudar
 _KINDS = tuple(key for key, _ in SECTIONS)
 
 _SYSTEM = """Você resume documentos em português do Brasil, um pedaço por vez.
@@ -283,3 +287,57 @@ def _part(part: Part, reply: Reply, document: Document) -> PartDigest:
 
 def _kind(kind: str) -> str:
     return kind if kind in _KINDS else _KINDS[0]
+
+
+# -- andamento -----------------------------------------------------------------
+def dump(request: Request) -> str:
+    """JSON com as respostas recebidas, para retomar depois. Contém trechos sem máscara."""
+    replies = {
+        str(number): [r.title, r.summary, list(r.points), _numbers(r.usage), r.model]
+        for number, r in request.replies.items()
+    }
+    saved = {"id": _fingerprint(request), "refused": _numbers(request.refused), "replies": replies}
+    return json.dumps(saved, ensure_ascii=False)
+
+
+def load(request: Request, saved: str) -> int:
+    """Devolve ao pedido as respostas de ``dump`` e diz quantas são.
+
+    Só serve para o mesmo documento e foco, dividido igual. As citações são conferidas de novo.
+    """
+    try:
+        data = json.loads(saved)
+        same = data["id"] == _fingerprint(request)
+        replies = {}
+        for number, (title, summary, points, usage, model) in data["replies"].items():
+            if not 1 <= int(number) <= len(request.parts) or not isinstance(points, list):
+                raise ValueError
+            texts = as_text(title), as_text(summary)
+            replies[int(number)] = Reply(*texts, tuple(points), _usage(usage), as_text(model))
+        refused = _usage(data["refused"])
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        raise SummaryError("O andamento salvo não pôde ser lido.") from None
+    if not same:
+        raise SummaryError("O andamento salvo é de outro documento ou de outro foco.")
+    request.replies.update(replies)
+    request.refused += refused
+    return len(replies)
+
+
+def _fingerprint(request: Request) -> str:
+    blocks = [
+        [(piece.page, request.outgoing.restore(piece.outgoing.text)) for piece in part.block.pieces]
+        for part in request.parts
+    ]
+    data = json.dumps([_FORMAT, request.focus, blocks])
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def _numbers(usage: Usage) -> list[int]:
+    return [usage.input_tokens, usage.output_tokens, usage.total_tokens]
+
+
+def _usage(values: Any) -> Usage:
+    if not isinstance(values, list) or len(values) != 3 or any(type(v) is not int for v in values):
+        raise ValueError
+    return Usage(*values)

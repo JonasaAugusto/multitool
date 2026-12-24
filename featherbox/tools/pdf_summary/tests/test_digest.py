@@ -245,3 +245,42 @@ def test_bad_input_sends_nothing(five):
     with pytest.raises(SummaryError, match="inexistente"):
         run(client, five, only=[9])
     assert client.calls == []
+
+
+def test_saved_replies_are_not_paid_again(five, monkeypatch):
+    client = Scripted(lambda text: "ruim" if pages_in(text) == [5] else honest(text))
+    before = run(client, five)
+    saved = digest.dump(five)
+    request = digest.prepare_digest(make_document(*FACTS))
+    assert digest.load(request, saved) == 4 and request.pending == (5,)
+    after = digest.assemble(request)
+    assert after.parts == before.parts and after.usage == before.usage
+    client = Scripted(honest)
+    assert run(client, request).complete and len(client.calls) == 1
+
+
+def test_saved_replies_of_another_document_are_refused(five):
+    run(Scripted(honest), five)
+    saved = digest.dump(five)
+    others = (
+        digest.prepare_digest(make_document(*FACTS[:4], "Outra cláusula.")),
+        digest.prepare_digest(make_document(*FACTS), "prazos"),
+    )
+    for request in others:
+        with pytest.raises(SummaryError, match="outro documento"):
+            digest.load(request, saved)
+        assert request.replies == {}
+    broken = json.loads(saved)
+    broken["replies"]["1"][3] = ["x"]
+    for text in ("", "[]", "{}", "não", json.dumps(broken)):
+        with pytest.raises(SummaryError, match="não pôde ser lido"):
+            digest.load(digest.prepare_digest(make_document(*FACTS)), text)
+
+
+def test_changed_quote_in_the_saved_file_is_not_trusted(five):
+    run(Scripted(honest), five)
+    saved = digest.dump(five).replace(FACTS[0], "A cláusula 1 não fixa prazo nenhum.")
+    request = digest.prepare_digest(make_document(*FACTS))
+    digest.load(request, saved)
+    first, second, *_ = digest.assemble(request).parts
+    assert not first.points[0].proven and second.points[0].proven
