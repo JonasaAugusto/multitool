@@ -1,7 +1,9 @@
 import asyncio
+import json
 
 import pytest
 
+from .. import ui
 from .test_logic import EMAIL, REPLY
 
 
@@ -88,3 +90,145 @@ def test_page_errors_keep_previous_output(page, fake_deepseek, wait, status, rep
     wait(page.ai.send_now())
     assert expected in page.ai.status.text()
     assert page.output.toPlainText() == "anterior" and page.ai.run_button.isEnabled()
+
+
+# -- ciclos e versões ----------------------------------------------------------
+def answer(prompt, questions=()):
+    return json.dumps({"prompt": prompt, "melhorias": ["x"], "perguntas": list(questions)})
+
+
+@pytest.fixture
+def cycle(page, fake_deepseek, wait):
+    """Um ciclo completo: com ``adjustment``, ajusta; sem ele, cria."""
+
+    def go(prompt, adjustment=None, questions=()):
+        fake_deepseek.reply = answer(prompt, questions)
+        if adjustment is None:
+            page.request.setPlainText("quero um prompt")
+            page.improve()
+        else:
+            page.adjustment.setPlainText(adjustment)
+            page.adjust_button.click()
+        wait(page.ai.send_now())
+
+    return go
+
+
+def prompts(page):
+    return [version.prompt for version in page.history.items]
+
+
+def test_each_adjustment_is_one_request_with_its_own_preview(page, cycle, fake_deepseek, wait):
+    cycle("Um.")
+    fake_deepseek.reply = answer("Dois.")
+    page.adjustment.setPlainText(f"assine com {EMAIL}")
+    page.adjust_button.click()
+    assert len(fake_deepseek.requests) == 1  # só a criação: o ajuste ainda espera o clique
+    shown = [page.ai.instructions.toPlainText(), page.ai.preview.toPlainText()]
+    assert "\nUm.\n" in shown[1] and "[[EMAIL-" in shown[1] and EMAIL not in shown[1]
+    wait(page.ai.send_now())
+    assert [m["content"] for m in fake_deepseek.requests[1]["messages"]] == shown
+    assert len(fake_deepseek.requests) == 2 and prompts(page) == ["Um.", "Dois."]
+    assert page.history.get(2).request == f"assine com {EMAIL}"
+    assert page.adjustment.toPlainText() == "" and "2 tokens em 2 respostas" in page.total.text()
+
+
+def test_going_back_sends_nothing_and_keeps_the_newer_ones(page, cycle, fake_deepseek):
+    cycle("Um.")
+    cycle("Dois.", "a")
+    page.versions.setCurrentRow(0)
+    assert page.output.toPlainText() == "Um." and prompts(page) == ["Um.", "Dois."]
+    page.versions.setCurrentRow(1)
+    assert page.output.toPlainText() == "Dois." and len(fake_deepseek.requests) == 2
+    page.versions.setCurrentRow(0)
+    cycle("Três.", "b")
+    assert "\nUm.\n" in fake_deepseek.requests[2]["messages"][1]["content"]
+    assert prompts(page) == ["Um.", "Dois.", "Três."]
+
+
+def test_hand_edit_becomes_a_version_before_switching_or_adjusting(page, cycle, fake_deepseek):
+    cycle("Um.")
+    cycle("Dois.", "a")
+    page.output.setPlainText("Dois, editado.")
+    page.versions.setCurrentRow(0)
+    assert page.output.toPlainText() == "Um."
+    assert prompts(page) == ["Um.", "Dois.", "Dois, editado."]
+    page.output.setPlainText("Um, editado.")
+    cycle("Fim.", "b")
+    assert "\nUm, editado.\n" in fake_deepseek.requests[2]["messages"][1]["content"]
+    assert prompts(page)[3:] == ["Um, editado.", "Fim."]
+    assert page.history.get(4).origin == "edição" and page.versions.count() == 5
+
+
+def test_own_prompt_can_be_adjusted_without_creating_one(page, cycle):
+    page.output.setPlainText("Meu prompt.")
+    cycle("Meu prompt curto.", "mais curto")
+    assert prompts(page) == ["Meu prompt.", "Meu prompt curto."]
+
+
+def test_answers_go_along_and_come_back_after_an_error(page, cycle, fake_deepseek, wait):
+    cycle("Um.", questions=["Qual o tom?", "Para quem?"])
+    page.questions.fields["Qual o tom?"].setText("formal")
+    fake_deepseek.status = 500
+    page.adjust()
+    wait(page.ai.send_now())
+    assert page.ai.status.property("level") == "error" and page.adjust_button.isEnabled()
+    assert prompts(page) == ["Um."] and page.output.toPlainText() == "Um."
+    assert page.questions.fields["Qual o tom?"].text() == "formal"
+    sent = len(fake_deepseek.requests)
+    fake_deepseek.status = 200
+    cycle("Dois.", "")
+    text = fake_deepseek.requests[-1]["messages"][1]["content"]
+    assert "Pergunta: Qual o tom?\nResposta: formal" in text and "Para quem?" not in text
+    assert len(fake_deepseek.requests) == sent + 1 and page.questions.isHidden()
+
+
+def test_same_prompt_back_creates_no_version(page, cycle):
+    cycle("Um.")
+    cycle("Um.", "revise")
+    assert prompts(page) == ["Um."] and "Nada mudou" in page.ai.status.text()
+    assert page.adjustment.toPlainText() == "revise"
+
+
+def test_lost_placeholder_is_shown_with_its_version(page, cycle):
+    cycle("Escreva para [público-alvo].")
+    assert page.alerts.isHidden() and "[público-alvo]" in page.notes.text()
+    cycle("Escreva para alguém.", "mude o tom")
+    assert "[público-alvo]" in page.alerts.text() and not page.alerts.isHidden()
+    page.versions.setCurrentRow(0)
+    assert page.alerts.isHidden()
+
+
+def test_oldest_version_leaves_the_list(page, cycle):
+    cycle("0")
+    for number in range(1, 31):
+        page.output.setPlainText(str(number))
+        page._keep_edit()
+    assert page.versions.count() == 30 and "saíram: 1" in page.dropped.text()
+    page.output.setPlainText("editado")
+    page.versions.setCurrentRow(0)  # a mais antiga: escolhida, não pode ser a que sai
+    assert page.output.toPlainText() == "1" and page.versions.currentRow() == 0
+    assert prompts(page)[0] == "1" and prompts(page)[-1] == "editado"
+
+
+def test_cancelling_keeps_everything(page, cycle, fake_deepseek, wait):
+    cycle("Um.")
+    page.adjustment.setPlainText("mais curto")
+    page.adjust()
+    task = page.ai.send_now()
+    page.ai.cancel_button.click()
+    wait(task)
+    assert prompts(page) == ["Um."] and page.adjustment.toPlainText() == "mais curto"
+    assert page.adjust_button.isEnabled()
+
+
+def test_starting_over_asks_first(page, cycle, monkeypatch):
+    asked = []
+    monkeypatch.setattr(ui, "confirm", lambda *args: asked.append(args) or len(asked) > 1)
+    cycle("Um.")
+    page.restart_button.click()
+    assert prompts(page) == ["Um."] and page.output.toPlainText() == "Um."
+    page.restart_button.click()
+    assert prompts(page) == [] and page.output.toPlainText() == "" and len(asked) == 2
+    page.restart_button.click()
+    assert len(asked) == 2 and page.versions_card.isHidden() and "1 token" in page.total.text()
