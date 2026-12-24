@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageOps, ImageSequence, UnidentifiedImageError
 
+from featherbox.core.images import FORMATS, HINT
 from featherbox.tools.ocr.layout import Item
 
 MODELS = ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx")
@@ -88,7 +89,7 @@ def load_engine() -> Callable[[np.ndarray], list[Item]]:
 def load_pages(source: Path) -> list[Image.Image]:
     """RGB, orientação do EXIF aplicada, transparência sobre branco. TIFF pode ter páginas."""
     try:
-        with Image.open(source) as image:
+        with Image.open(source, formats=FORMATS) as image:
             frames = []
             count = getattr(image, "n_frames", 1) if image.format == "TIFF" else 1
             if count > _MAX_PAGES:
@@ -101,7 +102,7 @@ def load_pages(source: Path) -> list[Image.Image]:
     except Image.DecompressionBombError as error:
         raise OcrError(f"{source.name}: imagem grande demais para processar.") from error
     except (UnidentifiedImageError, OSError, SyntaxError, ValueError) as error:
-        raise OcrError(f"{source.name}: imagem corrompida ou não suportada.") from error
+        raise OcrError(f"{source.name}: imagem corrompida ou não suportada. {HINT}") from error
 
 
 def _normalize(frame: Image.Image) -> Image.Image:
