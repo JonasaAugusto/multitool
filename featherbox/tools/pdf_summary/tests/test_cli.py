@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from featherbox_kit import cli_ai
 from featherbox_kit.ai import Usage
 
 from .. import cli, digest, logic, pages, spending
@@ -34,9 +35,15 @@ def source(tmp_path):
     return str(file)
 
 
-class Terminal(io.StringIO):
-    def isatty(self):
-        return True
+@pytest.fixture
+def answers(monkeypatch):
+    """Alguém no terminal, que digita isto."""
+
+    def set_answers(text):
+        monkeypatch.setattr(cli_ai, "someone_is_there", lambda: True)
+        monkeypatch.setattr(sys, "stdin", io.StringIO(text))
+
+    return set_answers
 
 
 def sent_texts(client):
@@ -195,18 +202,18 @@ def test_nothing_leaves_without_a_terminal_or_sim(source, client, capsys):
 
 
 @pytest.mark.parametrize("answer", ["", "\n", "n\n", "talvez\n"])
-def test_only_a_clear_yes_sends(source, client, monkeypatch, capsys, answer):
-    monkeypatch.setattr(sys, "stdin", Terminal(answer))
+def test_only_a_clear_yes_sends(source, client, answers, capsys, answer):
+    answers(answer)
     assert cli.main([source], client) == 1
     assert "não confirmado" in capsys.readouterr().err and not client.calls
 
 
 @pytest.mark.parametrize("options", [[], ["--sem-mascara"]])
-def test_confirmed_text_is_what_leaves(tmp_path, client, monkeypatch, capsys, options):
+def test_confirmed_text_is_what_leaves(tmp_path, client, answers, capsys, options):
     file = tmp_path / "a.txt"
     secret = "Abc" + "12345!"
     file.write_text(f"Contato ana@exemplo.com.br, senha: {secret} \x1b[8mfim", "utf-8")
-    monkeypatch.setattr(sys, "stdin", Terminal("s\n"))
+    answers("s\n")
     assert cli.main([str(file), *options], client) == 0
     err = capsys.readouterr().err
     (sent,) = sent_texts(client)
@@ -290,14 +297,14 @@ def joining(text):
     return json.dumps({"titulo": "Contrato", "resumo": "Tudo junto.", "pontos": []})
 
 
-def test_joining_is_one_more_confirmed_request(five, source, monkeypatch, capsys):
+def test_joining_is_one_more_confirmed_request(five, source, answers, capsys):
     client = Scripted(joining)
-    monkeypatch.setattr(sys, "stdin", Terminal("s\nn\n"))
+    answers("s\nn\n")
     assert cli.main([source, "--juntar"], client) == 0
     out, err = capsys.readouterr()
     assert len(client.calls) == 5 and err.count("Enviar à DeepSeek?") == 2
     assert "não foram juntadas" in err and "Resumo único" not in out and out.count("## Pág") == 5
-    monkeypatch.setattr(sys, "stdin", Terminal("s\ns\n"))
+    answers("s\ns\n")
     assert cli.main([source, "--juntar"], client) == 0
     out, err = capsys.readouterr()
     assert len(client.calls) == 11 and "## Resumo único" in out

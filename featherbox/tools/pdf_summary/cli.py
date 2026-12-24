@@ -17,9 +17,12 @@ import httpx
 from featherbox_kit import cli, net
 from featherbox_kit.ai import AIClient, AIError, AIResponseError
 from featherbox_kit.cli_ai import (
+    SendingRefused,
     add_ai,
+    add_confirmation,
     add_preview,
     client_or_env,
+    confirm_sending,
     deepseek_client,
     show_sending,
     show_usage,
@@ -81,13 +84,9 @@ def _parser() -> argparse.ArgumentParser:
         help="guarda cada parte do resumo assim que chega e, na próxima vez, só pede o que falta; "
         "o arquivo contém trechos do documento sem máscara",
     )
-    parser.add_argument(
-        "--sim",
-        action="store_true",
-        help="envia sem mostrar a prévia nem perguntar; para uso em scripts",
-    )
     add_ai(parser, "o texto extraído, o foco e a pergunta")
     add_preview(parser)
+    add_confirmation(parser)
     cli.add_output(parser)
     return parser
 
@@ -106,31 +105,13 @@ def _warn(warnings: Iterable[str]) -> None:
         _say(f"Aviso: {warning}")
 
 
-class _Refused(logic.SummaryError):
-    """A pessoa não confirmou o envio."""
-
-
 def _confirm(args: argparse.Namespace, sending: Sending) -> None:
-    """Mostra no stderr tudo o que vai sair e só volta se a pessoa disser sim."""
+    """Mostra no stderr tudo o que vai sair, com o custo máximo; só volta se a pessoa disser sim."""
     cost = highest_cost(sending, _model(args))
-    count = "1 pedido" if sending.requests == 1 else f"{sending.requests} pedidos"
     if args.sim:
+        count = "1 pedido" if sending.requests == 1 else f"{sending.requests} pedidos"
         _say(f"Enviando {count}. {cost}")
-        return
-    if not sys.stdin.isatty():
-        raise _Refused(
-            "não há quem confirme o envio, e nada foi enviado. Confira com --ver-envio e use --sim."
-        )
-    masked = ", ".join(f"{kind} {number}" for kind, number in sending.masked.items()) or "nenhum"
-    _say(
-        f"Instruções que serão enviadas:\n{sending.instructions}\n\n"
-        f"Texto que será enviado:\n{sending.text}\n\n"
-        f"Mascarados: {masked}. Nomes de pessoas e endereços não são reconhecidos: confira.\n"
-        f"{count}, com cerca de {sending.tokens} tokens de entrada. {cost}"
-    )
-    print("Enviar à DeepSeek? [s/N] ", end="", file=sys.stderr, flush=True)
-    if sys.stdin.readline().strip().lower() not in ("s", "sim"):
-        raise _Refused("envio não confirmado; nada foi enviado.")
+    confirm_sending(sending, yes=args.sim, note=cost)
 
 
 def _follow[T](work: Callable[..., T], stage: str) -> T:
@@ -229,7 +210,7 @@ def _join(
         request = merge.prepare_merge(result)
         _confirm(args, request.preview())
         merged = asyncio.run(merge.merge(Limited(client), args.modelo, request))
-    except _Refused as error:
+    except SendingRefused as error:
         _say(f"Aviso: as partes não foram juntadas: {error}")
         return None, False
     except (logic.SummaryError, AIError) as error:
