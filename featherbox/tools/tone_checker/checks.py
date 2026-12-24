@@ -144,19 +144,27 @@ _TIMES = {
     "fim do mês": "(?:fim|final) do m[êe]s",
     "dias úteis": "dias? [úu]t(?:il|eis)",
 }
-_WHEN = r"(?:o |a |as |às |ao |dia |de )*(?:\d|" + "|".join(_TIMES.values()) + ")"
+_WHEN = r"(?:o |a |as |às |ao |dia |de )*(?:\d\w*|" + "|".join(_TIMES.values()) + ")"
 _TERMS = {
     "até (prazo)": rf"at[ée] {_WHEN}",
-    "antes de": rf"antes d[aeo]s? ?{_WHEN}",
-    "depois de": rf"(?:depois|ap[óo]s) (?:d[aeo]s? )?(?!amanh){_WHEN}",
+    "antes de": "antes d[aeo]s?",
+    "depois de": r"(?:depois|ap[óo]s) (?:d[aeo]s? )?(?!amanh)\w+",
     "a partir de": "a partir d[aeo]",
-    "se / caso": r"(?:(?<![^\n])|(?<=[.,;:!?(] )|(?<=\be )|(?<=\bmas )|(?<=\bs[óo] ))(?:se|caso)",
+    "se / caso": r"(?:(?<![^\n])|(?<=[.,;:!?(] )|(?<=\be )|(?<=\bmas )|(?<=\bs[óo] ))(?:se|caso)"
+    r"|se (?:eu|voc[êe]s?|el[ea]s?|a gente|n[óo]s|for|houver|tiver|inclu[ií]\w*)",
     "exceto": "exceto|salvo|a n[ãa]o ser",
     "desde que": "desde que|contanto que",
     "a menos que": "a menos que",
     "somente": "somente|exclusivamente",
     "mínimo": r"m[íi]nim[oa]",
     "máximo": r"m[áa]xim[oa]",
+    "maior": "maior(?:es)?",
+    "menor": "menor(?:es)?",
+    "por dia": "(?:por|ao) dia|di[áa]ri[oa]s?",
+    "por mês": "(?:por|ao) m[êe]s|mensa(?:l|is)",
+    "por ano": "(?:por|ao) ano|anua(?:l|is)",
+    "por minha conta": "por (?:minha|nossa) conta",
+    "por sua conta": "por (?:sua|tua) conta",
     "metade": "metade",
     "dobro": "dobro",
     "multa": "multas?",
