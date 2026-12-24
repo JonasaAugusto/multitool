@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -176,7 +177,8 @@ def test_suggestion_is_checked_with_the_examples(files, capsys):
     assert cli.main(args, client) == 0
     out, err = capsys.readouterr()
     assert "Deveria casar e não casou: “12”" in out and "RECUSADA" in out and "1 de 4" in err
-    assert "345" not in client.calls[0][0][1]["content"]
+    sent = re.sub(r"trecho-[0-9a-f]+", "", client.calls[0][0][1]["content"])  # marca sorteada
+    assert "345" not in sent and r"\d+\n" in sent
 
 
 def test_bad_examples_are_refused_before_sending(source, client, files):
