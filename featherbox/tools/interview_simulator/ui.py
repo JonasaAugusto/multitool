@@ -29,6 +29,7 @@ from featherbox_kit.qt.ai_panel import AIPanel
 from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row, subtitle
 
 from . import history, logic
+from .voice_panel import SpokenText, VoicePanel
 
 _log = logging.getLogger(__name__)
 
@@ -256,7 +257,12 @@ class InterviewPage(ToolPage):
         self.saved_id: str | None = None  # a entrevista da tela, se já foi guardada
         self.body.addWidget(self._build_setup())
         self.body.addWidget(self._build_chat())
+        self.voice = VoicePanel(ctx)
+        self.spoken = SpokenText(self.answer)
+        self.body.addWidget(self.voice)
         self.body.addWidget(self._build_sending())
+        self.voice.text_ready.connect(self._spoken)
+        self.voice.busy_changed.connect(self._voice_changed)
         self.history = HistoryCard(ctx)
         self.history.removed.connect(self._saved_removed)
         self.body.addWidget(self.history)
@@ -300,6 +306,7 @@ class InterviewPage(ToolPage):
         self.ai = AIPanel(self.ctx, PRIVACY, "Iniciar entrevista", maskable=True)
         self.ai.run_button.clicked.connect(self._start_or_answer)
         self.ai.cancel_button.clicked.connect(self._refresh)
+        self.ai.send_button.clicked.connect(self._refresh)  # já trava a voz e os campos
         for field in (self.theme, self.context, self.answer):
             field.textChanged.connect(self.ai.withdraw)
         self.finish_button = button("Encerrar e avaliar")
@@ -324,7 +331,11 @@ class InterviewPage(ToolPage):
         if isinstance(params.get("contexto"), str):
             self.context.setPlainText(params["contexto"])
 
+    def on_show(self) -> None:
+        self.voice.reload()
+
     def shutdown(self) -> None:
+        self.voice.shutdown()  # primeiro: desliga o microfone
         self.ai.shutdown()
         self._unsubscribe()
         if problem := self._save():
@@ -358,7 +369,7 @@ class InterviewPage(ToolPage):
 
     def send(self) -> None:
         interview = self.interview
-        if interview is None or self._busy():
+        if interview is None or self._busy() or self.voice.busy:
             return
         try:
             answer = interview.check_answer(self.answer.toPlainText())
@@ -374,6 +385,7 @@ class InterviewPage(ToolPage):
             self._append("Entrevistador", turn.question)
             self.scores.show_result("Notas da sua última resposta", turn)
             self.answer.clear()
+            self.voice.cancel()  # um som que não virou texto era desta resposta
 
         self._propose(
             request, lambda: interview.answer(self.ctx.ai, self.ctx.ai_model, answer), done
@@ -381,7 +393,7 @@ class InterviewPage(ToolPage):
 
     def finish(self) -> None:
         interview = self.interview
-        if interview is None or self._busy():
+        if interview is None or self._busy() or self.voice.busy:
             return
         try:
             request = interview.finish_request()
@@ -400,12 +412,14 @@ class InterviewPage(ToolPage):
             self._append("Avaliação final", logic.render_summary(summary))
             self.scores.show_result("Notas da entrevista inteira", summary)
             self.summary = summary
+            self.voice.cancel()
             self.ai.status.show_message("Entrevista encerrada.", "ok")
             self._save_and_show()
 
         self._propose(request, lambda: interview.finish(self.ctx.ai, self.ctx.ai_model), done)
 
     def new_interview(self) -> None:
+        self.voice.stop()  # o microfone não fica ligado durante a pergunta
         if not self._has_unsent_answer() or dialogs.confirm(
             self,
             "Nova entrevista",
@@ -419,6 +433,7 @@ class InterviewPage(ToolPage):
         if not self._save_and_show():
             return  # a conversa fica na tela; desmarcar a opção libera o descarte
         self.ai.cancel()  # a resposta de uma conversa descartada é ignorada
+        self.voice.cancel()
         self.interview = self.summary = self.saved_id = None
         self.keep.setChecked(False)  # a escolha não passa para a próxima entrevista
         self.transcript.clear()
@@ -427,6 +442,20 @@ class InterviewPage(ToolPage):
         self.ai.status.clear()
         self.ai.show_usage(None)
         self._refresh()
+
+    # -- voz ------------------------------------------------------------------
+    def _voice_changed(self, busy: bool) -> None:
+        if busy:
+            self.ai.withdraw()  # a resposta vai mudar
+        self._refresh()
+
+    def _spoken(self, text: str, replace: bool) -> None:
+        """A fala entra na resposta e a prévia abre. Enviar continua sendo um clique."""
+        if self.interview is None or self.interview.finished:
+            return
+        self.spoken.put(text, replace=replace)
+        self._refresh()  # antes da prévia
+        self.send()
 
     # -- guardar --------------------------------------------------------------
     def _save(self) -> str:
@@ -470,7 +499,7 @@ class InterviewPage(ToolPage):
 
     def _has_unsent_answer(self) -> bool:
         talking = self.interview is not None and not self.interview.finished
-        return talking and bool(self.answer.toPlainText().strip())
+        return talking and (bool(self.answer.toPlainText().strip()) or self.voice.holding)
 
     def _refuse(self, error: logic.InputError) -> None:
         self.ai.withdraw()
@@ -519,11 +548,15 @@ class InterviewPage(ToolPage):
         self.answer.setVisible(talking)
         self.answer.setReadOnly(busy)
         self.ai.run_button.setText("Iniciar entrevista" if interview is None else "Enviar resposta")
-        self.ai.run_button.setEnabled(not busy and (interview is None or talking))
+        speaking = self.voice.busy
+        self.voice.set_available(talking, talking and not busy, self.spoken.exists)
+        self.ai.run_button.setEnabled(not busy and not speaking and (interview is None or talking))
         self.ai.run_button.setVisible(interview is None or talking)
         self.ai.mask_box.setVisible(interview is None)  # vale para a entrevista inteira
         self.finish_button.setVisible(interview is not None)
-        self.finish_button.setEnabled(talking and not busy and interview.answers > 0)
+        self.finish_button.setEnabled(
+            talking and not busy and not speaking and interview.answers > 0
+        )
         self.reset_button.setVisible(interview is not None)
         self.keep.setVisible(interview is not None)
         self.keep_note.setVisible(interview is not None)
