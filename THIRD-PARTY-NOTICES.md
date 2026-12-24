@@ -173,7 +173,7 @@ terceiros, quem converteu só mudou o formato do arquivo.
 
 | Modelo | Autor | Licença dos pesos | Origem e revisão | Usado por |
 |---|---|---|---|---|
-| Whisper large-v3 | OpenAI | MIT no [repositório do autor](https://github.com/openai/whisper); a página da OpenAI no Hugging Face indica Apache-2.0 | conversão de terceiro para CTranslate2: [Systran/faster-whisper-large-v3](https://huggingface.co/Systran/faster-whisper-large-v3/tree/edaa852ec7e145841d8ffdb056a99866b5f0a478) @ `edaa852e` | transcricao |
+| Whisper large-v3 | OpenAI | MIT no [repositório do autor](https://github.com/openai/whisper); a página da OpenAI no Hugging Face indica Apache-2.0 | conversão de terceiro para CTranslate2: [Systran/faster-whisper-large-v3](https://huggingface.co/Systran/faster-whisper-large-v3/tree/edaa852ec7e145841d8ffdb056a99866b5f0a478) @ `edaa852e` | transcricao, ata_reuniao, interview_simulator |
 | multilingual-e5-small | Liang Wang e outros (intfloat) | MIT | do autor: [intfloat/multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3) @ `614241f6` | busca inteligente |
 | Real-ESRGAN `realesr-general-x4v3` | Xintao Wang ([Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)) | BSD-3-Clause | conversão de terceiro para ONNX: [Heliosoph/realesrgan-onnx](https://huggingface.co/Heliosoph/realesrgan-onnx/tree/488e5dda07333179f229a6205d92135eea4c25e9) @ `488e5dda` | ampliar_imagem |
 | Real-ESRGAN `RealESRGAN_x4plus` | Xintao Wang ([Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)) | BSD-3-Clause | conversão de terceiro para ONNX: [SceneWorks/real-esrgan-onnx](https://huggingface.co/SceneWorks/real-esrgan-onnx/tree/09f741bac80a246b407da3ee902bf5f3291b602f) @ `09f741ba` | ampliar_imagem |
@@ -187,6 +187,15 @@ também a do conjunto de treino, o [DUTS](http://saliencydetection.net/duts/). A
 indica uma licença e reserva os direitos sobre as anotações. O rembg aponta o repositório do autor
 como fonte, mas a igualdade entre os pesos convertidos e os originais não foi conferida.
 
+## Vocabulários baixados a pedido do usuário
+
+Servem só para contar tokens. Também não acompanham o app.
+
+| Vocabulário | Autor | Licença | Origem e revisão | Usado por |
+|---|---|---|---|---|
+| DeepSeek V4 (`tokenizer.json`) | DeepSeek | MIT | do autor: [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/1589ebaad349c28fa53ee02584ff0b48c1728522) @ `1589ebaa` | tokens_custo |
+| o200k_base (`tokenizer.json`) | OpenAI ([tiktoken](https://github.com/openai/tiktoken)) | MIT | conversão de terceiro: [Xenova/gpt-4o](https://huggingface.co/Xenova/gpt-4o/tree/7956d98f2a83b2751a98ea7136fdf7fe6cf54e69) @ `7956d98f` | tokens_custo |
+
 ## O que não é distribuído
 
 - Bibliotecas **NVIDIA**: a `cudnn64_9.dll` presente no wheel do CTranslate2 e qualquer outra são
@@ -194,6 +203,6 @@ como fonte, mas a igualdade entre os pesos convertidos e os originais não foi c
 - **FFmpeg**: a DLL (LGPL) embutida no OpenCV é excluída. Para áudio e vídeo o app chama o ffmpeg
   que o próprio usuário instalou; ele não acompanha o app.
 - Teclado virtual do Qt (GPL) e as fontes de exemplo do ReportLab.
-- Modelos da seção anterior: são baixados pelo usuário e não acompanham o app.
+- Modelos e vocabulários das seções anteriores: são baixados pelo usuário.
 
 PySide6-Fluent-Widgets (GPLv3) e PyMuPDF (AGPL) não são usados.
