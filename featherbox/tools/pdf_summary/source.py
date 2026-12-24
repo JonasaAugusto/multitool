@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import codecs
+import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,7 @@ from . import logic, pages
 from .logic import SummaryError
 
 _KINDS = {".pdf": "application/pdf", ".html": "text/html", ".htm": "text/html"}
+_ITEM = re.compile(r"([0-9]{1,6})(?:\s*(?:-|a)\s*([0-9]{1,6}))?")
 
 
 @dataclass(frozen=True)
@@ -74,3 +76,18 @@ def read_download(
         cancel=cancel,
         on_progress=on_progress,
     )
+
+
+def page_numbers(text: str) -> tuple[int, ...]:
+    """ "3, 10-14" vira 3, 10, 11, 12, 13 e 14."""
+    found: set[int] = set()
+    for item in filter(None, map(str.strip, text.split(","))):
+        match = _ITEM.fullmatch(item)
+        first = int(match[1]) if match else 0
+        last = int(match[2] or first) if match else 0
+        if not 1 <= first <= last <= pages.MAX_PAGES:
+            raise SummaryError(f"Não entendi as páginas “{item[:20]}”. Escreva assim: 3, 10-14.")
+        found.update(range(first, last + 1))
+    if not found:
+        raise SummaryError("Diga quais páginas, assim: 3, 10-14.")
+    return tuple(sorted(found))

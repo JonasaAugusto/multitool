@@ -6,7 +6,7 @@ import time
 from dataclasses import replace
 
 import pytest
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import Qt, QUrl
 
 from featherbox.ui import dialogs
 from featherbox_kit.ai import Usage
@@ -535,3 +535,70 @@ def test_complete_summary_warns_before_paying_again(make_standalone, until, five
     preview(page, until)
     assert "cobra tudo outra vez" in page.digest.panel.summary.text()
     assert "5 pedidos" in page.digest.panel.summary.text()
+
+
+def ask(page, until, question, scope=0):
+    card = page.questions
+    card.question.setText(question)
+    card.scope.setCurrentIndex(scope)
+    card.panel.run_button.click()
+    until(lambda: not card._preparing)
+    return card
+
+
+def answered(text):
+    page = 2 if "cláusula 2 " in text else 1
+    quote = FACTS[page - 1]
+    good = {"texto": "São 12 dias.", "citacoes": [{"pagina": page, "trecho": quote}]}
+    bad = {"texto": "Há multa.", "citacoes": []}
+    return json.dumps({"encontrado": True, "afirmacoes": [good, bad]})
+
+
+@pytest.mark.parametrize("masked", [True, False])
+def test_question_shows_the_pages_and_the_exact_text(make_standalone, until, masked):
+    page = make_standalone(Scripted(answered))
+    page.questions.set_document(make_document(*FACTS, "Contato: ana@exemplo.com.br, sem prazo."))
+    page.questions.panel.mask_box.setChecked(masked)
+    card = ask(page, until, "Qual o contato e a cláusula 2?", scope=1)
+    client = page.ctx.ai
+    summary, shown = card.panel.summary.text(), card.panel.preview.toPlainText()
+    assert "Vai para a IA: páginas 1 a 6." in summary and "Custo máximo estimado" in summary
+    assert ("ana@exemplo.com.br" in shown) == (not masked) and not client.calls
+    card.panel.send_button.click()
+    until(lambda: card.answer is not None)
+    assert client.calls[0][1]["content"] == shown
+    text = card.output.toPlainText()
+    assert "• São 12 dias.\npágina 2: “" in text and "Sem prova: Há multa." in text
+    assert links(card.output) == [("citacao:0", "página 2")] and card.save_button.isEnabled()
+
+
+def test_question_picks_pages_and_enter_does_not_send(make_standalone, until, qtbot):
+    page = make_standalone(Scripted(answered))
+    filler = [f"Assunto diverso número {n} do anexo." for n in range(30)]
+    page.questions.set_document(make_document(*filler, "A rescisão exige aviso prévio."))
+    card = ask(page, until, "Como é a rescisão?")
+    assert "Vai para a IA: páginas 30 a 31." in card.panel.summary.text()
+    card.question.setText("Outra coisa")
+    assert card.panel.preview_box.isHidden()  # mudou a pergunta
+    qtbot.keyClick(card.question, Qt.Key.Key_Return)
+    assert card.panel.preview_box.isHidden() and not page.ctx.ai.calls
+    ask(page, until, "Zebra?")
+    assert "Nenhuma página" in card.panel.status.text()
+    card.pages.setText("2, 40")
+    ask(page, until, "Zebra?", scope=2)
+    assert "não tem a página 40" in card.panel.status.text() and not card.pages.isHidden()
+    card.pages.setText("2-3")
+    ask(page, until, "Zebra?", scope=2)
+    assert "páginas 2 a 3." in card.panel.summary.text() and not page.ctx.ai.calls
+
+
+def test_changing_the_input_while_preparing_drops_the_preview(make_standalone, until, five):
+    page = make_standalone(Scripted(honest))
+    card = page.digest
+    card.set_document(five)
+    card.panel.run_button.click()
+    assert "Preparando" in card.panel.status.text()
+    card.focus.setText("multas")
+    assert card.panel.status.text() == ""
+    until(lambda: not page.ctx._tasks)
+    assert card.panel.preview_box.isHidden() and card.panel.send_now() is None

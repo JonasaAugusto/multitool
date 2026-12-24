@@ -11,6 +11,7 @@ from .digest_ui import DigestCard
 from .page_view import PageView
 from .pages import Document
 from .proof import Citation
+from .question_ui import QuestionCard
 from .reading_ui import ReadingCard
 
 
@@ -19,10 +20,12 @@ class PdfSummaryPage(ToolPage):
         super().__init__(ctx, parent)
         self.reading = ReadingCard(ctx)
         self.digest = DigestCard(ctx)
+        self.questions = QuestionCard(ctx)
         self.reading.changed.connect(self._document_changed)
         self.viewer = PageView(ctx, self)
-        self.digest.output.opened.connect(self.show_page)
-        for card in (self.reading, self.digest):
+        for card in (self.digest, self.questions):
+            card.output.opened.connect(self.show_page)
+        for card in (self.reading, self.digest, self.questions):
             self.body.addWidget(card)
         self.body.addStretch(1)
 
@@ -39,7 +42,8 @@ class PdfSummaryPage(ToolPage):
     def _document_changed(self, document: Document | None) -> None:
         if document is None:
             self.viewer.forget()
-        self.digest.set_document(document)
+        for card in (self.digest, self.questions):
+            card.set_document(document)
 
     def show_page(self, citation: Citation) -> None:
         source = self.reading.source
@@ -52,6 +56,7 @@ class PdfSummaryPage(ToolPage):
     def shutdown(self) -> None:
         self.reading.shutdown()
         self.digest.shutdown()
+        self.questions.shutdown()
         self.viewer.forget()
 
 

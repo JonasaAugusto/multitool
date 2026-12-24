@@ -182,7 +182,8 @@ class DigestCard(AICard):
                 self.panel.show_usage(result.usage, result.model)
                 self._show_result()
                 if text:
-                    self.panel.status.show_message(f"{text} {result.warnings[-1]}", "warn")
+                    left = result.warnings[-1] if result.missing else ""
+                    self.panel.status.show_message(f"{text} {left}".strip(), "warn")
 
         self.ctx.run_async(asyncio.to_thread(parts.assemble, request), done, self._show_error)
 

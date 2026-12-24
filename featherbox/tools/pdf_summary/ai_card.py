@@ -40,6 +40,7 @@ class AICard(Card):
         self._stem = stem
         self._text = ""  # em Markdown, para copiar e salvar
         self._ticket = 0  # muda quando a prévia em preparo deixa de valer
+        self._preparing = False
         self.panel = AIPanel(ctx, PRIVACY, action, maskable=True)
         self.panel.run_button.clicked.connect(self.propose)
         self.panel.mask_changed.connect(self._withdraw)
@@ -76,6 +77,9 @@ class AICard(Card):
     def _withdraw(self) -> None:
         self._ticket += 1
         self.panel.withdraw()
+        if self._preparing:
+            self._preparing = False
+            self.panel.status.clear()
 
     # -- prévia ----------------------------------------------------------------------
     def _has_document(self) -> bool:
@@ -99,12 +103,15 @@ class AICard(Card):
 
         def done(ready: tuple[Any, Sending]) -> None:
             if ticket == self._ticket:
+                self._preparing = False
                 show(*ready)
 
         def failed(error: Exception) -> None:
             if ticket == self._ticket:
+                self._preparing = False
                 self._show_error(error)
 
+        self._preparing = True
         self.panel.status.show_message("Preparando a prévia…", "busy")
         self.ctx.run_async(asyncio.to_thread(work), done, failed)
 
