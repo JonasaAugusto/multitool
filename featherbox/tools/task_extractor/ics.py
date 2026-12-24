@@ -17,6 +17,11 @@ from . import logic
 from .logic import Task, TaskError, due_date
 
 FORMATS = {**logic.FORMATS, "ics": "Calendário (.ics)"}
+REIMPORT_NOTE = (
+    "Ao gerar de novo sem fechar a tela, cada tarefa mantém o identificador, mesmo editada. Nem "
+    "todo calendário atualiza o evento ao importar: alguns criam outro ou ignoram o arquivo. "
+    "Tarefa retirada daqui não é apagada de lá."
+)
 TIMEZONE = "America/Sao_Paulo"
 _LINE_BYTES = 75  # limite da norma, sem contar o CRLF
 _PRIORITIES = {"alta": 1, "média": 5, "baixa": 9}
@@ -25,6 +30,9 @@ _BREAKS = re.compile("\r\n|[\n\r\x0b\x0c\x85\u2028\u2029]")
 
 def to_ics(tasks: Sequence[Task], *, now: datetime) -> tuple[bytes, tuple[Task, ...]]:
     """O arquivo e as tarefas que ficaram fora dele, por não terem uma data que exista.
+
+    O mesmo UID com SEQUENCE maior ou, empatado, DTSTAMP mais novo é a versão atual do evento; se o
+    calendário a troca ou cria outro ao importar, é decisão dele.
 
     ``now`` precisa ter fuso. O prazo é um dia, sem hora nem fuso: não muda de data em lugar nenhum.
     """
@@ -46,11 +54,14 @@ def to_ics(tasks: Sequence[Task], *, now: datetime) -> tuple[bytes, tuple[Task, 
         if due is None:
             left_out.append(task)
             continue
-        key = _key(task)
-        seen[key] += 1
+        uid = task.uid or _content_uid(task)
+        seen[uid] += 1
+        if seen[uid] > 1:  # a mesma tarefa repetida na lista: a norma exige identificador único
+            uid += f"-{seen[uid]}"
         lines += [
             "BEGIN:VEVENT",
-            f"UID:{_uid(key, seen[key])}",
+            f"UID:{uid}@tarefas.invalid",  # ".invalid" nunca é o domínio de alguém
+            f"SEQUENCE:{task.revision}",
             f"DTSTAMP:{stamp}",
             f"DTSTART;VALUE=DATE:{due:%Y%m%d}",
             f"DTEND;VALUE=DATE:{due + timedelta(days=1):%Y%m%d}",
@@ -81,14 +92,10 @@ def report(tasks: Sequence[Task], left_out: Sequence[Task]) -> str:
     return text
 
 
-def _key(task: Task) -> str:
-    return repr((task.title, task.priority, task.due, task.owner, task.details, task.source))
-
-
-def _uid(key: str, number: int) -> str:
-    """Igual ao exportar de novo, para o calendário não duplicar; ".invalid" nunca é de alguém."""
-    digest = hashlib.sha256(f"{number}{key}".encode("utf-8", "replace")).hexdigest()
-    return f"{digest[:32]}@tarefas.invalid"
+def _content_uid(task: Task) -> str:
+    """Para tarefa criada fora de ``logic``, sem identidade: igual só enquanto ela não muda."""
+    key = repr((task.title, task.priority, task.due, task.owner, task.details, task.source))
+    return hashlib.sha256(key.encode("utf-8", "replace")).hexdigest()[:32]
 
 
 def _description(task: Task) -> str:

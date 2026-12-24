@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-from dataclasses import replace
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -105,7 +104,7 @@ class TaskExtractorPage(ToolPage):
         self.format.setAccessibleName("Formato do arquivo")
         for value, label in ics.FORMATS.items():
             self.format.addItem(label, value)
-        self.format.currentIndexChanged.connect(lambda _: self._invalidate_file())
+        self.format.currentIndexChanged.connect(self._format_changed)
         self.export_button = button("Gerar arquivo", icon="file")
         self.export_button.clicked.connect(self.export_file)
         self.save_button = SaveButton(self.ctx)
@@ -115,6 +114,9 @@ class TaskExtractorPage(ToolPage):
         card.body.addLayout(
             row(self.copy_button, self.format, self.export_button, self.save_button)
         )
+        self.reimport_note = muted(ics.REIMPORT_NOTE)
+        self.reimport_note.hide()
+        card.body.addWidget(self.reimport_note)
         self.status = StatusLabel()
         card.body.addWidget(self.status)
         card.body.addWidget(muted(self.ctx.unsaved_note))
@@ -245,7 +247,7 @@ class TaskExtractorPage(ToolPage):
     def mark_checked(self) -> None:
         index = self.table.currentRow()
         if index >= 0:
-            self._replace(index, replace(self._tasks[index], issues=()))
+            self._replace(index, logic.confirm(self._tasks[index]))
             self._invalidate_file()
 
     def _show_source(self) -> None:
@@ -322,6 +324,10 @@ class TaskExtractorPage(ToolPage):
         if fmt == "ics":
             message += f" {ics.report(tasks, left_out)}"
         self.status.show_message(message, "warn" if left_out else "")
+
+    def _format_changed(self) -> None:
+        self.reimport_note.setVisible(self.format.currentData() == "ics")
+        self._invalidate_file()
 
     def _invalidate_file(self) -> None:
         """O arquivo gerado antes não reflete mais a tela."""

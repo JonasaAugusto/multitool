@@ -1,9 +1,9 @@
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 
 from .. import ics
-from ..logic import Task, TaskError
+from ..logic import Task, TaskError, confirm, edit, parse_extraction
 
 SAO_PAULO = timezone(timedelta(hours=-3))
 NOW = datetime(2026, 12, 31, 23, 30, tzinfo=SAO_PAULO)
@@ -132,3 +132,34 @@ def test_task_without_a_date_is_left_out_and_never_gets_one():
     for nothing in (tasks[1:4], []):
         with pytest.raises(TaskError):
             ics.to_ics(nothing, now=NOW)
+
+
+def test_edited_task_is_a_newer_version_of_the_same_event():
+    today = date(2026, 1, 5)
+    item = {"titulo": "Enviar", "prazo": "2026-01-09", "trecho": "envie a nota"}
+    text = "Por favor, envie a nota."
+    task, twin = parse_extraction({"tarefas": [item, item]}, text, today).tasks
+    before, other = read(ics.to_ics([task, twin], now=NOW)[0])
+    assert before["SEQUENCE"] == "0" and before["UID"] != other["UID"]
+    edited = task
+    for name, value in (("title", "Enviar a nota"), ("due", "2026-01-12"), ("priority", "alta")):
+        edited = edit(edited, name, value, today)
+    later = NOW + timedelta(hours=1)
+    after, same = read(ics.to_ics([confirm(edited), twin], now=later)[0])
+    assert after["UID"] == before["UID"] and int(after["SEQUENCE"]) > 0
+    assert after["SUMMARY"] == "Enviar a nota" and after["DTSTART;VALUE=DATE"] == "20260112"
+    assert after["DTSTAMP"] > before["DTSTAMP"] and after["PRIORITY"] == "1"
+    assert (same["UID"], same["SEQUENCE"]) == (other["UID"], "0")
+    # sem a primeira, a gêmea não herda o identificador dela
+    assert read(ics.to_ics([twin], now=NOW)[0])[0]["UID"] == other["UID"]
+
+
+def test_identity_depends_on_the_message_and_not_on_the_order():
+    data = {"tarefas": [{"titulo": title, "prazo": "2026-01-09"} for title in "AB"]}
+    first = parse_extraction(data, "um", date(2026, 1, 5)).tasks
+    data["tarefas"].reverse()
+    again = parse_extraction(data, "um", date(2026, 1, 5)).tasks
+    assert [task.uid for task in again] == [task.uid for task in reversed(first)]
+    for text, today in (("dois", date(2026, 1, 5)), ("um", date(2026, 1, 6))):
+        others = parse_extraction(data, text, today).tasks
+        assert not {task.uid for task in others} & {task.uid for task in first}

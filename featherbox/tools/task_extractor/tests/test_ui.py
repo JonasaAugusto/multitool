@@ -183,6 +183,25 @@ def test_calendar_file_has_only_the_tasks_with_a_date(five, monkeypatch, tmp_pat
     assert "Marque ao menos uma" in five.status.text()
 
 
+def test_calendar_identity_survives_edits_on_the_screen(five):
+    five.apply_params({"formato": "ics"})
+    assert "Nem todo calendário atualiza" in five.reimport_note.text()
+    assert not five.reimport_note.isHidden()
+
+    def events():
+        five.export_file()
+        return read(five.save_button.artifact.path.read_bytes())
+
+    before = events()
+    five.table.item(0, 0).setText("Outro título")
+    five.table.item(0, 1).setText("alta")
+    five.table.item(0, 2).setText("08/01/2090")
+    after = events()
+    assert [event["UID"] for event in after] == [event["UID"] for event in before]
+    assert after[0]["DTSTART;VALUE=DATE"] == "20900108" and int(after[0]["SEQUENCE"]) == 3
+    assert after[1]["SEQUENCE"] == "0"
+
+
 def test_long_text_with_a_cut_part_can_be_completed(loop, make_page, monkeypatch):
     page = make_page()
     page.text.setPlainText(long_text(400, "\n"))
