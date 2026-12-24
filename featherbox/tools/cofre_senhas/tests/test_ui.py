@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from loguru import logger
@@ -57,6 +58,7 @@ class Runner:
         self.pending.append((coroutine, on_done, on_error))
         if not self.hold:
             self.finish()
+        return SimpleNamespace(set_name=lambda _name: None)  # o app dá nome à tarefa devolvida
 
     def finish(self):
         while self.pending:
