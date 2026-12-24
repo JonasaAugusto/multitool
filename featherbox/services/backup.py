@@ -38,6 +38,7 @@ FORMAT = "featherbox-backup"
 VERSION = 1
 MIN_PASSWORD = 10
 MAX_SIZE = 100 * 1024 * 1024
+MAX_FILE_SIZE = MAX_SIZE + 1024 * 1024  # o zip não comprime: é o conteúdo e os cabeçalhos
 # O app grava sem compressão; um zip refeito à mão costuma usar deflate. Os demais métodos podem
 # expandir muito além do tamanho declarado.
 _COMPRESSION = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)

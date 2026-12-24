@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 
 from featherbox.core.context import AppServices
 from featherbox.core.threads import run_in_daemon
-from featherbox.services.backup import MIN_PASSWORD, AutoBackup, BackupError
+from featherbox.services.backup import MAX_FILE_SIZE, MIN_PASSWORD, AutoBackup, BackupError
 from featherbox.services.gdrive import DriveError
 from featherbox.ui import dialogs
 from featherbox.ui.api import Card, StatusLabel, button, heading, muted, row
@@ -345,6 +345,10 @@ class SettingsPage(QWidget):
         if not chosen:
             return
         try:
+            # Conferido antes de ler: um arquivo enorme escolhido por engano não vai para a memória.
+            if chosen[0].stat().st_size > MAX_FILE_SIZE:
+                self.backup_status.show_message("Backup grande demais.", "error")
+                return
             data = chosen[0].read_bytes()
         except OSError as error:
             self.backup_status.show_message(str(error), "error")

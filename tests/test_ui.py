@@ -182,6 +182,20 @@ def test_settings_page_saves_and_exports(window, services, tmp_path, monkeypatch
     assert page.interval.value() == 4
 
 
+def test_huge_file_is_not_read_as_a_backup(window, tmp_path, monkeypatch):
+    from featherbox.ui import settings_page
+
+    page = window.open_settings()
+    huge = tmp_path / "filme.zip"
+    huge.write_bytes(bytes(2000))
+    monkeypatch.setattr(settings_page, "MAX_FILE_SIZE", 1999)
+    monkeypatch.setattr(dialogs, "ask_open_paths", lambda *a, **k: [huge])
+    monkeypatch.setattr(type(huge), "read_bytes", lambda self: pytest.fail("o arquivo foi lido"))
+    monkeypatch.setattr(dialogs, "ask_password", lambda *a, **k: pytest.fail("pediu a senha"))
+    page.import_file()
+    assert page.backup_status.text() == "Backup grande demais."
+
+
 @pytest.mark.parametrize("choice", [close_dialog.HIDE, close_dialog.QUIT, None])
 def test_close_button_asks(shell, monkeypatch, choice):
     asked, quits = [], []
