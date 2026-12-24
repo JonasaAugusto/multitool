@@ -344,3 +344,183 @@ def test_strange_list_is_ignored(declared):
     data = {"texto_corrigido": "Nós", "alteracoes": declared}
     result = logic.parse(data, logic.prepare("Nos"))
     assert pairs(result) == [("Nos", "Nós")] and not result.alerts
+
+
+# --- alarmes falsos e inversões de sentido ---
+
+# Correções comuns, escritas antes de rodar; as regras foram ajustadas olhando esta lista.
+COMMON = [
+    ("Houveram muitos problemas na entrega.", "Houve muitos problemas na entrega."),
+    ("Fazem dois anos que moro aqui.", "Faz dois anos que moro aqui."),
+    ("Nos vamos a praia amanha.", "Nós vamos à praia amanhã."),
+    ("Segue anexo os documentos.", "Seguem anexos os documentos."),
+    ("Existe vários motivos para isso.", "Existem vários motivos para isso."),
+    ("Falta três dias para a prova.", "Faltam três dias para a prova."),
+    ("Derrepente começou a chover.", "De repente começou a chover."),
+    ("Concerteza ele vem hoje.", "Com certeza ele vem hoje."),
+    ("Excessão feita ao João, todos vieram.", "Exceção feita ao João, todos vieram."),
+    ("Infelismente não deu tempo.", "Infelizmente não deu tempo."),
+    ("Obrigado, disse a menina.", "Obrigada, disse a menina."),
+    ("Prezados senhor, bom dia.", "Prezados senhores, bom dia."),
+    ("vc vem hj?", "Você vem hoje?"),
+    ("pq vc nao veio?", "Por que você não veio?"),
+    ("Eu n sei oque fazer.", "Eu não sei o que fazer."),
+    ("Isso é mto bom tb.", "Isso é muito bom também."),
+    ("Ela tá em casa pra estudar.", "Ela está em casa para estudar."),
+    ("A gente vamos sair cedo.", "A gente vai sair cedo."),
+    ("Para mim fazer o trabalho, preciso de tempo.", "Para eu fazer o trabalho, preciso de tempo."),
+    ("Entre eu e você não há segredo.", "Entre mim e você não há segredo."),
+    ("Comprei menas coisas.", "Comprei menos coisas."),
+    ("Estou meia cansada.", "Estou meio cansada."),
+    ("Ele chegou a dois dias.", "Ele chegou há dois dias."),
+    ("Daqui há pouco eu saio.", "Daqui a pouco eu saio."),
+    ("Assisti o filme ontem.", "Assisti ao filme ontem."),
+    ("Prefiro café do que chá.", "Prefiro café a chá."),
+    ("Mais eu avisei ele.", "Mas eu o avisei."),
+    ("Ela é mau educada.", "Ela é mal educada."),
+    ("O livro que eu gosto sumiu.", "O livro de que eu gosto sumiu."),
+    ("Onde você vai agora?", "Aonde você vai agora?"),
+    ("Se eu ver ela, aviso.", "Se eu a vir, aviso."),
+    ("Quando ele dizer sim, começo.", "Quando ele disser sim, começo."),
+    ("Se ele manter o preço, compro.", "Se ele mantiver o preço, compro."),
+    ("O pessoal chegaram tarde.", "O pessoal chegou tarde."),
+    ("As criança brinca no parque.", "As crianças brincam no parque."),
+    ("Haviam muitas pessoas na sala.", "Havia muitas pessoas na sala."),
+    ("Deve haver erros, pois ouve pressa.", "Deve haver erros, pois houve pressa."),
+    ("Vou esta viajando semana que vem.", "Vou estar viajando semana que vem."),
+    ("O comprimento da lei é obrigatório.", "O cumprimento da lei é obrigatório."),
+    ("Ele trás o bolo as 8h.", "Ele traz o bolo às 8h."),
+    ("É serto que ela não dice nada.", "É certo que ela não disse nada."),
+    ("Agente se fala depois.", "A gente se fala depois."),
+    (
+        "A reunião foi adiada em virtude que choveu.",
+        "A reunião foi adiada em virtude de ter chovido.",
+    ),
+    ("Meu pai ta doente dês de ontem.", "Meu pai está doente desde ontem."),
+    ("O pão e o leite acabou.", "O pão e o leite acabaram."),
+    ("Ela mesmo fez o bolo.", "Ela mesma fez o bolo."),
+    ("Bom dia, tudo bem com você.", "Bom dia, tudo bem com você?"),
+    ("Dai ele viajou 1 vez por mez.", "Daí ele viajou 1 vez por mês."),
+    ("Ao meu ver, o preço é auto.", "A meu ver, o preço é alto."),
+    ("Ela foi mais eu fiquei.", "Ela foi, mas eu fiquei."),
+]
+
+# Escritas depois do ajuste e antes de rodar. Não ajuste as regras por elas: são a medida honesta.
+UNSEEN = [
+    ("Aluno que chegar atrazado perde a prova.", "Aluno que chegar atrasado perde a prova."),
+    ("Os aluno saiu mais cedo.", "Os alunos saíram mais cedo."),
+    ("Fiquei anciosa com a noticia.", "Fiquei ansiosa com a notícia."),
+    ("Quizeram trocar o orario.", "Quiseram trocar o horário."),
+    ("Voces são de mais!", "Vocês são demais!"),
+    ("Tudo haver com você.", "Tudo a ver com você."),
+    ("Qdo der me avisa.", "Quando der, me avise."),
+    ("Me empresta o livro?", "Empresta-me o livro?"),
+    ("Bastante pessoas vieram.", "Bastantes pessoas vieram."),
+    ("É proibido a entrada.", "É proibida a entrada."),
+    ("Vai fazer 5 ano que casei.", "Vai fazer 5 anos que casei."),
+    ("Comunico que o setor vai está fechado.", "Comunico que o setor vai estar fechado."),
+    ("Gostaria de saber se tem vaga", "Gostaria de saber se há vaga."),
+    ("Ela pediu pra mim comprar pão.", "Ela pediu para eu comprar pão."),
+    ("Aluga-se casas na praia.", "Alugam-se casas na praia."),
+    ("Vende-se carros usados.", "Vendem-se carros usados."),
+    ("Chegou as encomendas.", "Chegaram as encomendas."),
+    ("Sobrou muitos doces.", "Sobraram muitos doces."),
+    ("Tinha muita gente na fila,todos cançados.", "Tinha muita gente na fila, todos cansados."),
+    (
+        "O médico receitou um remedio que o paciente é alergico.",
+        "O médico receitou um remédio a que o paciente é alérgico.",
+    ),
+    ("Fui no mercado de manhã.", "Fui ao mercado de manhã."),
+    ("Cheguei em casa e deitei encima da cama.", "Cheguei em casa e deitei em cima da cama."),
+    ("Porque você saiu?", "Por que você saiu?"),
+    ("Não sei porquê.", "Não sei por quê."),
+    ("Ela nunca mas voltou.", "Ela nunca mais voltou."),
+    ("Se caso chover, fico.", "Se chover, fico."),
+    ("Subi para cima do telhado.", "Subi no telhado."),
+    ("Há dois anos atrás eu viajei.", "Há dois anos eu viajei."),
+    ("Vou resolver isso atravez do site.", "Vou resolver isso através do site."),
+    ("Perca de tempo.", "Perda de tempo."),
+    ("Meio dia e meio eu almoço.", "Meio-dia e meia eu almoço."),
+    ("Nem um aluno faltou.", "Nenhum aluno faltou."),
+    ("Ele interviu na conversa.", "Ele interveio na conversa."),
+    ("Os cidadões votaram.", "Os cidadãos votaram."),
+    ("O trafico na avenida está ruim.", "O tráfego na avenida está ruim."),
+    ("Ela tem um previlégio.", "Ela tem um privilégio."),
+    ("Eles tem razão.", "Eles têm razão."),
+    ("Desculpe o encomodo.", "Desculpe o incômodo."),
+    ("Seje bem vindo.", "Seja bem-vindo."),
+    ("A nivel de custo, compensa.", "Em termos de custo, compensa."),
+]
+
+
+def false_alarms(cases):
+    results = [(returned, fix(original, returned)) for original, returned in cases]
+    return [returned for returned, result in results if result.alerts or result.text != returned]
+
+
+def test_few_false_alarms_in_common_corrections():
+    assert false_alarms(COMMON) == ["Mas eu o avisei."]
+    assert len(false_alarms(UNSEEN)) <= 11
+
+
+@pytest.mark.parametrize(
+    "original,returned",
+    [
+        ("O contrato é legal", "O contrato é ilegal"),
+        ("O contrato é ilegal", "O contrato é legal"),
+        ("Atos legais", "Atos ilegais"),
+        ("A conta foi aprovada", "A conta foi reprovada"),
+        ("A conta foi reprovada", "A conta foi aprovada"),
+        ("Isso é possível", "Isso é impossível"),
+        ("Isso é impossivel", "Isso é possível"),
+        ("Ele é honesto", "Ele é desonesto"),
+        ("O item está ativo", "O item está inativo"),
+        ("O texto é regular", "O texto é irregular"),
+        ("O valor é maior", "O valor é menor"),
+        ("Custa mais", "Custa menos"),
+        ("Ele agiu bem", "Ele agiu mal"),
+        ("Está sob a mesa", "Está sobre a mesa"),
+        ("Incluir o nome", "Excluir o nome"),
+    ],
+)
+def test_opposite_word_waits(original, returned):
+    result = fix(original, returned)
+    assert result.text == original
+    assert "sentido" in kinds(result) and "→" in message(result, "sentido")
+    assert any("inverter o sentido" in change.risk for change in result.changes)
+
+
+@pytest.mark.parametrize("original,returned", [("com", "sem"), ("sem", "com")])
+def test_with_and_without_wait(original, returned):
+    result = fix(f"Feito {original} multa", f"Feito {returned} multa")
+    assert result.text == f"Feito {original} multa" and kinds(result) == {"negacao"}
+
+
+@pytest.mark.parametrize(
+    "original,returned",
+    [
+        ("Vi o sol", "Vi o mar"),
+        ("Comprei sal", "Comprei sol"),
+        ("O pai saiu", "O tio saiu"),
+        ("A lei vale", "A fé vale"),
+        ("Use x aqui", "Use y aqui"),
+    ],
+)
+def test_short_word_swapped_waits(original, returned):
+    result = fix(original, returned)
+    assert result.text == original and kinds(result) == {"trocado"}
+
+
+@pytest.mark.parametrize(
+    "original,returned",
+    [
+        ("Maria saiu", "Mariana saiu"),
+        ("Ele saiu", "Ana saiu"),
+        ("Mario saiu", "Maria saiu"),
+        ("Marco saiu", "Marcos saiu"),
+        ("Ontem Fazem saiu", "Ontem Faz saiu"),
+    ],
+)
+def test_name_at_the_start_still_waits(original, returned):
+    result = fix(original, returned)
+    assert result.text == original and "nome" in kinds(result)

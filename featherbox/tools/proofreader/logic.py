@@ -264,6 +264,7 @@ def _overlaps(declared: str, real: str) -> bool:
 
 _DELETES, _ADDS, _MOVES = "apaga texto", "acrescenta texto", "muda a ordem"
 _SWAPS, _BREAKS = "troca palavra", "muda quebras de linha"
+_INVERTS = "pode inverter o sentido"
 _DEPENDS = "depende de outra mudança"
 _FACTS = {  # tipo do aviso: (risco, começo do aviso)
     "numero": ("muda número", "Números alterados"),
@@ -309,7 +310,41 @@ _GLUE = set(
     "a o as os ao aos um uma de do da dos das em no na nos nas que se me te lhe lhes".split()
 )
 _LINKS = _GLUE | {"com", "e", "para", "por"}  # o mesmo, para palavra acrescentada
+# Palavras curtas que a revisão troca o tempo todo (“mal” e “mau”); as demais têm conteúdo próprio.
+_FUNCTION = _LINKS | set(
+    "ou nos vos eu tu ele ela meu seu teu sua tua que qual pra pro sob ate ja la ali ca so mas "
+    "mais mal mau bem bom boa nao sim nem sem num ha tem ter eh ta to ne ai ei oi pela pelo tal "
+    "tao sou era sao foi fui vai vou vao va ia ir vem ver vir viu vi ser sei deu dei dar dou da "
+    "fez faz fiz diz ler leu ri rir por pos pus quer onde aonde isso esse essa este esta porque "
+    "mim ti si agente vc vcs pq tb q n hj td mt".split()
+)
+# No começo da frase, a maiúscula não indica nome quando a troca é só de flexão verbal
+# (“Houveram” e “Houve”) ou envolve uma destas. “Maria” e “Mariana” continuam esperando decisão.
+_VERB_ENDINGS = tuple(
+    map(set, (("", "m"), ("", "ram"), ("", "em"), ("ou", "aram"), ("eu", "eram"), ("iu", "iram")))
+)
 _COMMON = set("para pelo pela como mais esta este esse essa isso isto voce quando".split())
+_NOT_NAMES = (
+    _FUNCTION | _COMMON | set("obrigado obrigada prezado prezada prezados prezadas".split())
+)
+_NOUN_ENDINGS = ("cao", "coes", "mente")
+_NAMES_IN_CAO = {"conceicao", "assuncao", "anunciacao", "encarnacao"}
+_SAME_VERB = (  # formas de um verbo que não se parecem na escrita
+    set("vou vai vamos vao va ia iam ir foi foram".split()),
+    set("sou somos e sao era eram ser foi foram seja sejam".split()),
+    set("ha havia haviam houve houveram tem tinha tinham teve tiveram".split()),
+)
+_OPPOSITES = (  # começos de palavras contrárias que a escrita aproxima
+    *(("aprov", "reprov"), ("inclu", "exclu"), ("import", "export"), ("intern", "extern")),
+    *(("maior", "menor"), ("maxim", "minim"), ("inferior", "superior"), ("anterior", "posterior")),
+    *(("ascend", "descend"), ("cresc", "decresc"), ("implicit", "explicit"), ("emerg", "imerg")),
+    *(("progre", "regre"), ("normal", "anormal"), ("moral", "amoral"), ("aument", "diminu")),
+    *(("melhor", "pior"), ("antes", "depois"), ("ativ", "passiv"), ("credit", "debit")),
+)
+_EXACT_OPPOSITES = {
+    *map(frozenset, (("bem", "mal"), ("bom", "mau"), ("mais", "menos"), ("sob", "sobre")))
+}
+_DENIALS = ("des", "dis", "in", "im", "ir", "il", "i", "anti", "contra")
 
 
 def _fold(text: str) -> str:
@@ -328,6 +363,81 @@ def _similar(one: str, other: str) -> bool:
     while end < short - start and one[-1 - end] == other[-1 - end]:
         end += 1
     return 2 * (start + end) >= size
+
+
+def _short_swap(one: str, other: str) -> bool:
+    """“sol” e “sal”: em palavra de três letras, uma a mais ou a menos já é outra palavra."""
+    if len(one) != 3 or len(other) != 3 or one in _FUNCTION or other in _FUNCTION:
+        return False
+    one, other = one.replace("z", "s"), other.replace("z", "s")  # “vez” e “ves”
+    return sorted(one) != sorted(other)  # “dai” e “dia”: letras fora de ordem
+
+
+def _abbreviates(short: str, word: str) -> bool:
+    """“vc” por “você”, “hj” por “hoje”: só consoantes, na ordem da palavra."""
+    if len(short) > 4 or set(short) & set("aeiou"):
+        return False
+    letters = iter(word)
+    return all(letter in letters for letter in short)
+
+
+def _matches(one: str, other: str) -> bool:
+    """Grafia, flexão ou abreviação da mesma palavra."""
+    if any(one in group and other in group for group in _SAME_VERB):
+        return True
+    if _abbreviates(one, other) or _abbreviates(other, one):
+        return True
+    return _similar(one, other) and not _short_swap(one, other)
+
+
+def _denies(word: str, base: str) -> bool:
+    """Se ``word`` é ``base`` com um prefixo de negação: “ilegais” e “legal”."""
+    for prefix in _DENIALS:
+        rest = word.removeprefix(prefix)
+        if rest == word or len(rest) < 3 or (prefix == "i" and rest[0] not in "lm"):
+            continue
+        for stem in (base, base.removeprefix("h")):  # “desonesto” e “honesto”
+            size = min(len(rest), len(stem))
+            start = next((i for i in range(size) if rest[i] != stem[i]), size)
+            if rest == stem or (start >= 4 and max(len(rest), len(stem)) - start <= 3):
+                return True
+    return False
+
+
+def _opposite(one: str, other: str) -> bool:
+    if frozenset((one, other)) in _EXACT_OPPOSITES or _denies(one, other) or _denies(other, one):
+        return True
+    return any(
+        (one.startswith(a) and other.startswith(b)) or (one.startswith(b) and other.startswith(a))
+        for a, b in _OPPOSITES
+    )
+
+
+def _has_content(word: str) -> bool:
+    """Número fica de fora: a troca dele tem regra própria."""
+    if word.isdigit() or word in _NUMERALS:
+        return False
+    return len(word) > 3 or word not in _FUNCTION
+
+
+def _is_ordinary(old: Sequence[str], new: Sequence[str]) -> bool:
+    """Se a troca, no começo da frase, é de palavras comuns, e não de nomes."""
+    if not old or not new or _NOT_NAMES.issuperset([*old, *new]):
+        return True
+    if len(old) == 1 and len(new) == 2 and new[0] in _GLUE | {"com", "por"}:
+        return _similar(old[0], "".join(new))  # “Derrepente” → “De repente”
+    if len(old) != 1 or len(new) != 1:
+        return False
+    (one,), (other,) = old, new
+    if _abbreviates(one, other):
+        return True
+    if not _similar(one, other) or other in _NAMES_IN_CAO:
+        return False
+    if other.endswith(_NOUN_ENDINGS):
+        return True
+    size = min(len(one), len(other))
+    start = next((i for i in range(size) if one[i] != other[i]), size)
+    return start >= 3 and {one[start:], other[start:]} in _VERB_ENDINGS
 
 
 def _symbols(text: str) -> Counter[str]:
@@ -470,6 +580,7 @@ class _Review:
         self.gone: list[str] = []
         self.moved: list[str] = []
         self.swapped: list[str] = []
+        self.inverted: list[str] = []
         self.breaks = 0
         self.lost = {kind: Counter() for kind in _FACTS}
         self.gained = {kind: Counter() for kind in _FACTS}
@@ -479,6 +590,7 @@ class _Review:
         for item in self.edits:
             self._check_text(item)
             self._check_facts(item)
+            self._check_sense(item)
         self._hold_neighbours()
         return [", ".join(item.risks) for item in self.edits], self._alerts()
 
@@ -541,7 +653,7 @@ class _Review:
             or (len(new_lines) > len(lines) and (new or not item.new))
         ):
             item.risks.append(_ADDS)
-        elif item.new and not item.risks and any(len(w) > 3 for w in lost):
+        elif item.new and not item.risks and any(map(_has_content, lost)):
             # Outra palavra, não outra grafia da mesma.
             item.risks.append(_SWAPS)
             self.swapped.append(f"{before.strip()} → {after.strip()}")
@@ -562,15 +674,33 @@ class _Review:
             [_NEGATIONS[w] for w in side if w in _NEGATIONS] for side in (item.old, item.new)
         )
         sides["nome"] = self._names(item)
+        # “n” só conta como abreviação de “não” quando é isso que está do outro lado.
+        if "n" in item.old and "nao" in item.new and "nao" not in item.old:
+            sides["negacao"] = (["não", *sides["negacao"][0]], sides["negacao"][1])
         for kind, (old, new) in sides.items():
             if old != new:
                 item.risks.append(_FACTS[kind][0])
                 self.lost[kind].update(old)
                 self.gained[kind].update(new)
 
+    def _check_sense(self, item: _Edit) -> None:
+        """“legal” → “ilegal”: a escrita é parecida, mas a frase passa a dizer o contrário."""
+        removed, added = item.removed, item.added
+        if len(removed) * len(added) > 10_000 or "".join(item.old) == "".join(item.new):
+            return
+        for one in removed:
+            for other in added:
+                if _opposite(one, other):
+                    item.risks.append(_INVERTS)
+                    self.inverted.append(f"{item.edit.before.strip()} → {item.edit.after.strip()}")
+                    return
+
     def _names(self, item: _Edit) -> tuple[list[str], list[str]]:
         """Palavras com inicial maiúscula trocadas por outras, e não só acentuadas."""
         found: tuple[list[str], list[str]] = ([], [])
+        starts = self.old.opens_sentence(item.old_range[0])
+        if starts and _is_ordinary(item.old, item.new):
+            return found
         if item.new:  # sem nada no lugar, já conta como texto apagado
             for match in _WORD.finditer(item.edit.before):
                 if _looks_like_name(match[0]) and _fold(match[0]) in item.removed:
@@ -607,7 +737,7 @@ class _Review:
         repeated = sum(_solid(item.edit.before) for item in self.edits if item.repeated)
         before, after = _solid(self.old.text) - repeated, _solid(self.new.text)
         sizes = f"de {len(self.old.text)} para {len(self.new.text)} caracteres"
-        if after < 0.9 * before and before - after > 3:
+        if after < 0.9 * before and before - after > 9:
             alerts.append(Alert("encolheu", f"O texto devolvido encolheu {sizes}."))
         if after > 1.3 * before and after - before > 9:
             alerts.append(Alert("cresceu", f"O texto devolvido cresceu {sizes}."))
@@ -627,6 +757,10 @@ class _Review:
                 alerts.append(Alert(kind, f"{title}: {'; '.join(parts) or 'ordem trocada'}."))
         if self.moved:
             alerts.append(Alert("ordem", f"Trechos que mudaram de lugar: {_listing(self.moved)}."))
+        if self.inverted:
+            alerts.append(
+                Alert("sentido", f"Trocas que podem inverter o sentido: {_listing(self.inverted)}.")
+            )
         if self.swapped:
             alerts.append(
                 Alert("trocado", f"Palavras trocadas por outras: {_listing(self.swapped)}.")
@@ -648,7 +782,7 @@ def _without_match(words: Sequence[str], others: Sequence[str]) -> list[str]:
     known = set(others)
     # Em trecho grande, comparar todas com todas seria lento: ali só a palavra igual conta.
     near = others if len(words) <= 12 and len(others) <= 12 else ()
-    return [w for w in words if w not in known and not any(_similar(w, other) for other in near)]
+    return [w for w in words if w not in known and not any(_matches(w, other) for other in near)]
 
 
 def _listing(values: Collection[str], limit: int = 5) -> str:
