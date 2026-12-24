@@ -240,3 +240,37 @@ def test_missing_file_and_folder(tmp_path):
     (tmp_path / "b.srt").mkdir()
     with pytest.raises(SubtitleError, match="ler a legenda"):
         subtitles.read(tmp_path / "b.srt")
+
+
+# -- palavra mais larga que a imagem --
+SQUARE = {"width": 100, "height": 100, "size": 10}  # cabem 8,8 letras de largura 1
+
+
+def fitted(save, *texts, width=1.0):
+    subtitle = subtitles.read(save(srt(*texts)))
+    letters = subtitles.wide_letters(subtitle, **SQUARE)
+    return letters, spoken(build(subtitle, **SQUARE, widths=dict.fromkeys(letters, width)))
+
+
+def test_only_the_line_with_the_wide_word_gets_smaller(save):
+    letters, lines = fitted(save, "curta e outra", "é {<i>abcdefgh</i>")
+    assert letters == set("{abcdefgh")
+    assert lines == ["curta e outra", "{\\fs9.78}é \\{{\\i1}abcdefgh{\\i0}"]
+
+
+def test_a_huge_word_is_broken_without_losing_letters(save):
+    word = "0123456789" * 4
+    _, [line] = fitted(save, f"veja {word}\nfim")
+    assert line.startswith("{\\fs7.00}veja 012345678901\\N2345")
+    assert line.replace("\\N", "") == f"{{\\fs7.00}}veja {word}fim"
+
+
+def test_loose_accents_stay_with_the_letter(save):
+    _, [line] = fitted(save, "e\u0301" * 30)
+    assert "\\N" in line and "\\N\u0301" not in line
+
+
+def test_what_fits_is_not_changed(save):
+    letters, lines = fitted(save, "abcdefghijkl", width=0.5)
+    assert letters and lines == ["abcdefghijkl"]
+    assert not subtitles.wide_letters(subtitles.read(save(ASS, "a.ass")), **SQUARE)

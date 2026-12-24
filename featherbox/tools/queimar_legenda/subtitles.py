@@ -11,7 +11,8 @@ import codecs
 import html
 import math
 import re
-from collections.abc import Iterator
+import unicodedata
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,6 +32,10 @@ _CLOCK = r"(?:(\d{1,4}):)?(\d{1,2}):(\d{1,2})[,.](\d{1,3})"
 _TIMING = re.compile(rf"[ \t]*{_CLOCK}[ \t]*-->[ \t]*{_CLOCK}(?:[ \t]+(.*))?", re.ASCII)
 _ASS_CLOCK = re.compile(r"(\d{1,4}):(\d{1,2}):(\d{1,2})[.:,](\d{1,3})", re.ASCII)
 _JOINER = "\u2060"  # sem largura: depois da barra, impede que ela e a letra seguinte virem comando
+
+_TOKEN = re.compile(rf"\\N|\\[{{}}]|\\{_JOINER}|\{{[^}}]*\}}|.", re.DOTALL)  # do texto já protegido
+RULER = (640, 40)  # largura da imagem e tamanho da letra em que as larguras são medidas
+_SMALLEST = 0.7  # quanto a letra de uma fala pode encolher para a palavra caber
 
 _ITALIC_AND_CO = r"</?[ibus]>"
 _FONT_TAG = r"<font\b[^<>]*>|</font>"
@@ -352,25 +357,35 @@ def write_ass(
     size: float,
     position: str = "base",
     keep_original: bool = True,
+    widths: Mapping[str, float] | None = None,
 ) -> str:
     """O ASS a desenhar num vídeo que aparece com ``width`` por ``height`` pontos.
 
     ``size`` é a porcentagem do lado menor da imagem: num vídeo deitado, a altura; em pé, a
     largura, para a frase caber. ``keep_original`` só vale para ASS e mantém os estilos dele.
+    ``widths``, para ``wide_letters``, é a largura de cada letra em relação ao tamanho; com ela, a
+    fala que tem uma palavra mais larga que a imagem sai menor ou com a palavra quebrada.
     """
     check_style(font, size, position)
     if subtitle.kind == "ass":
         lines = _restyled(_parse_ass(subtitle.text), font, size, position, keep_original)
     else:
-        lines = _converted(subtitle, width, height, font, size, position)
+        lines = _converted(subtitle, width, height, font, size, position, widths)
     return "\n".join(lines) + "\n"
 
 
 def _converted(
-    subtitle: Subtitle, width: int, height: int, font: str, size: float, position: str
+    subtitle: Subtitle,
+    width: int,
+    height: int,
+    font: str,
+    size: float,
+    position: str,
+    widths: Mapping[str, float] | None,
 ) -> Iterator[str]:
     side = min(width, height)
     points, outline = side * size / 100, max(1.0, side * size / 1600)
+    room = _room(width, height, size)
     across, down = round(width * 0.05), round(side * 0.05)
     yield from ("[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height}")
     yield from ("WrapStyle: 0", "ScaledBorderAndShadow: yes", "", "[V4+ Styles]")
@@ -382,9 +397,94 @@ def _converted(
         f"{across},{across},{down},-1"
     )
     yield from ("", "[Events]", f"Format: {_EVENT_FIELDS}")
+    for (start, end), text in _texts(subtitle):
+        if widths:
+            text = _fit(text, widths, room, points)
+        yield f"Dialogue: 0,{_clock(start)},{_clock(end)},Default,,0,0,0,,{text}"
+
+
+def _texts(subtitle: Subtitle) -> Iterator[tuple[tuple[float, float], str]]:
     markup = _vtt_markup if subtitle.kind == "vtt" else _srt_markup
-    for (start, end), text in _parse_cues(subtitle.text, subtitle.kind)[0]:
-        yield f"Dialogue: 0,{_clock(start)},{_clock(end)},Default,,0,0,0,,{markup(text)}"
+    for time, text in _parse_cues(subtitle.text, subtitle.kind)[0]:
+        yield time, markup(text)
+
+
+# -- palavra mais larga que a imagem ------------------------------------------
+# O libass só quebra linha em espaço: sem isto, a palavra que não cabe sairia cortada.
+def _room(width: int, height: int, size: float) -> float:
+    """Largura de uma linha, em tamanhos de letra, com folga para o contorno."""
+    return 0.88 * width / (min(width, height) * size / 100)
+
+
+def write_ruler(letters: Sequence[str], font: str, times: int) -> str:
+    """ASS que escreve cada letra ``times`` vezes, uma letra a cada 0,1 s, para ser medida."""
+    check_style(font, 5, "base")
+    side, points = RULER
+    lines = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {side}", "PlayResY: 100"]
+    lines += ["WrapStyle: 2", "", "[V4+ Styles]", f"Format: {_STYLE_FIELDS}"]
+    lines.append(
+        f"Style: Default,{font.strip()},{points},&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,"
+        "0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,-1"
+    )
+    lines += ["", "[Events]", f"Format: {_EVENT_FIELDS}"]
+    for n, letter in enumerate(letters):
+        text = _protect(letter) * times
+        lines.append(f"Dialogue: 0,{_clock(n / 10)},{_clock((n + 1) / 10)},Default,,0,0,0,,{text}")
+    return "\n".join(lines) + "\n"
+
+
+def _words(text: str) -> Iterator[list[tuple[str, str]]]:
+    """As palavras do texto protegido: cada pedaço e a letra que ele desenha, vazia na marcação."""
+    word: list[tuple[str, str]] = []
+    for part in _TOKEN.findall(text):
+        if part in (" ", "\\N"):
+            yield [*word, (part, "")]
+            word = []
+        elif part[0] == "{":
+            word.append((part, ""))
+        else:
+            word.append((part, part[1] if part[1:] in ("{", "}") else part[0]))
+    yield word
+
+
+def wide_letters(subtitle: Subtitle, width: int, height: int, size: float) -> frozenset[str]:
+    """As letras a medir: as das palavras que talvez não caibam na largura da imagem."""
+    if subtitle.kind == "ass":
+        return frozenset()  # o ASS tem posições e quebras próprias
+    room = _room(width, height, size)
+    found: set[str] = set()
+    for _, text in _texts(subtitle):
+        if len(text) > room:
+            for word in _words(text):
+                letters = [letter for _, letter in word if letter]
+                if len(letters) > room:  # nenhuma letra comum é mais larga que o tamanho dela
+                    found.update(letters)
+    return frozenset(found)
+
+
+def _fit(text: str, widths: Mapping[str, float], room: float, points: float) -> str:
+    """Diminui a letra só desta fala, até ``_SMALLEST``; se não bastar, quebra a palavra."""
+
+    def measure(letter: str) -> float:
+        if not letter or unicodedata.category(letter) in ("Mn", "Me", "Cf"):
+            return 0.0  # acento solto: fica junto da letra anterior
+        return widths.get(letter, 1.0)
+
+    words = [[(part, measure(letter)) for part, letter in word] for word in _words(text)]
+    widest = max(sum(width for _, width in word) for word in words)
+    if widest <= room:
+        return text
+    scale = max(_SMALLEST, room / widest)
+    result = [f"{{\\fs{points * scale:.2f}}}"]
+    for word in words:
+        line = 0.0
+        for part, width in word:
+            if line and line + width > room / scale + 1e-6:
+                result.append("\\N")
+                line = 0.0
+            line += width
+            result.append(part)
+    return "".join(result)
 
 
 def _clock(seconds: float) -> str:

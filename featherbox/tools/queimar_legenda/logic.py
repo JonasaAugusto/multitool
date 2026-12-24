@@ -38,6 +38,7 @@ _COPIED = {  # som que cada formato guarda sem converter
     ),
 }
 _MAX_FONT_NOTES = 5
+_REPEATED = 10  # vezes que cada letra é escrita para ser medida
 _FONT_LINE = re.compile(r"\] fontselect: \((.*), (\d+), (\d+)\) -> ([^,]+),")
 _GLYPH_LINE = re.compile(r"\] Glyph 0x([0-9A-Fa-f]+) not found, selecting one more font")
 _NO_GLYPH_LINE = re.compile(r"\] failed to find any fallback with glyph 0x([0-9A-Fa-f]+)")
@@ -95,27 +96,79 @@ def _video(tools: media.Tools, path: Path, cancel: threading.Event | None) -> me
     return info
 
 
-@contextlib.contextmanager
-def _workspace(folder: Path, info: media.Info, subtitle: Subtitle, style: Style) -> Iterator[Path]:
-    """Pasta com o ASS e a fonte, apagada ao sair: duas prévias seguidas não se misturam."""
-    text = subtitles.write_ass(
-        subtitle,
-        info.video.width // 2 * 2 or 2,
-        info.video.height // 2 * 2 or 2,
-        font=style.font,
-        size=style.size,
-        position=style.position,
-        keep_original=style.keep_original,
+def _measure(
+    tools: media.Tools,
+    work: Path,
+    letters: frozenset[str],
+    font: str,
+    cancel: threading.Event | None,
+) -> dict[str, float]:
+    """Largura de cada letra em relação ao tamanho da fonte, medida no desenho do próprio libass."""
+    ordered = sorted(letters)
+    (work / "legenda.ass").write_text(
+        subtitles.write_ruler(ordered, font, _REPEATED), encoding="utf-8", newline="\n"
     )
+    side, points = subtitles.RULER
+    media.run(
+        tools,
+        [
+            *("-f", "lavfi", "-i", f"color=c=black:s={side}x100:r=10:d={len(ordered) / 10:.1f}"),
+            *("-vf", f"{_BURN},bbox,metadata=mode=print:file=larguras.txt", "-f", "null", "-"),
+        ],
+        cancel=cancel,
+        cwd=work,
+    )
+    widths: dict[str, float] = {}
+    for line in (work / "larguras.txt").read_text("utf-8").splitlines():
+        if line.startswith("frame:"):
+            number = int(line[6:].split()[0])
+        elif line.startswith("lavfi.bbox.w=") and number < len(ordered):
+            widths[ordered[number]] = int(line.partition("=")[2]) / _REPEATED / points
+    return widths
+
+
+@contextlib.contextmanager
+def _workspace(
+    tools: media.Tools,
+    folder: Path,
+    info: media.Info,
+    subtitle: Subtitle,
+    style: Style,
+    cancel: threading.Event | None,
+) -> Iterator[tuple[Path, list[str]]]:
+    """Pasta com o ASS e a fonte, apagada ao sair: duas prévias seguidas não se misturam.
+
+    Entrega também o aviso das falas mudadas para uma palavra larga caber na imagem.
+    """
+    size = info.video.width // 2 * 2 or 2, info.video.height // 2 * 2 or 2
+    options = {
+        "font": style.font,
+        "size": style.size,
+        "position": style.position,
+        "keep_original": style.keep_original,
+    }
+    text = subtitles.write_ass(subtitle, *size, **options)
+    letters = subtitles.wide_letters(subtitle, *size, style.size)
+    notes: list[str] = []
     try:
         with tempfile.TemporaryDirectory(
             prefix="legenda-", dir=folder, ignore_cleanup_errors=True
         ) as name:
             work = Path(name)
-            (work / "legenda.ass").write_text(text, encoding="utf-8", newline="\n")
             (work / "fontes").mkdir()
             shutil.copyfile(_FONT_FILE, work / "fontes" / _FONT_FILE.name)
-            yield work
+            if letters:
+                widths = _measure(tools, work, letters, style.font, cancel)
+                fitted = subtitles.write_ass(subtitle, *size, **options, widths=widths)
+                pairs = zip(text.split("\n"), fitted.split("\n"), strict=True)
+                if changed := sum(before != after for before, after in pairs):
+                    notes.append(
+                        "Falas com palavra mais larga que a imagem, em que a letra foi diminuída "
+                        f"ou a palavra foi quebrada para caber: {changed}."
+                    )
+                text = fitted
+            (work / "legenda.ass").write_text(text, encoding="utf-8", newline="\n")
+            yield work, notes
     except OSError as error:
         raise BurnError("Não foi possível gravar na pasta de trabalho.") from error
 
@@ -190,7 +243,7 @@ def preview(
         # O salto zera o relógio; ele volta ao instante certo, e 1 ms a mais evita que o
         # arredondamento caia antes da fala que começa exatamente ali.
         clock = f"setpts=PTS+{seconds + 0.001:.6f}/TB"
-        with _workspace(folder, info, subtitle, style) as work:
+        with _workspace(tools, folder, info, subtitle, style, cancel) as (work, fitted):
             log = media.run(
                 tools,
                 [
@@ -207,7 +260,7 @@ def preview(
             data = image.read_bytes() if image.is_file() else b""
     if not data:
         raise BurnError("Não há imagem nesse instante do vídeo.")
-    notes = [*subtitle.notes, *_font_notes(log)]
+    notes = [*subtitle.notes, *fitted, *_font_notes(log)]
     if not any(start <= seconds + 0.001 < end for start, end in subtitle.cues):
         notes.append("Não há fala neste instante.")
     return data, tuple(notes)
@@ -262,7 +315,7 @@ def burn(
         info = _video(tools, video, cancel)
         media.check_space(partial.parent, info.size * 2)  # recodificado, pode ficar maior
         sound, notes = _sound(info, suffix)
-        with _workspace(folder, info, subtitle, style) as work:
+        with _workspace(tools, folder, info, subtitle, style, cancel) as (work, fitted):
             status.stage = "Gravando a legenda"
             log = media.run(
                 tools,
@@ -286,7 +339,7 @@ def burn(
     late = sum(start >= info.duration for start, _ in subtitle.cues)
     if late:
         notes.append(f"Falas que começam depois do fim do vídeo não aparecem: {late}.")
-    return Result(partial, result.duration, (*subtitle.notes, *_font_notes(log), *notes))
+    return Result(partial, result.duration, (*subtitle.notes, *fitted, *_font_notes(log), *notes))
 
 
 def _sound(info: media.Info, suffix: str) -> tuple[list[str], list[str]]:

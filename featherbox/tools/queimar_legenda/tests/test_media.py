@@ -271,6 +271,24 @@ def test_odd_size_and_late_line(tmp_path, subtitle, burn):
     assert result.notes == ("Falas que começam depois do fim do vídeo não aparecem: 1.",)
 
 
+@pytest.mark.parametrize("font", ["Noto Sans", "Arial"])
+@pytest.mark.parametrize(
+    "word", ["desproporcionadamente", "W" * 60, "https://exemplo.com/" + "i1" * 60]
+)
+def test_word_wider_than_the_image_is_not_cut(tmp_path, subtitle, shot, word, font):
+    phone = make(tmp_path / "em-pe.mp4", size="360x640", sound=())
+    text = f"{SRT.replace(PHRASE, word)}\n2\n00:00:02,000 --> 00:00:03,000\nVocê viu?\n"
+    lines = subtitle(text)
+    image, notes = shot(phone, lines, size=15, font=font)
+    left, right, top, _ = letters(image)
+    assert 0.03 < left < right < 0.97 and top > 0.05
+    assert "para caber: 1." in notes[0]
+    alone = subtitle(SRT.replace(PHRASE, "Você viu?"))
+    assert (
+        shot(phone, lines, 2.5, size=15, font=font)[0] == shot(phone, alone, size=15, font=font)[0]
+    )
+
+
 @pytest.mark.parametrize(
     "source, target, codec, expected",
     [
