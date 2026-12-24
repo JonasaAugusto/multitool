@@ -1,3 +1,4 @@
+import io
 import json
 import subprocess
 import sys
@@ -5,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from featherbox_kit import cli_ai
 from featherbox_kit.ai import ChatResult, Usage
 
 from .. import cli, explain, logic
@@ -216,7 +218,8 @@ class FakeAI:
 
 
 def explain_run(client, *args):
-    return cli.main(["explicar", *map(str, args)], client=client)
+    """Como num script, com --sim. A pergunta antes do envio tem um teste próprio, no fim."""
+    return cli.main(["explicar", *map(str, args), "--sim"], client=client)
 
 
 def test_explain_writes_the_report(pair, capsys):
@@ -301,3 +304,20 @@ def test_ctrl_c_writes_what_was_paid_as_incomplete(pair, tmp_path, monkeypatch, 
     assert "Cancelado" in capsys.readouterr().err
     assert explain_run(Stops(), *paths, "--so-commit") == 1
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("typed,sent", [("s\n", True), ("\n", False), (None, False)])
+def test_nothing_leaves_without_a_yes(pair, monkeypatch, capsys, typed, sent):
+    """``None``: ninguém no terminal, como num script sem --sim."""
+    monkeypatch.setattr(cli_ai, "someone_is_there", lambda: typed is not None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(typed or "s\n"))
+    client = FakeAI()
+    paths = map(str, pair("um\n", f'senha = "{PASSWORD}"\n'))
+    assert cli.main(["explicar", *paths], client) == (0 if sent else 1)
+    out, err = capsys.readouterr()
+    assert len(client.requests) == sent and bool(out) == sent and PASSWORD not in err
+    assert ("[s/N]" in err) == (typed is not None) and ("nada foi enviado" in err) != sent
+    if typed:  # o aviso de segredo vem antes da pergunta
+        assert "conter segredo" in err.partition("[s/N]")[0]
+    if sent:  # o que foi mostrado é o que saiu
+        assert all(message["content"] in err for message in client.requests[0])

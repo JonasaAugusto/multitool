@@ -16,8 +16,10 @@ from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
 from featherbox_kit.cli_ai import (
     add_ai,
+    add_confirmation,
     add_preview,
     client_or_env,
+    confirm_sending,
     deepseek_client,
     show_sending,
     show_usage,
@@ -75,6 +77,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     add_ai(ai, "o diff e os nomes A e B, sem os nomes dos arquivos,")
     add_preview(ai)
+    add_confirmation(ai)
     return parser
 
 
@@ -127,8 +130,12 @@ def _explain(
         _warn(request.warnings)
         show_sending(request.sending())
         return None, 0
+    ready = client_or_env(client)
+    if not args.sim:
+        _warn(request.warnings)  # segredos achados: antes de a pessoa decidir
+    confirm_sending(request.sending(), yes=args.sim)
     try:
-        result = asyncio.run(explain.explain(client_or_env(client), args.modelo, request))
+        result = asyncio.run(explain.explain(ready, args.modelo, request))
     except KeyboardInterrupt:
         if not request.received.answers:
             raise

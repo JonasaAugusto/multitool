@@ -99,6 +99,10 @@ python -m diff_compare.cli explicar antigo.py novo.py --ver-envio
 python -m diff_compare.cli explicar antigo.py novo.py --so-commit
 ```
 
+Antes de enviar, o comando mostra no terminal as instruções e o texto exatos, já mascarados, e só envia se
+você responder `s`. Sem ninguém no terminal, como num script ou com a entrada redirecionada, nada sai sem
+`--sim`, que dispensa a prévia e a pergunta.
+
 O **código de saída** é o do `diff`: 0 se iguais, 1 se diferentes e 2 em caso de erro. Só `explicar`
 foge disso: 0 se deu certo, 1 em caso de falha ou de explicação incompleta e 2 se o uso estiver errado. Ele usa a chave da variável
 `DEEPSEEK_API_KEY`, e `--ver-envio` mostra o pedido sem enviar nem exigir chave. Na linha de
