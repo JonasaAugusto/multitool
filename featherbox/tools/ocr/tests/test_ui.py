@@ -1,11 +1,14 @@
 """Tela do OCR com leitura de verdade (os modelos vêm no pacote rapidocr)."""
 
 import asyncio
+import json
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from featherbox_kit.ocr.layout import Item
 
 from .. import logic, ui
 from .test_logic import draw
@@ -108,6 +111,79 @@ def test_page_reads_and_saves_outside_the_app(qtbot, tmp_path, monkeypatch, loop
     folder = ctx.files.folder
     ctx.close()
     assert not folder.exists()
+
+
+@pytest.fixture
+def answers(monkeypatch):
+    """Respostas às confirmações, sem abrir janela. ``asked`` guarda as perguntas."""
+
+    class Answers:
+        accept = True
+
+        def __init__(self):
+            self.asked = []
+
+    state = Answers()
+
+    def confirm(_parent, title, text, action="Confirmar"):
+        state.asked.append(f"{title} {text} {action}")
+        return state.accept
+
+    monkeypatch.setattr(ui, "confirm", confirm)
+    return state
+
+
+def read(page, *lines):
+    """Põe na tela uma leitura pronta, sem rodar o OCR."""
+    items = [Item(text, 0.99, 0, n * 20, 200, n * 20 + 12) for n, text in enumerate(lines)]
+    page._done([logic.Document("nota.png", [logic.Page(items, 0, 200, 200)])])
+    return page.text.toPlainText()
+
+
+def test_changing_the_layout_asks_before_dropping_corrections(qtbot, tool_context, answers):
+    _, page = make_page(qtbot, tool_context)
+    original = read(page, "um texto", "em linhas")
+    page.layout_mode.setCurrentIndex(1)
+    assert not answers.asked and page.text.toPlainText() == "um texto em linhas\n"
+    page.layout_mode.setCurrentIndex(0)
+    page.text.setPlainText("corrigido à mão")
+    page.format.setCurrentIndex(1)  # prepara outro arquivo, mas o texto continua corrigido
+    answers.accept = False
+    page.layout_mode.setCurrentIndex(1)
+    assert page.text.toPlainText() == "corrigido à mão" and len(answers.asked) == 1
+    assert page.layout_mode.currentData() == "linhas"
+    answers.accept = True
+    page.restore_original()
+    assert page.text.toPlainText() == original and not page.original_button.isEnabled()
+
+
+def test_a_new_reading_asks_before_dropping_corrections(qtbot, tool_context, tmp_path, answers):
+    _, page = make_page(qtbot, tool_context)
+    read(page, "um texto")
+    page.text.setPlainText("corrigido à mão")
+    draw(tmp_path / "outra.png")
+    page.set_sources([tmp_path / "outra.png"])
+    answers.accept = False
+    page.start()
+    assert page.task is None and page.text.toPlainText() == "corrigido à mão"
+    assert len(answers.asked) == 1
+
+
+def test_json_carries_the_corrected_text(qtbot, tool_context, tmp_path, monkeypatch, answers):
+    from featherbox.ui import dialogs
+
+    ctx, page = make_page(qtbot, tool_context)
+    read(page, "um texto")
+    page.format.setCurrentIndex(1)
+    plain = ctx.files.get(page.save_button.artifact.id)
+    assert Path(plain.path).read_text("utf-8") == logic.to_json(page.documents)
+    page.text.setPlainText("um texto melhor")
+    target = tmp_path / "nota.json"
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: str(target))
+    assert page.save_button.save() == target
+    data = json.loads(target.read_text("utf-8"))
+    assert data["texto_corrigido"] == "um texto melhor" and data["aviso"]
+    assert data["documentos"] == json.loads(logic.to_json(page.documents))
 
 
 def test_opening_the_page_does_not_import_heavy_libraries():

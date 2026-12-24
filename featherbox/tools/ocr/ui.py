@@ -13,6 +13,7 @@ from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QPlainTextEdit, QProgressBar
 
 from featherbox_kit.files import FileError
+from featherbox_kit.qt.dialogs import confirm
 from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
@@ -24,7 +25,7 @@ from featherbox_kit.qt.widgets import (
     row,
 )
 
-from . import logic
+from . import improve, logic
 
 _LAYOUTS = (("linhas", "Manter as linhas da imagem"), ("paragrafos", "Unir em parágrafos"))
 _FORMATS = (("txt", "Texto (.txt)"), ("json", "JSON com posições (.json)"))
@@ -56,7 +57,9 @@ class OcrPage(ToolPage):
         self.pasted: QImage | None = None
         self.documents: list[logic.Document] = []
         self.stem = "texto"
-        self.edited = False
+        self.edited = False  # mudou depois do último arquivo preparado
+        self._recognized = ""  # o texto do OCR, como a caixa o devolve
+        self._layout_index = 0
         self.task: asyncio.Task | None = None
         self._cancel = threading.Event()
         self._status = logic.Status()
@@ -81,7 +84,7 @@ class OcrPage(ToolPage):
         form.addRow("Arquivo", self.format)
         form.addRow("", self.rotate)
         entry.body.addLayout(form)
-        self.layout_mode.currentIndexChanged.connect(lambda _: self._rebuild())
+        self.layout_mode.currentIndexChanged.connect(self._layout_changed)
         self.format.currentIndexChanged.connect(lambda _: self._publish())
         self.run_button = button("Extrair texto", "primary", "text")
         self.run_button.clicked.connect(self.start)
@@ -104,11 +107,13 @@ class OcrPage(ToolPage):
         output.body.addWidget(self.text)
         self.copy_button = button("Copiar texto")
         self.copy_button.clicked.connect(self.copy)
+        self.original_button = button("Voltar ao texto reconhecido")
+        self.original_button.clicked.connect(self.restore_original)
         self.save_button = _SaveText(ctx, self._apply_edits)
         self.save_button.saved.connect(
             lambda path: self.status.show_message(f"Salvo em {path}", "ok")
         )
-        output.body.addLayout(row(self.copy_button, self.save_button))
+        output.body.addLayout(row(self.copy_button, self.save_button, self.original_button))
         output.body.addWidget(muted(ctx.unsaved_note))
         self.body.addWidget(output)
         self.body.addStretch(1)
@@ -157,6 +162,7 @@ class OcrPage(ToolPage):
         self.run_button.setEnabled(bool(self.sources or self.pasted) and not busy)
         self.cancel_button.setVisible(busy)
         self.copy_button.setEnabled(bool(self.text.toPlainText()))
+        self.original_button.setEnabled(self.corrected)
         for widget in (self.drop, self.paste_button, self.rotate):
             widget.setEnabled(not busy)
 
@@ -172,14 +178,18 @@ class OcrPage(ToolPage):
             except (logic.OcrError, OSError) as error:
                 self.status.show_message(str(error), "error")
                 return
-            self.stem = self.sources[0].stem
-        else:
-            self.stem = f"colado-{time.strftime('%Y%m%d-%H%M%S')}"
+        if not self._may_discard("Extrair de novo"):
+            return
+        self._apply_edits()  # o texto anterior fica guardado como foi corrigido
+        self.stem = (
+            self.sources[0].stem if self.sources else f"colado-{time.strftime('%Y%m%d-%H%M%S')}"
+        )
         self._cancel = threading.Event()
         self._status = logic.Status("Preparando…")
         # O resultado anterior não salvo continua na Lixeira.
         self.save_button.set_artifact(None)
         self.documents = []
+        self._recognized = ""
         self._set_text("")
         self.bar.setValue(0)
         self.bar.show()
@@ -259,39 +269,72 @@ class OcrPage(ToolPage):
         self.status.show_message(" ".join(parts), "warn" if failures else "ok")
 
     # -- resultado ---------------------------------------------------------------
+    @property
+    def corrected(self) -> bool:
+        """Se o texto na tela já não é o que o OCR leu."""
+        return bool(self.documents) and self.text.toPlainText() != self._recognized
+
+    def _may_discard(self, action: str) -> bool:
+        return not self.corrected or confirm(
+            self,
+            "Descartar as correções?",
+            "O texto foi corrigido na tela, e isto o troca pelo texto lido da imagem. Para guardar "
+            "as correções, cancele e salve ou copie o texto antes.",
+            action,
+        )
+
     def _set_text(self, value: str) -> None:
         self.text.blockSignals(True)
         self.text.setPlainText(value)
         self.text.blockSignals(False)
         self.edited = False
-        self.copy_button.setEnabled(bool(value))
+        self._text_changed()
 
     def _text_edited(self) -> None:
         self.edited = True
+        self._text_changed()
+
+    def _text_changed(self) -> None:
         self.copy_button.setEnabled(bool(self.text.toPlainText()))
+        self.original_button.setEnabled(self.corrected)
+
+    def _layout_changed(self, index: int) -> None:
+        if not self._may_discard("Trocar a disposição"):
+            self.layout_mode.blockSignals(True)
+            self.layout_mode.setCurrentIndex(self._layout_index)
+            self.layout_mode.blockSignals(False)
+            return
+        self._layout_index = index
+        self._rebuild()
+
+    def restore_original(self) -> None:
+        if self._may_discard("Voltar ao texto reconhecido"):
+            self._rebuild()
 
     def _rebuild(self) -> None:
         """Refaz o texto a partir do reconhecimento (descarta correções manuais)."""
         if not self.documents:
             return
         self._set_text(logic.to_text(self.documents, self.layout_mode.currentData()))
+        self._recognized = self.text.toPlainText()
+        self.original_button.setEnabled(False)
         self._publish()
 
     def _publish(self) -> None:
         if not self.documents:
             return
         fmt = self.format.currentData()
+        content = self.text.toPlainText()
         if fmt == "json":
-            content = logic.to_json(self.documents)
-        else:
-            content = self.text.toPlainText()
+            recognized = logic.to_json(self.documents)
+            content = improve.corrected_json(recognized, content) if self.corrected else recognized
         self._discard_pending()
         artifact = self.ctx.files.create(f"{self.stem}.{fmt}", content.encode("utf-8"))
         self.save_button.set_artifact(artifact)
         self.edited = False
 
     def _apply_edits(self) -> None:
-        if self.edited and self.documents and self.format.currentData() == "txt":
+        if self.edited and self.documents:
             self._publish()
 
     def _discard_pending(self) -> None:
