@@ -15,17 +15,25 @@ import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from featherbox_kit import media
 
 from . import dsp
 
+if TYPE_CHECKING:
+    from numpy import ndarray
+
+METHODS = ("modelo", "rapido")
+FAST_NOTE = "Opção sem download, só para chiado leve e constante em fala clara."
 MAX_SECONDS = 3 * 3600
 MAX_CHANNELS = 8
 SAMPLE_SECONDS = 15  # trecho sugerido para ouvir antes
 MAX_SAMPLE_SECONDS = 30
 _SAMPLE = 4  # bytes de um float32
 _RAW = ("-f", "f32le")
+_FAST_DELAY = 1_200  # atraso do filtro, em amostras (25 ms)
+_QUIETEST, _LOUDEST = -80.0, -30.0  # chiado aceito pelo método rápido, em dB
 
 
 class NoiseError(Exception):
@@ -168,3 +176,80 @@ def _check_length(seconds: float) -> None:
             f"O som tem mais de {MAX_SECONDS // 3600} horas, e esse é o limite. Divida o arquivo "
             "em partes menores."
         )
+
+
+# -- tratamento ---------------------------------------------------------------
+def clean(
+    audio: Audio,
+    folder: Path,
+    *,
+    method: str = "modelo",
+    status: Status | None = None,
+    cancel: threading.Event | None = None,
+) -> Path:
+    """Trata o som inteiro e devolve o arquivo cru, com as mesmas amostras de ``audio``.
+
+    Chamar de novo com a mesma pasta troca o resultado anterior. Em erro ou cancelamento, nada fica.
+    """
+    if method not in METHODS:
+        raise ValueError(method)
+    update = _progress(status or Status(), "Reduzindo o ruído")
+    destination = Path(folder).resolve() / "tratado.f32"
+    try:
+        _fast(audio, destination, update, cancel)
+        if destination.stat().st_size != audio.path.stat().st_size:
+            raise NoiseError("O som tratado saiu com outra duração, e foi descartado.")
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
+    return destination
+
+
+def _raw_input(path: Path, channels: int) -> list[str]:
+    """Entrada crua, feita por esta ferramenta: não passa pelos limites da mídia do usuário."""
+    return [*_RAW, "-ar", str(dsp.RATE), "-ac", str(channels), "-i", str(path)]
+
+
+def _fast(audio: Audio, destination: Path, update, cancel: threading.Event | None) -> None:
+    # O acompanhamento automático do filtro (tn=1) quase não reduzia nada, e nada mesmo com um canal
+    # em silêncio: por isso, o nível do chiado é medido aqui.
+    filters = f"afftdn=nr=12:nf={_noise_floor(audio):.1f}"
+    # Descarta o atraso no começo e o repõe com silêncio no fim: nenhuma amostra sai do lugar.
+    filters += f",atrim=start_sample={_FAST_DELAY},apad=whole_len={audio.samples}"
+    arguments = [*_raw_input(audio.path, audio.channels), "-af", filters]
+    arguments += ["-c:a", "pcm_f32le", *_RAW, str(destination)]
+    with _readable_errors():
+        media.run(
+            media.find_tools(),
+            arguments,
+            total=audio.samples / dsp.RATE,
+            on_progress=update,
+            cancel=cancel,
+        )
+
+
+def _noise_floor(audio: Audio) -> float:
+    """Nível do chiado, em dB: o dos momentos mais quietos, em até 2.000 pontos do arquivo."""
+    import numpy as np
+
+    size = min(audio.samples, dsp.RATE // 10)
+    starts = np.unique(np.linspace(0, audio.samples - size, 2_000, dtype=np.int64))
+    levels = np.empty((starts.size, audio.channels))
+    for row, start in enumerate(starts):
+        piece = _read(audio.path, audio.channels, int(start), size)
+        levels[row] = np.sqrt(np.mean(np.nan_to_num(piece).astype(np.float64) ** 2, axis=0))
+    floors = [
+        np.percentile(heard, 10)
+        for channel in levels.T
+        if (heard := channel[channel > 1e-5]).size  # silêncio digital não diz nada do chiado
+    ]
+    loudest = 20 * math.log10(max(floors)) if floors else _QUIETEST
+    return min(_LOUDEST, max(_QUIETEST, loudest))
+
+
+def _read(path: Path, channels: int, start: int, count: int) -> ndarray:
+    """``count`` amostras por canal a partir de ``start``, sem ler o resto do arquivo."""
+    import numpy as np
+
+    offset = start * channels * _SAMPLE
+    return np.fromfile(path, "<f4", count * channels, offset=offset).reshape(-1, channels)

@@ -3,6 +3,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from featherbox_kit import media
@@ -67,3 +68,22 @@ def test_a_false_duration_does_not_pass_the_limit(monkeypatch, tmp_path):
     with pytest.raises(logic.NoiseError, match="limite"):
         logic.extract(Path("a.mp4"), tmp_path, tools=TOOLS)
     assert not list(tmp_path.iterdir())
+
+
+# -- nível do chiado --
+def raw(folder: Path, wave: np.ndarray, name: str = "original.f32") -> logic.Audio:
+    path = folder / name
+    wave.astype("<f4").tofile(path)
+    return logic.Audio(path, wave.shape[1], len(wave), track(channels=wave.shape[1]), info())
+
+
+def test_noise_level_comes_from_the_quiet_moments(tmp_path):
+    wave = np.random.default_rng(3).normal(0, 0.005, (480_000, 2))  # -46 dB
+    wave[:, 1] = 0
+    wave[: 480_000 * 3 // 4, 0] += 0.3 * np.sin(np.arange(480_000 * 3 // 4) / 20)
+    assert logic._noise_floor(raw(tmp_path, wave)) == pytest.approx(-46, abs=0.5)
+
+
+@pytest.mark.parametrize("level, expected", [(0.0, -80), (1e-7, -80), (0.5, -30)])
+def test_noise_level_stays_in_the_filter_range(tmp_path, level, expected):
+    assert logic._noise_floor(raw(tmp_path, np.full((100, 1), level))) == expected

@@ -127,3 +127,24 @@ def test_cancel_during_extraction(tmp_path):
         with pytest.raises(logic.Cancelled):
             logic.extract(file, tmp_path, status=status, cancel=cancel)
     assert [path.name for path in tmp_path.iterdir()] == ["a.wav"]
+
+
+# -- método rápido --
+def test_fast_method_keeps_every_sample_in_place(tmp_path):
+    noisy = "aevalsrc='if(between(t,2,2.001),0.8,(random(0)-0.5)/50)|0':s=48000:d=4"
+    audio = logic.extract(sound(tmp_path / "a.wav", source=noisy), tmp_path)
+    status = logic.Status()
+    treated = samples(audio, logic.clean(audio, tmp_path, method="rapido", status=status))
+    before = samples(audio)
+    assert treated.shape == before.shape and onset(treated[:, 0]) == PULSE
+    quiet = slice(RATE, PULSE - 4800)
+    assert treated[quiet, 0].std() < before[quiet, 0].std() * 0.5
+    assert np.abs(treated[:, 1]).max() < 1e-4  # o canal em silêncio não recebe nada do outro
+    assert (status.stage, status.fraction) == ("Reduzindo o ruído", 1.0)
+
+
+@pytest.mark.parametrize("seconds", [0.01, 0.5])  # mais curto que o atraso do filtro
+def test_fast_method_with_a_short_sound(tmp_path, seconds):
+    file = sound(tmp_path / "a.wav", source=f"sine=440:r=48000:d={seconds}")
+    audio = logic.extract(file, tmp_path)
+    assert samples(audio, logic.clean(audio, tmp_path, method="rapido")).size == RATE * seconds
