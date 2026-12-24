@@ -454,6 +454,55 @@ def test_measure_rejects(program, tmp_path, as_program, body, problem):
     assert all(problem in text for text in result["problemas"])
 
 
+# -- abrir ---------------------------------------------------------------------
+OPENED = """\
+data = Path(os.environ["FEATHERBOX_DATA_DIR"])
+def log(level):
+    with open(data / "logs" / "app.log", "a", encoding="utf-8") as file:
+        print(f"2026-12-24 10:00:00 | {level:<8} | teste - texto", file=file)
+(data / "abriu").touch()
+"""
+
+
+def open_profile(command, tmp_path, data):
+    output = tmp_path / "aberto"
+    options = ["--dados", str(data), "--saida", str(output), "--espera", "0.3"]
+    return executavel.main(["abrir", command[-1], *options]), output / "abrir.json"
+
+
+@pytest.mark.parametrize(
+    ("body", "problem"),
+    [
+        ("log('INFO'); window('Principal'); pump(30)", None),
+        ("log('ERROR'); window('Principal'); pump(30)", "Erro no registro"),
+        ("window('Rápida'); pump(0.1)", "O programa fechou sozinho."),
+        ("sys.exit(1)", "A janela principal não apareceu."),
+    ],
+)
+def test_open_uses_the_given_profile(program, tmp_path, as_program, body, problem):
+    data = tmp_path / "perfil"
+    (data / "logs").mkdir(parents=True)
+    old = "2026-12-23 10:00:00 | ERROR    | de outra vez\n"
+    (data / "logs" / "app.log").write_text(old, "utf-8")
+    code, file = open_profile(program(OPENED + body), tmp_path, data)
+    found = json.loads(file.read_text("utf-8"))["problemas"]
+    assert (data / "abriu").exists()
+    assert code == bool(problem) and len(found) == bool(problem)
+    assert not problem or problem in found[0]
+
+
+def test_open_refuses_the_real_profile_and_a_missing_one(
+    program, tmp_path, as_program, monkeypatch
+):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local-inventado"))
+    real = tmp_path / "local-inventado" / "Featherbox"
+    real.mkdir(parents=True)
+    command = program(OPENED)
+    for data in (real, real.parent, tmp_path / "nenhum"):
+        assert open_profile(command, tmp_path, data)[0] == 2
+    assert not list(real.iterdir())
+
+
 def test_help_says_what_the_measure_does_not_show(capsys):
     with pytest.raises(SystemExit) as stop:
         executavel.main(["medir", "--help"])
