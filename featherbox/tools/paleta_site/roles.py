@@ -34,6 +34,10 @@ class Role:
     reason: str
     sure: bool
 
+    def describe(self) -> str:
+        """Motivo para mostrar, com "provável" quando o indício é fraco."""
+        return f"provável: {self.reason}" if self.color and not self.sure else self.reason
+
 
 _BACKGROUND = ("background", "background-color")
 _MIN_USES = 2
