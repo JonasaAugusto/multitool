@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 
 from ..logic import TokenError
-from ..prices import PriceTable
+from ..prices import PriceTable, Usage, estimate_cost
 
 D = Decimal
 SOURCES = {
@@ -65,3 +65,53 @@ def test_modelo_so_casa_se_identico_e_unico(table):
 def test_preco_invalido_e_recusado(table, change):
     with pytest.raises(TokenError):
         replace(table.prices("gpt-4o")[0], **change)
+
+
+def test_custo_do_deepseek_com_cache_nas_duas_faixas(table):
+    usage = Usage(1_000_000, cached=400_000, output=100_000)
+    off_peak, peak = estimate_cost(table, "deepseek-flash", usage)
+    # 600 mil x 0,15 + 400 mil x 0,003 + 100 mil x 0,60
+    assert (off_peak.band, off_peak.total) == ("fora_do_pico", D("0.1512"))
+    assert off_peak.parts == {
+        "input": D("0.09"),
+        "cache_read": D("0.0012"),
+        "cache_write": 0,
+        "output": D("0.06"),
+    }
+    assert (peak.band, peak.total) == ("pico", D("0.3024"))
+
+
+@pytest.mark.parametrize(
+    ("model", "tokens", "total"),
+    [
+        ("openai/gpt-6.2-sol", 272_000, "0.554"),  # 0,544 + 0,01
+        ("openai/gpt-6.2-sol", 272_001, "1.103004"),  # 1,088004 + 0,015
+        ("anthropic/claude-haiku-5-5", 100_000, "0.0105"),
+        ("anthropic/claude-haiku-5-5", 100_001, "0.0525005"),
+        ("anthropic/claude-opus-5-6", 1_000_000, "4.02"),
+    ],
+)
+def test_faixa_pelo_tamanho_vale_para_a_chamada_inteira(table, model, tokens, total):
+    (cost,) = estimate_cost(table, model, Usage(tokens, output=1000))
+    assert cost.total == D(total)
+
+
+def test_cache_gravado(table):
+    (cost,) = estimate_cost(table, "claude-opus-5-6", Usage(3_000_000, 1_000_000, 1_000_000))
+    assert cost.total == D("9.20")  # 4 + 0,20 + 5
+
+
+@pytest.mark.parametrize("model", ["claude-opus-9", "deepseek-flash-x", "openai/gpt-6"])
+def test_preco_desconhecido_nao_vira_custo(table, model):
+    assert estimate_cost(table, model, Usage(1000)) == []
+
+
+def test_cache_sem_preco_e_erro_e_nao_zero(table):
+    with pytest.raises(TokenError, match="cache gravado de google/gemini-helium é desconhecido"):
+        estimate_cost(table, "gemini-helium", Usage(1000, cache_written=10))
+
+
+@pytest.mark.parametrize("args", [(-1,), (1.5,), (True,), (10, 6, 5), (10**13,), (1, 0, 0, -1)])
+def test_uso_invalido(args):
+    with pytest.raises(TokenError):
+        Usage(*args)

@@ -11,7 +11,7 @@ import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from functools import lru_cache
 from pathlib import Path
 
@@ -149,3 +149,63 @@ class PriceTable:
     def prices(self, model: str) -> list[Price]:
         """Vazia quando o preço é desconhecido."""
         return list(self._rows.get(self.resolve(model) or "", ()))
+
+
+@dataclass(frozen=True)
+class Usage:
+    """Tokens de uma chamada. A entrada inclui os que vieram do cache e os gravados nele."""
+
+    input: int
+    cached: int = 0
+    cache_written: int = 0
+    output: int = 0
+
+    def __post_init__(self) -> None:
+        for value in (self.input, self.cached, self.cache_written, self.output):
+            if type(value) is not int or not 0 <= value <= _MAX_TOKENS:
+                raise TokenError(
+                    "As quantidades de tokens precisam ser números inteiros positivos."
+                )
+        if self.cached + self.cache_written > self.input:
+            raise TokenError("Os tokens do cache não podem passar do total de entrada.")
+
+
+@dataclass(frozen=True)
+class Cost:
+    """Dólares de uma chamada. ``parts``: input (sem cache), cache_read, cache_write e output."""
+
+    band: str
+    total: Decimal
+    parts: dict[str, Decimal]
+    price: Price
+
+
+def estimate_cost(table: PriceTable, model: str, usage: Usage) -> list[Cost]:
+    """Um custo por faixa de horário; vazia se o preço do modelo é desconhecido."""
+    chosen: dict[str, Price] = {}
+    for price in table.prices(model):  # em ordem crescente de "above"
+        # Acima do limite, o preço maior vale para a chamada inteira.
+        if price.above == 0 or usage.input > price.above:
+            chosen[price.band] = price
+    return [_cost(price, usage) for price in chosen.values()]
+
+
+def _cost(price: Price, usage: Usage) -> Cost:
+    amounts = {
+        "input": usage.input - usage.cached - usage.cache_written,
+        "cache_read": usage.cached,
+        "cache_write": usage.cache_written,
+        "output": usage.output,
+    }
+    parts = {}
+    with localcontext(prec=60):  # o bastante para nenhum valor aceito ser arredondado
+        for field, tokens in amounts.items():
+            value = getattr(price, field)
+            if value is None and tokens:
+                raise TokenError(
+                    f"O preço de {_VALUES[field]} de {price.model} é desconhecido. "
+                    "Informe esse preço ou calcule sem o cache."
+                )
+            parts[field] = tokens * value / _PER if tokens else Decimal(0)
+        total = sum(parts.values(), Decimal(0))
+    return Cost(price.band, total, parts, price)
