@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import re
+import threading
 import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from featherbox_kit import images
+from featherbox_kit.processes import ProcessCancelled
 
 if TYPE_CHECKING:
     from .background import Mask
@@ -429,6 +431,18 @@ def _unique(name: str, used: set[str]) -> str:
     return candidate
 
 
+def _check(cancel: threading.Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise ProcessCancelled("O lote foi cancelado.")
+
+
+def default_models_dir(env: Mapping[str, str] | None = None) -> Path:
+    """Pasta dos modelos fora do app; a exportação procura esta função aqui."""
+    from . import background
+
+    return background.default_models_dir(env)
+
+
 def run_batch(
     paths: Sequence[Path],
     options: Options,
@@ -436,10 +450,12 @@ def run_batch(
     progress: Callable[[int, int], None] | None = None,
     *,
     masks: Mapping[Path, Mask | str] | None = None,
+    cancel: threading.Event | None = None,
 ) -> BatchResult:
     """Uma imagem gera um arquivo; várias geram um ZIP. Falhas não interrompem o lote.
 
     ``masks`` é o resultado de ``background.masks``, exigido por ``options.needs_mask``.
+    ``cancel`` para entre duas imagens, com ``ProcessCancelled``, e nada fica em ``out_dir``.
     """
     options.validate()
     if not paths:
@@ -452,23 +468,31 @@ def run_batch(
     out_dir = Path(out_dir)
     if len(paths) == 1:
         mask = masks.get(Path(paths[0]))
+        _check(cancel)
         name, data = process(paths[0], options, logo, mask, warn=warnings.append)
+        _check(cancel)
         (out_dir / name).write_bytes(data)
         return BatchResult(out_dir / name, 1, [], warnings)
     target = out_dir / "imagens-editadas.zip"
     errors: list[str] = []
     used: set[str] = set()
-    # As imagens já são comprimidas: o ZIP só as agrupa.
-    with zipfile.ZipFile(target, "w", zipfile.ZIP_STORED) as archive:
-        for index, path in enumerate(paths, 1):
-            try:
-                mask = masks.get(Path(path))
-                name, data = process(path, options, logo, mask, warn=warnings.append)
-                archive.writestr(_unique(name, used), data)
-            except ImageError as error:
-                errors.append(str(error))
-            if progress:
-                progress(index, len(paths))
+    try:
+        # As imagens já são comprimidas: o ZIP só as agrupa.
+        with zipfile.ZipFile(target, "w", zipfile.ZIP_STORED) as archive:
+            for index, path in enumerate(paths, 1):
+                _check(cancel)
+                try:
+                    mask = masks.get(Path(path))
+                    name, data = process(path, options, logo, mask, warn=warnings.append)
+                    archive.writestr(_unique(name, used), data)
+                except ImageError as error:
+                    errors.append(str(error))
+                if progress:
+                    progress(index, len(paths))
+            _check(cancel)
+    except BaseException:  # cancelado, disco cheio: um ZIP pela metade pareceria pronto
+        target.unlink(missing_ok=True)
+        raise
     if not used:
         target.unlink()
         return BatchResult(None, 0, errors)

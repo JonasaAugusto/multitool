@@ -1,9 +1,12 @@
 import io
 import random
+import threading
 import zipfile
 
 import pytest
 from PIL import Image, ImageDraw
+
+from featherbox_kit.processes import ProcessCancelled
 
 from .. import logic
 from ..background import Mask
@@ -194,3 +197,46 @@ def test_crop_needs_a_subject(tmp_path):
         logic.process(path, options)
     with pytest.raises(logic.ImageError, match="folga"):
         logic.Options(crop="subject", margin=101).validate()
+
+
+# -- interrupção -------------------------------------------------------------
+def test_cancelled_batch_leaves_nothing(tmp_path):
+    paths = [_scene(tmp_path / f"{number}.png")[0] for number in range(3)]
+    out = tmp_path / "saida"
+    out.mkdir()
+    options, seen = logic.Options(format="webp"), []
+
+    for stop_at in (1, 3):  # no meio e depois da última
+        cancel = threading.Event()
+
+        def progress(done, total, cancel=cancel, stop_at=stop_at):
+            seen.append(done)
+            if done == stop_at:
+                cancel.set()
+
+        with pytest.raises(ProcessCancelled):
+            logic.run_batch(paths, options, out, progress, cancel=cancel)
+        assert not any(out.iterdir())
+    assert seen == [1, 1, 2, 3]
+    with pytest.raises(ProcessCancelled):
+        logic.run_batch(paths[:1], options, out, cancel=cancel)
+    assert not any(out.iterdir())
+
+
+def test_failure_to_write_leaves_nothing(tmp_path, monkeypatch):
+    paths = [_scene(tmp_path / f"{number}.png")[0] for number in range(2)]
+    out = tmp_path / "saida"
+    out.mkdir()
+
+    def full(*_):
+        raise OSError("disco cheio")
+
+    monkeypatch.setattr(logic.zipfile.ZipFile, "writestr", full)
+    with pytest.raises(OSError, match="disco cheio"):
+        logic.run_batch(paths, logic.Options(format="webp"), out)
+    assert not any(out.iterdir())
+
+
+def test_models_folder_is_found_from_the_logic(tmp_path):
+    folder = logic.default_models_dir({"LOCALAPPDATA": str(tmp_path)})
+    assert folder == tmp_path / "image_batch" / "modelos"
