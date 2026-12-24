@@ -15,6 +15,7 @@ from typing import Any
 from featherbox.core.manifest import CATEGORIES, ToolManifest
 from featherbox.core.params import validate_params
 from featherbox.services.deepseek import DeepSeekClient, DeepSeekError, DeepSeekModel
+from featherbox_kit.sensitive import secret_spans
 
 MAX_QUERY = 2000
 _MAX_REASON = 300
@@ -84,6 +85,8 @@ def _check_query(query: str) -> str:
         raise DeepSeekError("Digite o que você quer fazer.")
     if len(query) > MAX_QUERY:
         raise DeepSeekError(f"A frase passa de {MAX_QUERY} caracteres; resuma o pedido.")
+    if secret_spans(query):
+        raise DeepSeekError("A frase parece ter uma senha ou chave e não foi enviada.")
     return query
 
 
