@@ -5,7 +5,7 @@ category = "Dev"
 icon = "text"
 entry = "ui:TokensPage"
 order = 75
-keywords = ["token", "tokens", "custo", "preço", "llm", "ia", "gpt", "claude", "deepseek", "gemini"]
+keywords = ["token", "tokens", "custo", "preço", "llm", "ia", "gpt", "claude", "deepseek", "gemini", "gastar", "quanto custa", "chatgpt"]
 output_types = ["texto"]
 
 [params]
