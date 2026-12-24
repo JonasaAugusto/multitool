@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -73,6 +74,11 @@ def at_once(audio, engine):
     segment, step, fade = engine.layout.segment, engine.layout.step, engine.layout.fade
     border = segment - step
     extended = audio.astype(np.float64)
+    mean, deviation = 0.0, 1.0
+    if engine.layout.normalize:
+        mono = extended.mean(axis=0)
+        mean, deviation = mono.mean(), mono.std() or 1.0
+    extended = (extended - mean) / deviation
     mirrored = audio.shape[1] > 2 * border and border > 0
     if mirrored:
         extended = np.pad(extended, ((0, 0), (border, border)), "reflect")
@@ -91,7 +97,7 @@ def at_once(audio, engine):
             window[segment - fade :] = np.linspace(1, 0, fade) if fade > 1 else 0
         result[:, start : start + size] += (engine.vocals(block) * window)[:, :size]
         weights[start : start + size] += window[:size]
-    result /= weights
+    result = result / weights * deviation + mean
     return result[:, border:-border] if mirrored else result
 
 
@@ -102,10 +108,12 @@ def test_same_block_gives_the_original(samples):
     np.testing.assert_allclose(result, audio, rtol=0, atol=1e-6)
 
 
+@pytest.mark.parametrize("normalize", [False, True])
 @pytest.mark.parametrize("layout", LAYOUTS)
 @pytest.mark.parametrize("samples", [1, 99, 201, 399, 400, 401, 1_999, 40_003])
-def test_same_as_everything_in_memory(layout, samples):
-    audio = noise(samples)
+def test_same_as_everything_in_memory(layout, samples, normalize):
+    layout = replace(layout, normalize=normalize)
+    audio = noise(samples) * 0.3 + 0.1
     expected = at_once(audio, engine_with(layout))
     np.testing.assert_allclose(stream(audio, engine_with(layout)), expected, rtol=0, atol=1e-6)
 
@@ -123,6 +131,43 @@ def test_no_click_when_blocks_differ():
     steepest = (max(fake_engine.GAINS) - min(fake_engine.GAINS)) / (LAYOUT.fade - 1)
     assert np.ptp(result) > 0.2  # os ganhos aparecem: o teste não passa por falta de emenda
     assert np.abs(np.diff(result)).max() <= steepest * 1.001
+
+
+def test_engine_receives_the_normalized_music():
+    """O volume muda ao longo da música: a média e o desvio são os da música inteira."""
+    samples = 6 * SEGMENT + 5
+    audio = noise(samples) * np.linspace(0.05, 0.6, samples, dtype=np.float32) + 0.2
+    blocks = []
+
+    class Recorder(fake_engine.FakeEngine):
+        def vocals(self, block):
+            blocks.append(block.copy())
+            return super().vocals(block)
+
+    engine = Recorder((1.0,))
+    engine.layout = replace(LAYOUT, normalize=True)
+    np.testing.assert_allclose(stream(audio, engine), audio, rtol=0, atol=1e-6)
+    mono = audio.astype(np.float64).mean(axis=0)
+    # o segundo bloco começa junto com a música: a borda tem um passo
+    expected = (audio[:, :SEGMENT] - mono.mean()) / mono.std()
+    np.testing.assert_allclose(blocks[1], expected, rtol=0, atol=1e-5)
+
+
+@pytest.mark.parametrize("normalize", [False, True])
+@pytest.mark.parametrize("value", [0.0, 0.1])
+def test_silence_stays_silent(normalize, value):
+    """Sem variação, inclusive com desvio constante do zero, não há por que dividir."""
+    audio = np.full((2, 5 * SEGMENT + 9), value, np.float32)
+    result = stream(audio, engine_with(replace(LAYOUT, normalize=normalize), (1.0,)))
+    np.testing.assert_allclose(result, audio, rtol=0, atol=1e-6 if value else 0)
+
+
+def test_opposite_channels_are_not_silence():
+    """A média dos canais se anula, mas há som: ele não pode sumir nem virar infinito."""
+    left = noise(5 * SEGMENT)[0]
+    audio = np.stack([left, -left])
+    result = stream(audio, engine_with(replace(LAYOUT, normalize=True), (1.0,)))
+    np.testing.assert_allclose(result, audio, rtol=0, atol=1e-6)
 
 
 def test_empty_music():

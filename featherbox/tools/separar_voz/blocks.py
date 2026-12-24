@@ -18,6 +18,8 @@ Read = Callable[[int, int], "ndarray"]  # (início, quantidade) -> (2, quantidad
 Write = Callable[["ndarray"], None]  # pedaços em ordem
 Report = Callable[[int, int], None]  # (blocos prontos, total)
 
+_SILENCE = 1e-8  # desvio abaixo do menor passo de um áudio de 24 bits
+
 
 def count(samples: int, layout: Layout) -> int:
     """Quantos blocos o motor vai receber."""
@@ -38,6 +40,7 @@ def separate(read: Read, write: Write, samples: int, engine: Engine, report: Rep
     total = count(samples, layout)
     if total == 0:
         return
+    mean, deviation = _level(read, samples, segment) if layout.normalize else (0.0, 1.0)
     border = _border(samples, layout)
     length = samples + 2 * border
     # A rampa começa em zero: sem sobreposição, sobrariam amostras sem peso nenhum.
@@ -50,6 +53,8 @@ def separate(read: Read, write: Write, samples: int, engine: Engine, report: Rep
         start = index * step
         size = min(segment, length - start)
         part = _read_mirrored(read, start - border, size, samples)
+        if layout.normalize:  # antes de completar: os zeros do fim não são normalizados
+            part = (part - mean) / deviation
         voice = _checked(engine.vocals(_complete(part, segment)), segment)
 
         window = np.ones(segment, np.float32)
@@ -64,7 +69,7 @@ def separate(read: Read, write: Write, samples: int, engine: Engine, report: Rep
         first = max(border - start, 0)
         last = min(step, border + samples - start)
         if first < last:
-            write(mixed[:, first:last] / weight[first:last])
+            write(mixed[:, first:last] / weight[first:last] * deviation + mean)
         for buffer in (mixed, weight):
             buffer[..., : segment - step] = buffer[..., step:]
             buffer[..., segment - step :] = 0
@@ -75,6 +80,21 @@ def _border(samples: int, layout: Layout) -> int:
     """Quanto a música é prolongada em cada ponta, para o começo e o fim terem contexto."""
     border = layout.segment - layout.step
     return border if samples > 2 * border else 0
+
+
+def _level(read: Read, samples: int, segment: int) -> tuple[float, float]:
+    """Média e desvio da média dos dois canais, numa passada em fluxo pela música inteira."""
+    import numpy as np
+
+    mean = squares = 0.0
+    for start in range(0, samples, segment):
+        mono = read(start, min(segment, samples - start)).mean(axis=0, dtype=np.float64)
+        part_mean = float(mono.mean())
+        change, after = part_mean - mean, start + mono.size
+        squares += float(np.square(mono - part_mean).sum()) + change**2 * start * mono.size / after
+        mean += change * mono.size / after
+    deviation = (squares / samples) ** 0.5
+    return mean, 1.0 if deviation < _SILENCE else deviation
 
 
 def _read_mirrored(read: Read, start: int, size: int, samples: int) -> ndarray:
