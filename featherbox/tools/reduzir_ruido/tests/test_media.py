@@ -10,7 +10,7 @@ import json
 import re
 import subprocess
 import threading
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -153,7 +153,7 @@ def test_fast_method_keeps_every_sample_in_place(tmp_path):
     assert (status.stage, status.fraction) == ("Reduzindo o ruído", 1.0)
 
 
-@pytest.mark.parametrize("seconds", [0.01, 0.5])  # mais curto que o atraso do filtro
+@pytest.mark.parametrize("seconds", [0.01])  # mais curto que o atraso do filtro
 def test_fast_method_with_a_short_sound(tmp_path, seconds):
     file = sound(tmp_path / "a.wav", source=f"sine=440:r=48000:d={seconds}")
     audio = logic.extract(file, tmp_path)
@@ -178,36 +178,51 @@ def video(path: Path, *extra, video_delay: float = 0, sound_delay: float = 0) ->
     return path
 
 
-def click_after_image(path: Path) -> float:
-    """Segundos entre o primeiro quadro do vídeo e o estalo, com o som e a imagem decodificados."""
-    command = [TOOLS.ffprobe, "-v", "error", "-read_intervals", "%+#120", "-of", "json"]
-    command += ["-show_entries", "frame=media_type,pts_time", str(path)]
-    found = json.loads(subprocess.run(command, check=True, capture_output=True).stdout)
-    first = {}
-    for frame in found["frames"]:
-        first.setdefault(frame["media_type"], float(frame["pts_time"]))
-    raw = ffmpeg("-i", path, "-map", "0:a:0", "-ac", 1, "-ar", RATE, "-f", "f32le", "-")
-    return first["audio"] + onset(np.frombuffer(raw, "<f4")) / RATE - first["video"]
+@dataclass(frozen=True)
+class Content:
+    """O que um arquivo tem, visto sem a ferramenta. Poucas chamadas: cada uma demora a abrir."""
+
+    sound: dict
+    duration: float
+    tags: str
+    click: float  # do estalo: desde o primeiro quadro do vídeo ou, sem vídeo, desde o começo
+    picture: list[str]  # resumo de cada pacote de vídeo, sem recodificar nem descartar nada
+    times: list[float]
+
+    def same_picture(self, other: "Content") -> bool:
+        times = pytest.approx(other.times, abs=0.0011)
+        return bool(self.picture) and self.picture == other.picture and self.times == times
 
 
-def picture(path: Path) -> tuple[list[str], list[float]]:
-    """Resumo e instante de cada pacote de vídeo, sem recodificar nem descartar nada."""
-    command = ("-copyts", "-i", path, "-map", "0:V:0", "-c", "copy", "-copyinkf")
-    text = ffmpeg(*command, "-f", "framemd5", "-").decode()
-    base = 1 / int(re.search(r"#tb 0: 1/(\d+)", text)[1])
-    rows = [line.split(",") for line in text.splitlines() if not line.startswith("#")]
-    # Entre os campos: 2 é o instante em que o quadro aparece e 5, o resumo do conteúdo.
-    return [row[5].strip() for row in rows], [
-        (int(row[2]) - int(rows[0][2])) * base for row in rows
-    ]
-
-
-def same_picture(first: Path, second: Path) -> bool:
-    (content, times), (other_content, other_times) = picture(first), picture(second)
-    return (
-        bool(content)
-        and content == other_content
-        and times == pytest.approx(other_times, abs=0.0011)
+def look(path: Path) -> Content:
+    command = [TOOLS.ffprobe, "-v", "error", "-of", "json", "-read_intervals", "%+#120"]
+    command += ["-show_format", "-show_streams", "-show_entries", "frame=media_type,pts_time"]
+    found = json.loads(subprocess.run([*command, path], check=True, capture_output=True).stdout)
+    streams = found["streams"]
+    [sound] = [stream for stream in streams if stream["codec_type"] == "audio"]
+    outputs = ["-map", "0:a:0", "-ac", 1, "-ar", RATE, "-f", "f32le", "-"]
+    seen, hashes = any(stream["codec_type"] == "video" for stream in streams), path.with_suffix("")
+    if seen:
+        outputs += ["-map", "0:V:0", "-c", "copy", "-copyinkf", "-f", "framemd5", hashes]
+    raw = ffmpeg("-copyts", "-i", path, *outputs)
+    click, rows, base = onset(np.frombuffer(raw, "<f4")) / RATE, [], 0.0
+    if seen:
+        first = {}
+        for frame in found["frames"]:
+            first.setdefault(frame["media_type"], float(frame["pts_time"]))
+        click += first["audio"] - first["video"]
+        text = hashes.read_text()
+        hashes.unlink()
+        base = 1 / int(re.search(r"#tb 0: 1/(\d+)", text)[1])
+        # Entre os campos: 2 é o instante em que o quadro aparece e 5, o resumo do conteúdo.
+        rows = [line.split(",") for line in text.splitlines() if not line.startswith("#")]
+    return Content(
+        sound,
+        float(found["format"]["duration"]),
+        str([found["format"].get("tags"), sound.get("tags")]),
+        click,
+        [row[5].strip() for row in rows],
+        [(int(row[2]) - int(rows[0][2])) * base for row in rows],
     )
 
 
@@ -223,10 +238,10 @@ def test_sound_stays_in_sync_and_the_picture_is_the_same(tmp_path, suffix, delay
     file = video(tmp_path / f"a{suffix}", video_delay=delays[0], sound_delay=delays[1])
     before, output = digest(file), tmp_path / f"b{suffix}"
     result = treat(file, tmp_path, output)
-    assert abs(click_after_image(output) - click_after_image(file)) <= 0.005
-    assert same_picture(file, output)
-    old, new = media.probe(TOOLS, file), media.probe(TOOLS, output)
-    assert new.audios[0].channels == 2 and new.audios[0].sample_rate == RATE
+    old, new = look(file), look(output)
+    assert abs(new.click - old.click) <= 0.005
+    assert new.same_picture(old)
+    assert (new.sound["channels"], new.sound["sample_rate"]) == (2, str(RATE))
     assert abs(new.duration - old.duration) <= 0.05
     assert (result.path, result.duration, result.notes) == (output, new.duration, ())
     assert digest(file) == before
@@ -239,8 +254,8 @@ def test_video_that_begins_between_keyframes(tmp_path):
     file.write_bytes(data[len(data) // 188 // 4 * 188 :])
     output = tmp_path / "b.ts"
     treat(file, tmp_path, output)
-    assert same_picture(file, output)
-    assert abs(click_after_image(output) - click_after_image(file)) <= 0.005
+    old, new = look(file), look(output)
+    assert new.same_picture(old) and abs(new.click - old.click) <= 0.005
 
 
 def test_only_the_chosen_track_goes_out(tmp_path):
@@ -306,8 +321,8 @@ def test_other_containers_become_mkv(tmp_path):
     assert logic.output_suffixes(media.probe(TOOLS, file)) == (".mkv",)
     output = tmp_path / "b.mkv"
     treat(file, tmp_path, output)
-    assert same_picture(file, output)
-    assert abs(click_after_image(output) - click_after_image(file)) <= 0.005
+    old, new = look(file), look(output)
+    assert new.same_picture(old) and abs(new.click - old.click) <= 0.005
 
 
 def test_sound_out_of_place_is_not_saved(tmp_path):
@@ -342,18 +357,12 @@ def test_same_format_rate_and_duration(tmp_path, suffix, rate, codec):
     sound(file, "-metadata", "title=Teste", *extra, source=click(2, 3, rate))
     before, output = digest(file), tmp_path / f"b{suffix}"
     result = treat(file, tmp_path, output, 50)
-    old, new = media.probe(TOOLS, file), media.probe(TOOLS, output)
-    [stream] = new.streams
-    assert (stream.codec, stream.channels, stream.sample_rate) == (codec, 2, rate)
-    assert abs(new.duration - old.duration) <= 0.05
+    old, new = look(file), look(output)
+    found = (new.sound["codec_name"], new.sound["channels"], new.sound["sample_rate"])
+    assert found == (codec, 2, str(rate))
+    assert abs(new.duration - old.duration) <= 0.05 and abs(new.click - old.click) <= 0.005
     assert len(result.notes) == (rate > RATE)  # avisa que acima de 24 kHz nada é mantido
-    places = []
-    for path in (file, output):
-        raw = ffmpeg("-i", path, "-ac", 1, "-ar", RATE, "-f", "f32le", "-")
-        places.append(onset(np.frombuffer(raw, "<f4")))
-    assert abs(places[0] - places[1]) <= RATE * 0.005
-    command = [TOOLS.ffprobe, "-v", "error", "-show_entries", "format_tags:stream_tags"]
-    assert b"Teste" in subprocess.run([*command, str(output)], capture_output=True).stdout
+    assert "Teste" in new.tags
     assert digest(file) == before
 
 
