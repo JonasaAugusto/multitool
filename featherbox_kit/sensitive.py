@@ -113,8 +113,10 @@ def secret_spans(text: str) -> list[tuple[int, int, str]]:
 
     Vai além do aviso de ``find_sensitive``: cobre a chave privada inteira (até sem o começo ou o
     fim), a senha longa até o fim, outros formatos de token, caracteres invisíveis no meio e as
-    outras aparições do mesmo valor. Não acha senha solta, com menos de 4 caracteres, dita numa
-    frase ("a senha é tal") nem token de formato desconhecido.
+    outras aparições do mesmo valor. Não acha: senha solta, com menos de 4 caracteres ou dita numa
+    frase ("a senha é tal"); sem aspas, a só de letras depois de "senha:", a que parece código
+    ("minha.senha") e o que vem depois de vírgula, ponto e vírgula ou "&"; token de formato
+    desconhecido.
     """
     spans = _secrets(text)
     clean, positions = without_invisible(text)
