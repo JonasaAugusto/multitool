@@ -110,6 +110,44 @@ def test_warns_when_the_ai_chose_another_quantity(prompt, count, warns):
         assert "entendeu que eram 100 registros" in reply.warnings[0]
 
 
+EVERY = [
+    {"nome": kind, "tipo": kind, "nulos": 20 if kind != "sequencia" else 0}
+    for kind in TYPES
+    if kind not in ("opcao", "modelo", "objeto", "lista")
+] + [
+    {"nome": "plano", "tipo": "opcao", "opcoes": ["a", "b", "c"]},
+    {"nome": "codigo", "tipo": "modelo", "modelo": "{sequencia}-{nome}"},
+    {"nome": "unica", "tipo": "inteiro", "minimo": 1, "maximo": 1000, "unico": True},
+    {"nome": "dono", "tipo": "objeto", "campos": [FIELDS[1]]},
+    {"nome": "itens", "tipo": "lista", "minimo": 0, "maximo": 3, "campos": [FIELDS[3]]},
+]
+
+
+def test_more_records_keep_the_first_ones():
+    schema = parse_schema({"campos": EVERY})
+    few = logic.regenerate(schema, 50, 7).records
+    assert logic.regenerate(schema, 50, 7).records == few
+    assert logic.regenerate(schema, 1000, 7).records[:50] == few
+    assert logic.regenerate(schema, 50, 8).records != few
+
+
+def test_more_records_than_unique_values_is_an_error():
+    """A exceção: sem valores diferentes que cheguem, não há linhas novas nem um corte."""
+    field = {"nome": "n", "tipo": "inteiro", "minimo": 1, "maximo": 5, "unico": True}
+    schema = parse_schema({"campos": [field]})
+    assert len(logic.regenerate(schema, 5, 7).records) == 5
+    with pytest.raises(logic.FakeDataError, match="6 valores diferentes"):
+        logic.regenerate(schema, 6, 7)
+
+
+def test_same_seed_with_new_values_asked_is_a_warning():
+    fields = [FIELDS[0], {**FIELDS[1], "manter": False}, *FIELDS[2:]]
+    reply, _ = ask("outros nomes", answer(fields), start(20), seed=5)
+    assert "podem se repetir" in reply.warnings[0]
+    reply, _ = ask("outros nomes", answer(fields), start(20), seed=6)
+    assert not any("repetir" in text for text in reply.warnings)
+
+
 def test_adjustment_keeps_the_values_and_sends_none_of_them():
     conversation = start()
     before = conversation.records

@@ -95,7 +95,7 @@ def _save_schema(args: argparse.Namespace, reply: logic.Reply, *, adjusted: bool
     with saving_to(args.salvar_esquema, replace=args.substituir) as partial:
         partial.write_bytes(text.encode("utf-8"))
     print(f"Esquema salvo em {args.salvar_esquema}", file=sys.stderr)
-    if adjusted and logic.regenerate(reply.schema, seed=reply.seed).records != reply.records:
+    if adjusted and not logic.repeats(reply):
         _warn(
             "este esquema sozinho não repete as colunas mantidas; para isso, use --esquema junto "
             "com o mesmo --anterior."

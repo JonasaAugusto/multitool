@@ -234,6 +234,11 @@ def regenerate(
     return Reply(message, records, schema=schema, seed=seed, warnings=warnings)
 
 
+def repeats(reply: Reply) -> bool:
+    """Diz se o esquema e a semente, sem o conjunto anterior, dão as mesmas linhas."""
+    return reply.schema is not None and (build_records(reply.schema, reply.seed) == reply.records)
+
+
 def _plural(count: int, one: str, many: str) -> str:
     return f"{show_number(count)} {one if count == 1 else many}"
 
@@ -359,8 +364,14 @@ def parse_reply(
     if old is not None:
         fields = _carry_all(schema.fields, old.fields, data["campos"])
         schema = replace(schema, fields=fields)
-        if seed is None and not _wants_new_values(schema, old):
+        renewed = _wants_new_values(schema, old)
+        if seed is None and not renewed:
             seed = conversation.seed
+        elif renewed and seed is not None and seed == conversation.seed:
+            warnings.append(
+                "A semente é a mesma do conjunto anterior: valores pedidos de novo podem se "
+                "repetir. Troque a semente ou deixe-a em branco."
+            )
     reply = regenerate(schema, None, seed, conversation.records)
     return replace(reply, message=message or reply.message, warnings=(*warnings, *reply.warnings))
 

@@ -26,6 +26,11 @@ A quantidade vem do que a IA entendeu do pedido. Se o pedido traz números e nen
 quantidade, há um aviso; número por extenso não é conferido. Na linha de comando, `--quantidade`
 não depende da IA.
 
+**Gerar de novo** não usa a IA. Com o mesmo esquema e a mesma semente, pedir mais registros mantém as
+primeiras linhas e acrescenta outras no fim. A exceção é um campo `unico` sem valores diferentes que
+cheguem: é erro, e o conjunto atual fica como está. Valores mantidos em um ajuste vêm do conjunto
+anterior, e não da semente: gerar de novo pode trocá-los.
+
 ## Tipos do esquema
 
 | Tipo | Opções | Resultado |
