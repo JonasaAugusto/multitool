@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -25,9 +25,11 @@ from PySide6.QtWidgets import (
     QSpinBox,
 )
 
+from featherbox_kit.download import downloaded_bytes, format_bytes
 from featherbox_kit.files import FileError, same_file
 from featherbox_kit.processes import ProcessCancelled
 from featherbox_kit.qt import dialogs
+from featherbox_kit.qt.model_card import ModelCard, ModelOffer
 from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
@@ -39,7 +41,7 @@ from featherbox_kit.qt.widgets import (
     row,
 )
 
-from . import logic
+from . import background, logic
 
 PREVIEW_SIDE = 420
 _CROP = (("none", "Não recortar"), ("aspect", "Proporção (centro)"), ("margins", "Cortar bordas"))
@@ -62,6 +64,12 @@ _POSITIONS = (
     ("top-right", "Superior direito"),
     ("tile", "Repetida pela imagem"),
 )
+_BACKGROUND = (
+    ("keep", "Manter o fundo"),
+    ("transparent", "Remover: deixar transparente"),
+    ("color", "Trocar por uma cor"),
+)
+_OPAQUE = (".jpg", ".jpeg", ".bmp", ".gif")  # não guardam o fundo transparente
 _FORMATS = (("keep", "Manter o original"), ("jpg", "JPEG"), ("png", "PNG"), ("webp", "WEBP"))
 
 
@@ -78,6 +86,19 @@ def _combo(items: Iterable[tuple[Any, str]]) -> QComboBox:
     for value, label in items:
         combo.addItem(label, value)
     return combo
+
+
+def _checkered(picture: QPixmap) -> QPixmap:
+    """A imagem sobre o quadriculado que indica transparência."""
+    result, side = QPixmap(picture.size()), 10
+    result.fill(QColor("#ffffff"))
+    painter = QPainter(result)
+    for top in range(0, result.height(), side):
+        for left in range(top // side % 2 * side, result.width(), 2 * side):
+            painter.fillRect(left, top, side, side, QColor("#c8c8c8"))
+    painter.drawPixmap(0, 0, picture)
+    painter.end()
+    return result
 
 
 class _Job:
@@ -132,9 +153,13 @@ class ImageBatchPage(ToolPage):
         self.job: _Job | None = None  # só o atual; os abandonados terminam sozinhos
         self.logo: Path | None = None
         self.color = "#ffffff"
+        self.background_color = "#ffffff"
+        # Só na memória, das prévias para o lote: (modelo, caminho, data e tamanho) e a máscara.
+        self._masks: dict[tuple, background.Mask] = {}
         self._originals: list[Path] = []  # entradas do artefato atual
 
         self._build_files()
+        self._build_subject()
         self._build_crop()
         self._build_size()
         self._build_watermark()
@@ -160,6 +185,7 @@ class ImageBatchPage(ToolPage):
         self.files = QListWidget()
         self.files.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.files.setMinimumHeight(110)
+        self.files.currentItemChanged.connect(self._other_image)
         card.body.addWidget(self.files)
         remove = button("Remover", "danger")
         remove.clicked.connect(self.remove_selected)
@@ -169,6 +195,59 @@ class ImageBatchPage(ToolPage):
         self.count.setWordWrap(False)
         card.body.addLayout(row(remove, clear, self.count))
         self.body.addWidget(card)
+
+    def _build_subject(self) -> None:
+        card = Card("Assunto e fundo (opcional)")
+        form = QFormLayout()
+        self.background = _combo(_BACKGROUND)
+        self.background_button = button(f"Cor do fundo: {self.background_color}")
+        self.background_button.clicked.connect(self.pick_background)
+        self.model = _combo(
+            (key, f"{model.label} ({format_bytes(model.file.size)})")
+            for key, model in background.MODELS.items()
+        )
+        form.addRow("Fundo", self.background)
+        form.addRow("Cor", row(self.background_button))
+        form.addRow("Modelo", self.model)
+        card.body.addLayout(form)
+        card.body.addWidget(
+            muted(
+                "O assunto é separado neste computador: nenhuma imagem é enviada. Cabelo fino, "
+                "pelo, vidro e bordas podem sair imperfeitos; confira na prévia antes do lote."
+            )
+        )
+        self.missing = StatusLabel()
+        card.body.addWidget(self.missing)
+        self.body.addWidget(card)
+        self.model_cards = {key: self._model_card(m) for key, m in background.MODELS.items()}
+        for model_card in self.model_cards.values():
+            model_card.ready_changed.connect(self._sync)
+            self.body.addWidget(model_card)
+        self.background.currentIndexChanged.connect(self._subject_changed)
+        self.model.currentIndexChanged.connect(self._subject_changed)
+
+    def _model_card(self, model: background.Model) -> ModelCard:
+        folder = self.ctx.models_dir
+        card = ModelCard(
+            self.ctx,
+            ModelOffer(
+                f"Modelo {model.label} para separar o assunto",
+                model.file.size,
+                "descrita abaixo",
+                "github.com/danielgatis/rembg",
+            ),
+            is_ready=lambda: background.locate(folder, model) is not None,
+            partial_bytes=lambda: downloaded_bytes(folder / model.id, (model.file,)),
+            download=lambda progress, cancel: background.download(folder, model, progress, cancel),
+            remove=lambda: background.remove(folder, model),
+        )
+        # Antes do botão de baixar, para ser lido antes do clique.
+        notes = muted(
+            f"{model.license} O autor recomenda conferir também a licença das fotos de treino "
+            "(DUTS), cuja página não indica uma."
+        )
+        card.body.insertWidget(card.body.indexOf(card.details) + 1, notes)
+        return card
 
     def _build_crop(self) -> None:
         card = Card("1. Recorte")
@@ -233,7 +312,10 @@ class ImageBatchPage(ToolPage):
         form = QFormLayout()
         self.format = _combo(_FORMATS)
         self.quality = _spin(1, 100, 90)
+        self.format_note = StatusLabel()
+        self.format.currentIndexChanged.connect(self._sync)
         form.addRow("Formato", self.format)
+        form.addRow("", self.format_note)
         form.addRow("Qualidade (JPEG/WEBP)", self.quality)
         card.body.addLayout(form)
         self.preview_button = button("Pré-visualizar", icon="eye")
@@ -297,6 +379,52 @@ class ImageBatchPage(ToolPage):
             spin.setEnabled(resize in ("fit", "exact"))
         self.percent.setEnabled(resize == "percent")
         self.upscale.setEnabled(resize == "fit")
+        needs_mask = self.options().needs_mask
+        self.background_button.setEnabled(self.background.currentData() == "color")
+        self.model.setEnabled(needs_mask)
+        for key, card in self.model_cards.items():
+            card.setVisible(needs_mask and key == self.model.currentData())
+        self.missing.show_message(self._missing_model() if needs_mask else "", "warn")
+        self.format_note.show_message(
+            "O fundo transparente não cabe em JPG, BMP nem GIF: o resultado vai sair em PNG."
+            if self._becomes_png()
+            else "",
+            "warn",
+        )
+
+    def _missing_model(self) -> str:
+        """O que falta para separar o assunto, ou vazio."""
+        key = self.model.currentData()
+        if self.model_cards[key].ready:
+            return ""
+        model = background.MODELS[key]
+        return (
+            f"Falta baixar o modelo {model.label} ({format_bytes(model.file.size)}), no cartão "
+            f'"{self.model_cards[key].offer.title}". Nada é baixado sem o seu clique.'
+        )
+
+    def _becomes_png(self) -> bool:
+        if self.background.currentData() != "transparent":
+            return False
+        chosen = self.format.currentData()
+        return chosen == "jpg" or (
+            chosen == "keep" and any(p.suffix.lower() in _OPAQUE for p in self.paths())
+        )
+
+    def _subject_changed(self, *_: Any) -> None:
+        """A prévia mostrada já não vale para o que está escolhido."""
+        if self.job and self.job.preview:
+            self._abandon()
+            self.status.clear()
+        self.preview.hide()
+        self._sync()
+
+    def pick_background(self) -> None:
+        color = QColorDialog.getColor(QColor(self.background_color), self, "Cor do fundo")
+        if color.isValid():
+            self.background_color = color.name()
+            self.background_button.setText(f"Cor do fundo: {self.background_color}")
+            self._subject_changed()
 
     # -- arquivos -----------------------------------------------------------
     def paths(self) -> list[Path]:
@@ -316,13 +444,25 @@ class ImageBatchPage(ToolPage):
         self._changed()
 
     def remove_selected(self) -> None:
+        self.files.blockSignals(True)  # a imagem seguinte não foi escolhida pelo usuário
         for item in self.files.selectedItems():
             self.files.takeItem(self.files.row(item))
+        self.files.blockSignals(False)
         self._changed()
 
     def clear_files(self) -> None:
+        self.files.blockSignals(True)
         self.files.clear()
+        self.files.blockSignals(False)
         self._changed()
+
+    def _other_image(self, *_: Any) -> None:
+        """Com a prévia do assunto aberta, escolher outra imagem mostra a prévia dela."""
+        previewing = self.job.preview if self.job else not self.preview.isHidden()
+        if previewing and self.options().needs_mask:
+            self._abandon()
+            self.preview.hide()
+            self.show_preview()
 
     def _changed(self) -> None:
         total = self.files.count()
@@ -333,6 +473,9 @@ class ImageBatchPage(ToolPage):
         self.preview.hide()
         self._show_problems([])
         self.status.clear()
+        known = set(self.paths())
+        self._masks = {key: mask for key, mask in self._masks.items() if key[1] in known}
+        self._sync()
 
     def choose_logo(self) -> None:
         patterns = " ".join(f"*.{e}" for e in logic.IMAGE_TYPES)
@@ -368,8 +511,13 @@ class ImageBatchPage(ToolPage):
             opacity=self.opacity.value(),
             size=self.mark_size.value(),
             color=self.color,
-            format=self.format.currentData(),
+            format="png" if self._becomes_png() else self.format.currentData(),
             quality=self.quality.value(),
+            background=(
+                self.background_color
+                if self.background.currentData() == "color"
+                else self.background.currentData()
+            ),
         )
 
     # -- execução -----------------------------------------------------------
@@ -379,6 +527,10 @@ class ImageBatchPage(ToolPage):
             if not paths:
                 raise logic.ImageError("Adicione pelo menos uma imagem.")
             options.validate()
+            if options.needs_mask:
+                self.model_cards[self.model.currentData()].refresh()
+                if missing := self._missing_model():
+                    raise logic.ImageError(missing)
         except logic.ImageError as error:
             self.status.show_message(str(error), "error")
             return None
@@ -389,6 +541,8 @@ class ImageBatchPage(ToolPage):
         self.run_button.setEnabled(not busy)
         self.stop_button.setVisible(busy)
         self.stop_button.setEnabled(busy)
+        for card in self.model_cards.values():
+            card.remove_button.setEnabled(not busy)
 
     def _start(self, job: _Job, coroutine: Any, done: Callable[[Any], None]) -> None:
         def finished(result: Any) -> None:
@@ -446,6 +600,9 @@ class ImageBatchPage(ToolPage):
 
     def shutdown(self) -> None:
         self._abandon()
+        for card in self.model_cards.values():
+            card.shutdown()
+        self._masks.clear()
 
     def _show_problems(self, problems: list[str]) -> None:
         self.problems.clear()
@@ -457,6 +614,8 @@ class ImageBatchPage(ToolPage):
             self.status.show_message("Cancelado. Nada foi gerado.")
             return
         message = str(error) if isinstance(error, logic.ImageError) else "Falha ao processar."
+        if "corrompido" in message:  # o cartão só confere o tamanho: ele ainda o dá por pronto
+            message += " Use Remover modelo e, depois, Baixar modelo."
         self.status.show_message(message, "error")
 
     def show_preview(self) -> None:
@@ -467,11 +626,17 @@ class ImageBatchPage(ToolPage):
         selected = self.files.currentItem()
         path = selected.data(Qt.ItemDataRole.UserRole) if selected else paths[0]
 
-        def work() -> tuple[bytes, tuple[int, int]]:
-            return logic.describe(logic.process(path, options)[1])
+        job = _Job("Processando prévia…", preview=True)
+        separate = self._separator(job, options)
 
-        def done(result: tuple[bytes, tuple[int, int]]) -> None:
-            data, (width, height) = result
+        def work() -> tuple[bytes, tuple[int, int], list[str]]:
+            mask = separate([path]).get(path)
+            warnings: list[str] = []
+            data = logic.process(path, options, mask=mask, warn=warnings.append)[1]
+            return *logic.describe(data), warnings
+
+        def done(result: tuple[bytes, tuple[int, int], list[str]]) -> None:
+            data, (width, height), warnings = result
             pixmap = QPixmap()
             pixmap.loadFromData(data, "PNG")
             if max(pixmap.width(), pixmap.height()) > PREVIEW_SIDE:
@@ -481,17 +646,62 @@ class ImageBatchPage(ToolPage):
                     Qt.AspectRatioMode.KeepAspectRatio,
                     Qt.TransformationMode.SmoothTransformation,
                 )
-            self.preview.setPixmap(pixmap)
+            self.preview.setPixmap(_checkered(pixmap))
             self.preview.show()
             self.status.show_message(
                 f"Prévia de {path.name}: {width} x {height} px (nada foi gerado)."
             )
+            self._show_problems(warnings)
 
-        self._start(_Job("Processando prévia…", preview=True), asyncio.to_thread(work), done)
+        self._start(job, asyncio.to_thread(work), done)
+
+    def _separator(
+        self, job: _Job, options: logic.Options
+    ) -> Callable[[list[Path]], dict[Path, background.Mask | str]]:
+        """Função, para rodar em outra thread, que dá a máscara de cada imagem.
+
+        Aproveita as das prévias e só guarda a da prévia: as de um lote grande pesam na memória.
+        """
+        if not options.needs_mask:
+            return lambda paths: {}
+        model, folder = background.MODELS[self.model.currentData()], self.ctx.models_dir
+        stored = self._masks
+
+        def key(path: Path) -> tuple:
+            try:
+                found = path.stat()
+            except OSError:
+                return model.id, path, None
+            return model.id, path, (found.st_mtime_ns, found.st_size)
+
+        def separate(paths: list[Path]) -> dict[Path, background.Mask | str]:
+            keys = {path: key(path) for path in paths}
+            result = {path: stored[k] for path, k in keys.items() if k in stored}
+            left = [path for path in paths if path not in result]
+            if not left:
+                return result
+            text = job.text
+            job.stage("Separando o assunto…")
+            fresh = background.masks(
+                left, model, folder, cancel=job.cancel, on_progress=job.advance
+            )
+            job.stage(text)
+            if job.preview:
+                for path, mask in fresh.items():
+                    if isinstance(mask, background.Mask):
+                        stored[keys[path]] = mask
+            return {**result, **fresh}
+
+        return separate
 
     async def _run(self, job: _Job, paths: list[Path], options: logic.Options):
+        separate = self._separator(job, options)
+
         def work(folder: Path) -> logic.BatchResult:
-            return logic.run_batch(paths, options, folder, job.advance, cancel=job.cancel)
+            masks = separate(paths)
+            return logic.run_batch(
+                paths, options, folder, job.advance, masks=masks, cancel=job.cancel
+            )
 
         with self.ctx.files.temp_dir() as folder:
             result = await asyncio.to_thread(work, folder)
