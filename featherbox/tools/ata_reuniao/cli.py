@@ -26,7 +26,7 @@ from featherbox_kit.download import (
 from featherbox_kit.files import FileError, check_destination, same_file, saving_to
 from featherbox_kit.transcription import model
 
-from . import audio, export, minutes, transcript
+from . import audio, export, minutes, saved, transcript
 
 TEXTS = (".txt", ".srt", ".vtt")
 MAX_PROGRESS = 200_000_000  # bytes
@@ -153,19 +153,13 @@ def _from_recording(args: argparse.Namespace, models_dir: Path) -> audio.AudioRe
     return _transcribe(args.arquivo, models_dir, args.idioma)
 
 
-def _read(source: Path) -> transcript.Transcript:
-    with source.open("rb") as file:
-        data = file.read(transcript.MAX_BYTES + 1)
-    return transcript.parse(transcript.decode(data), source.name)
-
-
 def _load_progress(path: Path, request: minutes.Request) -> None:
     if path.exists():
         with path.open("rb") as file:
-            saved = file.read(MAX_PROGRESS + 1)
-        if len(saved) > MAX_PROGRESS:
+            data = file.read(MAX_PROGRESS + 1)
+        if len(data) > MAX_PROGRESS:
             raise minutes.InputError("O arquivo de andamento é grande demais.")
-        count = minutes.load(request, saved.decode("utf-8"))
+        count = minutes.load(request, data.decode("utf-8"))
         _show(f"Respostas já recebidas antes: {count} de {len(request.parts)}.")
     else:
         check_destination(path)
@@ -177,7 +171,7 @@ def _save_progress(path: Path, request: minutes.Request) -> None:
 
 
 def _write_minutes(args: argparse.Namespace, source: Path, client: AIClient | None) -> int:
-    read = _read(source)
+    read = saved.read_file(source)
     if args.confirmar_pessoas:
         read = transcript.with_speakers(read, True)
     elif read.speakers and not read.speakers_confirmed:
@@ -271,13 +265,15 @@ def _run(args: argparse.Namespace, client: AIClient | None) -> int:
 
     complete = True
     if _is_text(source):
-        result = _read(source)
+        result = saved.read_file(source)
     else:
         recording = _from_recording(args, models_dir)
         result, complete = recording.transcript, recording.complete
     for warning in result.warnings:
         _show(f"Aviso: {warning}")
-    _deliver(args, transcript.to_editable(result) + "\n")
+    # Cortada, a transcrição leva o aviso no próprio arquivo, e a ata feita dele também.
+    text = transcript.to_editable(result) + "\n"
+    _deliver(args, saved.to_file(result) if saved.is_cut(result) else text)
     if not args.so_transcricao:
         _show(
             "Nada foi enviado. Para a ata, revise a transcrição num arquivo e repita com "
