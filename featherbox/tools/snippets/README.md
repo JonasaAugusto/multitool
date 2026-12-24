@@ -11,20 +11,24 @@ cmd). Nada vem pré-cadastrado.
 
 ## Como um comando é executado
 
-1. Só pelo botão **Revisar e rodar**. Abrir a tela, buscar, selecionar, receber parâmetros ou
+1. Só pelos botões **Revisar e rodar** e **Rodar sem revisão**, e sempre passando pela aprovação
+   do item 5. Abrir a tela, buscar, selecionar, receber parâmetros ou
    restaurar um backup nunca executa nada.
 2. O comando é preparado (quebras de linha normalizadas, linhas vazias nas pontas removidas) e
    recusado se tiver caractere invisível ou que se disfarce (inversão de direção, largura zero,
    espaço especial) ou se passar de 8.000 caracteres.
-3. O texto vai à DeepSeek (modelo pro) para uma avaliação de risco. **O comando inteiro sai do
-   computador**: não deixe senhas ou chaves nele.
+3. **Revisar e rodar** mostra o texto exato que iria à DeepSeek (modelo pro), sem enviar. Só
+   **Enviar agora** envia, e enviar não é aprovar: nada é executado aí. Veja abaixo o que é trocado.
+   **Rodar sem revisão** não envia nada e pede a confirmação a mais. Sem chave, não há envio e o
+   modal diz que não houve revisão.
 4. O mesmo texto passa pela verificação local (veja abaixo), que não usa a internet. O risco final é
    o maior entre ela e a IA.
 5. Um modal mostra os alertas locais, a avaliação da IA, o comando exato, a forma de chamada e a
    pasta (a do usuário). Enter, Esc e fechar a janela negam. É preciso marcar uma caixa quando não
    houve revisão (sem chave, com erro ou resposta fora do formato), quando o risco final é alto e
    quando a verificação local não conhece tudo o que há no comando.
-   Trocar de tela durante a revisão a cancela.
+   Editar o comando, mudar o tipo, abrir outro snippet ou trocar de tela fecha a prévia ou cancela
+   a revisão, e nada roda.
 6. A mesma string revisada é a executada, mesmo que o editor mude nesse intervalo:
 
 | Tipo | Chamada |
@@ -55,6 +59,24 @@ preâmbulo na forma de chamada.
   UTF-8.
 
 O aviso da IA pode errar e não bloqueia nada: a decisão é sua.
+
+## O que é enviado à IA
+
+- Vão o tipo de terminal, o comando e as instruções da revisão. Título, etiquetas, descrição e pasta
+  não vão.
+- Senhas, chaves e tokens **reconhecidos** são trocados por marcadores como `[[TOKEN-a1b2-1]]`. A tela
+  e a linha de comando dizem antes do envio a linha e o tipo de cada um, sem mostrar o valor.
+- O comando executado continua o original, com o segredo. Ele aparece por inteiro na caixa do comando
+  exato e no terminal.
+- **Caminhos, e-mails, nomes de computador e o resto do comando saem como estão**, porque ajudam a
+  avaliar o risco. Leia a prévia antes de enviar.
+- A IA não vê o que há dentro do trecho trocado. A verificação local vê, porque lê o comando original.
+
+**O detector conhece formatos, não significados.** Ele acha, por exemplo, tokens do GitHub, `Bearer`,
+senha em URL e `senha=...`. **Não acha** a senha solta ou passada por opção
+(`curl -u ana:MinhaSenha`, `mysql -pMinhaSenha`, `net use z: \\servidor\pasta MinhaSenha`), a de
+menos de 4 caracteres nem o token de um serviço que ele não conhece. Na dúvida, use **Rodar sem
+revisão**, e prefira não deixar segredos em comandos.
 
 ## Verificação local
 
@@ -165,7 +187,16 @@ else:
     raise AssertionError("deveria recusar")
 ```
 
-`review_command` nunca levanta erro de IA: sem revisão, `outcome.review` é `None` e
+Para mostrar antes o que será enviado, monte o pedido uma vez e envie esse mesmo:
+
+```text
+pedido = logic.review_request(plan.shell, plan.command)
+pedido.sending().text      # o texto exato, com os segredos trocados
+pedido.withheld            # ("linha 1: token do GitHub",)
+await logic.send_review(ia, None, pedido)
+```
+
+`review_command` faz os dois passos de uma vez, também com os segredos trocados. Ela nunca levanta erro de IA: sem revisão, `outcome.review` é `None` e
 `outcome.failure` diz o motivo. Para executar, só no Windows, use `runner.CommandRun(plan, pasta)`,
 em que `pasta` devolve um gerenciador de contexto com um `Path` temporário. **`CommandRun` não pede
 aprovação:** mostre antes o comando exato, `plan.invocation` e `plan.cwd`, e só chame `start()` se a
@@ -179,12 +210,16 @@ python -m snippets.cli buscar deploy --dados meus.json
 python -m snippets.cli mostrar "Listar serviços" --dados meus.json
 python -m snippets.cli revisar "Listar serviços" --dados meus.json --uso
 python -m snippets.cli revisar --arquivo comando.txt --tipo powershell
+python -m snippets.cli revisar --arquivo comando.txt --tipo powershell --ver-envio
 python -m snippets.cli rodar "Listar serviços" --dados meus.json --pasta C:\projeto
 ```
 
-- `revisar` e `rodar` enviam o tipo de terminal e o comando inteiro à DeepSeek, com a chave da
-  variável de ambiente `DEEPSEEK_API_KEY`. No app a ferramenta usa o modelo Pro; aqui vale o padrão
-  do cliente (Flash), que `--modelo deepseek-v4-pro` troca.
+- `--ver-envio`, em `revisar` e `rodar`, mostra o que iria à IA e sai com 0, sem enviar, executar ou
+  exigir chave.
+- `revisar` e `rodar` enviam à DeepSeek o tipo de terminal e o comando, com os segredos reconhecidos
+  trocados e apontados na saída de erros. A chave vem da variável de ambiente `DEEPSEEK_API_KEY`.
+  No app a ferramenta usa o modelo Pro; aqui vale o padrão do cliente (Flash), que
+  `--modelo deepseek-v4-pro` troca.
 - `rodar` mostra a revisão, o comando exato, a forma de chamada e a pasta, e só executa se a pessoa
   digitar `rodar`. Com risco alto (da IA ou da verificação local), com partes não avaliadas, sem chave, sem resposta válida ou com `--sem-revisao` (que não
   envia nada), é preciso digitar `assumo o risco`. O que foi digitado antes da pergunta é
