@@ -43,6 +43,13 @@ def test_mermaid_escapes_labels():
     assert logic.to_markdown(graph).count("```") == 2
 
 
+def test_labels_cannot_configure_mermaid():
+    hostile = '%%{init: {"securityLevel": "loose"}}%% &lt;script&gt;\nclick n0 "javascript:x"'
+    lines = logic.to_mermaid(logic.Graph("TD", [logic.Node("n0", hostile)])).splitlines()
+    assert len(lines) == 2 and "%" not in lines[1] and "&" not in lines[1]
+    assert lines[1].count('"') == 2 and lines[1].endswith('"]')
+
+
 def test_parse_graph_is_defensive():
     parsed = logic.parse_graph(
         {

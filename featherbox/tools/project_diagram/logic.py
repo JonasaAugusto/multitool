@@ -54,13 +54,25 @@ _SHAPES = {
 }
 
 
+_ENTITIES = (
+    ("#", "#35;"),
+    ("&", "#amp;"),
+    ('"', "#quot;"),
+    ("<", "#lt;"),
+    (">", "#gt;"),
+    ("%", "#37;"),
+    ("|", "#124;"),
+)
+
+
 def escape(label: str) -> str:
     """Entidades do Mermaid: o rótulo nunca vira sintaxe nem HTML."""
     label = " ".join(label.split()).replace("`", "'")
-    for char, entity in (("#", "#35;"), ('"', "#quot;"), ("<", "#lt;"), (">", "#gt;")):
-        # "#" primeiro, para não escapar as próprias entidades.
+    # "#" primeiro, para não escapar as próprias entidades. "%%{" configuraria o Mermaid mesmo no
+    # meio de um rótulo.
+    for char, entity in _ENTITIES:
         label = label.replace(char, entity)
-    return label.replace("|", "#124;")
+    return label
 
 
 def to_mermaid(graph: Graph) -> str:
