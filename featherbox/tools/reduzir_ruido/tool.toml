@@ -5,7 +5,7 @@ category = "Mídia"
 icon = "audio"
 entry = "ui:NoisePage"
 order = 180
-keywords = ["ruído", "chiado", "barulho", "limpar áudio", "denoise", "voz", "som", "microfone", "vídeo"]
+keywords = ["ruído", "chiado", "barulho", "limpar áudio", "denoise", "voz", "som", "microfone", "vídeo", "tirar ruído", "gravação", "vento"]
 output_types = ["arquivo:wav", "arquivo:mp3", "arquivo:mp4"]
 
 [params]
