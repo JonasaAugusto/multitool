@@ -33,7 +33,7 @@ PROOF = (
 class AICard(Card):
     """``stem`` começa o nome do arquivo, que não diz o título: pode ser sensível."""
 
-    def __init__(self, ctx: Any, title: str, action: str, stem: str) -> None:
+    def __init__(self, ctx: Any, title: str, action: str, stem: str, placeholder: str) -> None:
         super().__init__(title)
         self.ctx = ctx
         self.document: Document | None = None
@@ -44,7 +44,7 @@ class AICard(Card):
         self.panel = AIPanel(ctx, PRIVACY, action, maskable=True)
         self.panel.run_button.clicked.connect(self.propose)
         self.panel.mask_changed.connect(self._withdraw)
-        self.output = ResultView(title, f"{title}: o resultado aparece aqui.")
+        self.output = ResultView(title, placeholder)
         self.copy_button = button("Copiar")
         self.copy_button.setEnabled(False)
         self.copy_button.clicked.connect(lambda: QGuiApplication.clipboard().setText(self._text))

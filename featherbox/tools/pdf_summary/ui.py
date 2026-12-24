@@ -35,6 +35,8 @@ class PdfSummaryPage(ToolPage):
             self.reading.set_url(params["url"])
         if isinstance(params.get("foco"), str):
             self.digest.focus.setText(params["foco"])
+        if isinstance(params.get("pergunta"), str):
+            self.questions.question.setText(params["pergunta"])
 
     def set_file(self, path: Path | None) -> None:
         self.reading.set_file(path)

@@ -28,7 +28,7 @@ _CHOSEN, _ALL, _THESE = "escolhidas", "todas", "estas"
 
 class QuestionCard(AICard):
     def __init__(self, ctx: Any) -> None:
-        super().__init__(ctx, "Perguntas", "Perguntar", "resposta")
+        super().__init__(ctx, "Perguntas", "Perguntar", "resposta", "A resposta aparece aqui.")
         self.answer: Answer | None = None
         self.question = QLineEdit()
         self.question.setPlaceholderText("Pergunta sobre o documento: qual é a multa por atraso?")

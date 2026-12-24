@@ -22,7 +22,7 @@ from .spending import Limited
 
 class DigestCard(AICard):
     def __init__(self, ctx: Any) -> None:
-        super().__init__(ctx, "Resumo", "Resumir", "resumo")
+        super().__init__(ctx, "Resumo", "Resumir", "resumo", "O resumo aparece aqui.")
         self.request: parts.Request | None = None  # guarda as partes já pagas
         self.result: parts.Digest | None = None
         self.merged: Merged | None = None

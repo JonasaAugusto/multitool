@@ -227,7 +227,8 @@ def test_new_file_drops_everything(make_standalone, until, five, tmp_path):
 
 def test_blocks_local_link_before_anything(make_page, fake_deepseek):
     page = make_page()
-    page.apply_params({"url": "http://localhost/admin", "foco": "prazos"})
+    page.apply_params({"url": "http://localhost/admin", "foco": "prazos", "pergunta": "Qual?"})
+    assert page.questions.question.text() == "Qual?"
     assert page.reading.task is None and page.digest.focus.text() == "prazos"
     page.reading.read_button.click()
     assert page.reading.task is None and "bloqueados" in page.reading.status.text()
