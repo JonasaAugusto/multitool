@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from featherbox_kit.download import ModelError, ModelFile, Progress
 from featherbox_kit.processes import ProcessCancelled
@@ -92,6 +92,14 @@ def _half(width=4, height=4):
     """Máscara com o assunto na metade de cima."""
     top = height // 2
     return background.Mask(width, height, b"\xff" * width * top + b"\0" * width * (height - top))
+
+
+def without_subject(messages, task):
+    empty, full = background.Mask(4, 4, bytes(16)), background.Mask(4, 4, b"\xff" * 16)
+    for path, mask in zip(task["paths"], (empty, full, _half()), strict=True):
+        messages.put(("start", path))
+        messages.put(("result", mask))
+    messages.put(("done", None))
 
 
 def reads_all(messages, task):
@@ -270,3 +278,49 @@ def test_weak_answer_is_not_stretched(tmp_path):
     path = _scene(tmp_path / "a.png", (90, 30), (0, 0, 30, 30))
     assert max(background._mask(path, lambda data: _bright(data) * 0.09).data) < 25
     assert max(background._mask(path, lambda data: _bright(data) * 0.5).data) == 255
+
+
+# -- sem assunto claro -------------------------------------------------------
+def test_empty_or_full_mask_is_told(models, tmp_path):
+    paths = [tmp_path / name for name in ("vazia.png", "cheia.png", "a.png")]
+    found = background.masks(paths, MODEL, models, target=without_subject)
+    assert found[paths[0]].startswith("vazia.png: assunto não identificado")
+    assert found[paths[1]].startswith("cheia.png: assunto não identificado")
+    assert found[paths[2]] == _half()
+
+
+@pytest.mark.parametrize("rows,found", [(0, False), (1, True), (98, True), (99, False)])
+def test_share_of_the_image(rows, found):
+    mask = background.Mask(100, 100, b"\xff" * 100 * rows + bytes(100 * (100 - rows)))
+    box = background.subject_box(mask, (1000, 500))
+    assert box == ((0, 0, 1000, 5 * rows) if found else None)
+
+
+def test_box_rounds_outwards():
+    mask = background.Mask(4, 4, bytes(5) + b"\xff" + bytes(10))
+    assert background.subject_box(mask, (10, 6)) == (2, 1, 5, 3)
+    soft = background.Mask(4, 4, bytes(5) + b"\xff\x50\x20" + bytes(8))
+    assert background.subject_box(soft, (40, 40)) == (10, 10, 30, 20)
+
+
+# -- modelo de verdade, só a pedido ------------------------------------------
+@pytest.mark.skipif(
+    not os.environ.get("FEATHERBOX_TESTE_FUNDO"),
+    reason="aponte FEATHERBOX_TESTE_FUNDO para u2netp.onnx ou u2net.onnx",
+)
+def test_real_model(tmp_path):
+    source = Path(os.environ["FEATHERBOX_TESTE_FUNDO"])
+    model = next(m for m in background.MODELS.values() if m.file.name == source.name)
+    folder = tmp_path / "modelos" / model.id
+    folder.mkdir(parents=True)
+    (folder / source.name).write_bytes(source.read_bytes())
+    scene = tmp_path / "cena.png"
+    image = Image.new("RGB", (900, 300), (90, 140, 190))
+    ImageDraw.Draw(image).ellipse((40, 60, 220, 240), fill=(210, 60, 40))
+    image.save(scene)
+    plain = tmp_path / "lisa.png"
+    Image.new("RGB", (900, 300), (90, 140, 190)).save(plain)
+    found = background.masks([scene, plain], model, tmp_path / "modelos")
+    box = background.subject_box(found[scene], (900, 300))
+    assert box == pytest.approx((40, 60, 220, 240), abs=12)
+    assert "não identificado" in found[plain]

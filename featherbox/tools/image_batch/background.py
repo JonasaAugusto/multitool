@@ -38,6 +38,9 @@ _MEAN, _STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 _NEUTRAL = (124, 116, 104)
 _FAINT = 0.1  # máximo abaixo disto: a rede não viu nada, e esticar a escala inventaria um assunto
 _MAX_CRASHES = 3
+_SUBJECT, _EDGE = 128, 64  # de 0 a 255: ponto do assunto e contorno suave que também é dele
+_MIN_SHARE, _MAX_SHARE = 0.001, 0.98  # parte da imagem que o assunto pode ocupar
+NOT_FOUND = "assunto não identificado. A imagem ficou de fora."
 
 _RELEASE = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/"
 _LICENSE = (
@@ -155,6 +158,31 @@ class Mask:
         small = Image.frombytes("L", (self.width, self.height), self.data)
         return small.resize(size, Image.Resampling.BILINEAR)
 
+    def box(self, size: tuple[int, int]) -> tuple[int, int, int, int] | None:
+        return subject_box(self, size)
+
+
+def subject_box(mask: Mask, size: tuple[int, int]) -> tuple[int, int, int, int] | None:
+    """Retângulo do assunto numa imagem de tamanho ``size``, ou None se não há assunto claro.
+
+    Arredonda para fora: na dúvida sobre um ponto da borda, ele entra.
+    """
+    from PIL import Image
+
+    share = sum(value >= _SUBJECT for value in mask.data) / len(mask.data)
+    if not _MIN_SHARE <= share <= _MAX_SHARE:
+        return None
+    small = Image.frombytes("L", (mask.width, mask.height), mask.data)
+    box = small.point(lambda value: 255 if value >= _EDGE else 0).getbbox()
+    assert box is not None
+    (left, top, right, bottom), (width, height) = box, size
+    return (
+        left * width // mask.width,
+        top * height // mask.height,
+        -(-right * width // mask.width),
+        -(-bottom * height // mask.height),
+    )
+
 
 def masks(
     paths: Sequence[Path],
@@ -187,6 +215,8 @@ def masks(
             current = Path(value)
             return
         assert current is not None
+        if isinstance(value, Mask) and value.box((value.width, value.height)) is None:
+            value = f"{current.name}: {NOT_FOUND}"
         results[current] = value
         current = None
         if on_progress:
