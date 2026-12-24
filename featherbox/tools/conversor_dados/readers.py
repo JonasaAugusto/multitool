@@ -360,6 +360,10 @@ def _read_toml(text: str, options: ReadOptions, notes: _Notes) -> Value:
     import tomllib
 
     text = text.replace("\r\n", "\n")  # o tomllib faz o mesmo; assim as posições coincidem
+    lone = text.find("\r")
+    if lone >= 0:  # o tomllib apagaria parte de "\r\r\n" sem avisar
+        line, column = text.count("\n", 0, lone) + 1, lone - text.rfind("\n", 0, lone)
+        raise DataError("Retorno de carro solto, que o TOML não aceita", line, column)
     spans = _scan_toml(text, notes)
     try:
         raw = tomllib.loads(text, parse_float=_Lexeme)

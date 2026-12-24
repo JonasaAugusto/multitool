@@ -1,4 +1,5 @@
 import json
+import random
 import time
 
 import pytest
@@ -490,3 +491,34 @@ def test_yaml_too_many_directives_do_not_stall(loader):
     assert "%TAG" in fails_at(data, "yaml", 101, 1)
     assert time.perf_counter() - started < 1
     assert value("%TAG !e! tag:yaml.org,2002:\n--- !e!str 1", "yaml") == "1"
+
+
+def test_toml_lone_carriage_return_is_refused():
+    assert "Retorno" in fails_at('a = 1\r\nb = """\r\r\n"""', "toml", 2, 8)
+
+
+# Os cinco formatos
+
+SAMPLES = {
+    "json": '{"a": [1, -2.5e3, "x\\n", null, true], "b": {"c": {}}}',
+    "yaml": "a: &x [1, NO, 'q']\nb: *x\nc: {d: 0123, <<: {e: ~}} # c\nf: |\n  t\n---\n- !!str 1\n",
+    "toml": "a.b = 1 # c\n[t]\nx = [1, 2.5, 'q']\nd = 2026-12-23T10:00:00Z\n[[u]]\nz = {k = 0xF}\n",
+    "csv": 'a;b;c\n1;"x;""y""";3\n4;5;6\n',
+    "xml": "<a x='1'><b>t &amp; u</b><!-- c --><b/>m<c><![CDATA[z]]></c></a>",
+}
+
+
+@pytest.mark.parametrize("fmt", SAMPLES)
+def test_damaged_files_only_raise_data_error(fmt):
+    """Estragos ao acaso, com semente fixa: o arquivo é lido ou recusado, e nada mais escapa."""
+    chance = random.Random(405)
+    pieces = [*"{}[]:,\"'#\\\n\r\t =-.019eE+_<>&/!*|%?@a\0é😀", '"""', "'''", "<<", "---"]
+    for _ in range(800):
+        data = SAMPLES[fmt]
+        for _ in range(chance.randint(1, 4)):
+            start = chance.randrange(len(data) + 1)
+            data = data[:start] + chance.choice(pieces) + data[start + chance.randrange(4) :]
+        try:
+            read(data, fmt, chance.choice([None, LAST]))
+        except DataError as error:
+            assert str(error)
