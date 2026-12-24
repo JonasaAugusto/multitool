@@ -1,1 +1,2 @@
-# Só a biblioteca padrão. O cliente da DeepSeek é do kit, que declara a dependência dele.
+# Só a exportação PPTX usa. O cliente da DeepSeek é do kit, que declara a dependência dele.
+python-pptx==1.0.2
