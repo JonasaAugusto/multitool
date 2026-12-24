@@ -233,9 +233,79 @@ _LITERALS = (
 )
 
 
+# Horas
+
+_AT = re.compile(r"(?:^|\W)(?:[àáa]s|das|pelas)\s{1,3}$", re.IGNORECASE)
+_AT_ONE = re.compile(r"(?:^|\W)(?:[àa]|da|pela)\s{1,3}$", re.IGNORECASE)
+
+
+def _count(value: int, one: str, many: str, *, feminine: bool = False) -> str:
+    return f"{cardinal(value, feminine=feminine)} {one if value < 2 else many}"
+
+
+def _clock(match: re.Match[str], hour: int, minute: int, second: int) -> str:
+    before = _before(match)
+    at = _AT.search(before) or (hour == 1 and _AT_ONE.search(before))
+    if at and 1 <= hour <= 23 and minute and not second:
+        return f"{cardinal(hour, feminine=True)} e {cardinal(minute)}"
+    parts = [_count(hour, "hora", "horas", feminine=True)]
+    if minute:
+        parts.append(_count(minute, "minuto", "minutos"))
+    if second:
+        parts.append(_count(second, "segundo", "segundos"))
+    return _list(parts)
+
+
+def _hours(match: re.Match[str]) -> str:
+    minute = match["m"] or match["m2"] or "0"
+    return _clock(match, int(match["h"]), int(minute), int(match["s"] or 0))
+
+
+def _colon(match: re.Match[str]) -> str | None:
+    hour, minute, second = int(match["h"]), int(match["m"]), int(match["s"] or 0)
+    if hour > 24 or (hour == 24 and (minute or second)):
+        return None
+    return _clock(match, hour, minute, second)
+
+
+_TIMES = (
+    _rule(
+        "hora",
+        _START + rf"(?P<h>[0-9]{{1,3}}){_S}[hH](?:(?:rs?|s)(?!\w)|"
+        rf"(?:(?P<m>[0-5][0-9])(?:{_S}min|m)?|{_S}(?P<m2>[0-5]?[0-9]){_S}min)"
+        rf"(?:{_S}(?P<s>[0-5]?[0-9]){_S}(?:seg|s))?)?" + _END,
+        _hours,
+    ),
+    _rule(
+        "hora",
+        _START + r"(?P<h>[0-9]{1,2}):(?P<m>[0-5][0-9])(?::(?P<s>[0-5][0-9]))?"
+        rf"(?:{_S}[hH](?:rs?|s)?(?!\w))?" + _END,
+        _colon,
+    ),
+    _rule(
+        "placar",
+        _START + r"([0-9]{1,2}):([0-9])" + _END,
+        lambda match: f"{cardinal(int(match[1]))} a {cardinal(int(match[2]))}",
+    ),
+    # "10-12h": o primeiro número também é hora
+    _rule(
+        "hora",
+        _START + r"[0-9]{1,2}(?=[-–][0-9]{1,2}(?:[hH]|:[0-5][0-9]))",
+        lambda match: cardinal(int(match.group()), feminine=True),
+    ),
+    _rule(
+        "intervalo",
+        rf"(?:(?<=[0-9][hH])|(?<=[0-9]:[0-9]{{2}})){_S}[-–]{_S}(?=[0-9])",
+        lambda match: " a ",
+    ),
+    _rule("intervalo", r"(?<=[0-9])[-–](?=[0-9]{1,2}(?:[hH]|:[0-5][0-9]))", lambda match: " a "),
+)
+
+
 # Da mais específica para a mais geral.
 RULES: tuple[Rule, ...] = (
     *_MONEY,
     *_DATES,
+    *_TIMES,
     *_LITERALS,
 )

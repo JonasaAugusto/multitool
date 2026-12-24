@@ -85,3 +85,36 @@ def test_dates_and_fractions(text, expected):
         assert "doze barra dois mil e vinte e seis" in read(text)
     else:
         assert read(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("às 14h30", "às catorze e trinta"),
+        ("às 14:30", "às catorze e trinta"),
+        ("Das 9h15", "Das nove e quinze"),
+        ("a partir das 9h15", "a partir das nove e quinze"),
+        ("à 1h30", "à uma e trinta"),
+        ("às 14h", "às catorze horas"),
+        ("às 14:00", "às catorze horas"),
+        ("às 8h05", "às oito e cinco"),
+        ("21h", "vinte e uma horas"),
+        ("0h", "zero hora"),
+        ("48h", "quarenta e oito horas"),
+        ("14hs", "catorze horas"),
+        ("2h30", "duas horas e trinta minutos"),
+        ("2h 5min", "duas horas e cinco minutos"),
+        ("2h30min10s", "duas horas, trinta minutos e dez segundos"),
+        ("1h01", "uma hora e um minuto"),
+        ("1h", "uma hora"),
+        ("14:30:05", "catorze horas, trinta minutos e cinco segundos"),
+        ("25:99", "vinte e cinco, noventa e nove"),
+        ("2:1", "dois a um"),
+        ("10h-12h", "dez horas a doze horas"),
+        ("10h – 12h30", "dez horas a doze horas e trinta minutos"),
+        ("14:00-15:30", "catorze horas a quinze horas e trinta minutos"),
+        ("1-2h", "uma a duas horas"),
+    ],
+)
+def test_times(text, expected):
+    assert read(text) == expected
