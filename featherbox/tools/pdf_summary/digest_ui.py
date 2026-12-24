@@ -3,51 +3,32 @@
 from __future__ import annotations
 
 import asyncio
-import time
-from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QLineEdit
 
-from featherbox_kit.ai import AIError, require_key
-from featherbox_kit.files import FileError
 from featherbox_kit.outgoing import Sending
-from featherbox_kit.qt.ai_panel import AIPanel
-from featherbox_kit.qt.widgets import Card, SaveButton, button, muted, row
+from featherbox_kit.qt.widgets import button, row
 
 from . import digest as parts
-from .logic import MAX_FOCUS_CHARS, SummaryError
+from .ai_card import AICard
+from .logic import MAX_FOCUS_CHARS
 from .merge import Merged, MergeRequest, merge, prepare_merge
 from .pages import Document
 from .proof import ranges
 from .report import to_markdown
-from .result_view import ResultView
-from .spending import Limited, highest_cost
-
-PRIVACY = (
-    "O botão mostra o texto exato, quantos pedidos são e o custo máximo estimado. Só o “Enviar "
-    "agora” manda o texto à API da DeepSeek, fora deste computador. Não use documentos sigilosos."
-)
-PROOF = (
-    "O trecho citado foi procurado no documento: isso mostra que ele existe, não que a IA o "
-    "entendeu. Confira prazos e valores no original."
-)
+from .spending import Limited
 
 
-class DigestCard(Card):
+class DigestCard(AICard):
     def __init__(self, ctx: Any) -> None:
-        super().__init__("Resumo")
-        self.ctx = ctx
-        self.document: Document | None = None
+        super().__init__(ctx, "Resumo", "Resumir", "resumo")
         self.request: parts.Request | None = None  # guarda as partes já pagas
         self.result: parts.Digest | None = None
         self.merged: Merged | None = None
-        self._text = ""  # em Markdown, para copiar e salvar
         self._joining = False
         self._key: tuple[Any, ...] = ()
         self._origin = 0  # muda a cada arquivo ou link; o OCR do mesmo arquivo não conta
-        self._ticket = 0  # muda quando a prévia em preparo deixa de valer
         self._sending: tuple[parts.Request, tuple[Any, ...]] | None = None
 
         self.focus = QLineEdit()
@@ -56,43 +37,22 @@ class DigestCard(Card):
         self.focus.setMaxLength(MAX_FOCUS_CHARS)
         self.focus.textChanged.connect(self._withdraw)
         self.body.addWidget(self.focus)
-        self.panel = AIPanel(ctx, PRIVACY, "Resumir", maskable=True)
-        self.panel.run_button.clicked.connect(self.propose)
         self.panel.cancel_button.clicked.connect(self._cancelled)  # depois do cancelamento
-        self.panel.mask_changed.connect(self._withdraw)
         self.body.addWidget(self.panel)
         self.retry_button = button("")
         self.retry_button.clicked.connect(self.retry)
         self.join_button = button("Juntar em um resumo só")
         self.join_button.clicked.connect(self.join)
         self.body.addLayout(row(self.retry_button, self.join_button))
-        self.output = ResultView("Resumo", "O resumo aparece aqui.")
-        self.body.addWidget(self.output)
-        self.copy_button = button("Copiar")
-        self.copy_button.setEnabled(False)
-        self.copy_button.clicked.connect(lambda: QGuiApplication.clipboard().setText(self._text))
-        self.save_button = SaveButton(ctx)
-        self.save_button.saved.connect(
-            lambda path: self.panel.status.show_message(f"Salvo em {path}", "ok")
-        )
-        self.body.addLayout(row(self.copy_button, self.save_button))
-        self.body.addWidget(muted(f"{PROOF} {ctx.unsaved_note}"))
+        self._add_output()
         self._show_actions()
 
     def set_document(self, document: Document | None) -> None:
-        """None: a origem mudou, e o resumo anterior não vale mais."""
-        self._withdraw()
-        self.document = document
+        super().set_document(document)
         if document is None:
             self._origin += 1
-            self.panel.cancel()
-            self.panel.status.clear()
-            self.panel.show_usage(None)
             self.request = self.result = self.merged = self._sending = None
-            self._text = ""
-            self.output.clear()
-            self.copy_button.setEnabled(False)
-            self.save_button.set_artifact(None)
+            self._joining = False
             self._show_actions()
 
     def _show_actions(self) -> None:
@@ -110,17 +70,12 @@ class DigestCard(Card):
             what = "Tentar de novo" if self.request.errors else "Pedir"
             self.retry_button.setText(f"{what} a{many} {word}{many} {ranges(numbers)}")
 
-    def _withdraw(self) -> None:
-        self._ticket += 1
-        self.panel.withdraw()
-
     # -- prévia ----------------------------------------------------------------------
     def propose(self) -> None:
         """Mostra o que sairia. Se o último resumo parou no meio, só o que falta."""
-        document, focus = self.document, self.focus.text().strip()
-        if document is None:
-            self.panel.status.show_message("Escolha e leia um documento antes.", "error")
+        if not self._has_document():
             return
+        document, focus = self.document, self.focus.text().strip()
         personal = self.panel.mask_personal
         key = (document, focus, personal)
         old = self.request if key == self._key else None
@@ -146,33 +101,6 @@ class DigestCard(Card):
             return
         self._prepare(lambda: prepare_merge(result), self._preview_merge)
 
-    def _prepare(self, build: Callable[[], Any], show: Callable[[Any, Sending], None]) -> None:
-        """Monta o pedido fora da interface; ``show`` só é chamada se a entrada não mudou."""
-        try:
-            require_key(self.ctx.ai)
-        except AIError as error:
-            self.panel.status.show_message(str(error), "error")
-            return
-        self._withdraw()
-        ticket = self._ticket
-
-        def work() -> tuple[Any, Sending]:
-            request = build()
-            return request, request.preview()
-
-        def done(ready: tuple[Any, Sending]) -> None:
-            if ticket == self._ticket:
-                show(*ready)
-
-        def failed(error: Exception) -> None:
-            if ticket == self._ticket:
-                expected = isinstance(error, SummaryError)
-                text = str(error) if expected else f"Erro inesperado ({type(error).__name__})."
-                self.panel.status.show_message(text, "error")
-
-        self.panel.status.show_message("Preparando a prévia…", "busy")
-        self.ctx.run_async(asyncio.to_thread(work), done, failed)
-
     def _preview_parts(
         self, request: parts.Request, sending: Sending, key: tuple[Any, ...], again: bool = False
     ) -> None:
@@ -184,13 +112,14 @@ class DigestCard(Card):
             return parts.digest(client, model, request, on_progress=self._progress)
 
         self.panel.propose(sending, send, self._received, self._failed, model=model)
-        lines = [highest_cost(sending, model)]
+        lines = []
         if request.replies:
             ready, total = len(request.replies), len(request.parts)
             lines.append(f"{ready} de {total} partes já chegaram e não serão pedidas de novo.")
         if again:
             lines.append("O resumo já está completo: enviar de novo refaz e cobra tudo outra vez.")
-        self._explain(lines + [f"Atenção: {note}" for note in request.document.warnings])
+        lines += [f"Atenção: {note}" for note in request.document.warnings]
+        self._explain(sending, lines)
 
     def _preview_merge(self, request: MergeRequest, sending: Sending) -> None:
         client, model = Limited(self.ctx.ai), self.ctx.ai_model
@@ -201,10 +130,7 @@ class DigestCard(Card):
             return merge(client, model, request)
 
         self.panel.propose(sending, send, self._merged, self._failed, model=model)
-        self._explain([highest_cost(sending, model), "As partes continuam no resultado."])
-
-    def _explain(self, lines: list[str]) -> None:
-        self.panel.summary.setText("\n".join([self.panel.summary.text(), *lines]))
+        self._explain(sending, ["As partes continuam no resultado."])
 
     # -- resposta --------------------------------------------------------------------
     def _progress(self, done: int, total: int) -> None:
@@ -258,29 +184,9 @@ class DigestCard(Card):
                 if text:
                     self.panel.status.show_message(f"{text} {result.warnings[-1]}", "warn")
 
-        self.ctx.run_async(asyncio.to_thread(parts.assemble, request), done, self._unexpected)
-
-    def _unexpected(self, error: Exception) -> None:
-        self.panel.status.show_message(f"Erro inesperado ({type(error).__name__}).", "error")
+        self.ctx.run_async(asyncio.to_thread(parts.assemble, request), done, self._show_error)
 
     def _show_result(self) -> bool:
-        self._text = text = to_markdown(self.result, self.request.document.source, self.merged)
         self.output.show_digest(self.result, self.merged)
         self._show_actions()
-        self.copy_button.setEnabled(True)
-        # O nome não inclui o título, que pode ser sensível.
-        name = f"resumo-{time.strftime('%Y%m%d-%H%M%S')}.md"
-        try:
-            artifact = self.ctx.files.create(name, text.encode("utf-8", "replace"))
-        except (FileError, OSError):
-            self.save_button.set_artifact(None)
-            self.panel.status.show_message(
-                "Resumo pronto, mas o arquivo não pôde ser criado.", "warn"
-            )
-            return False
-        self.save_button.set_artifact(artifact)
-        return True
-
-    def shutdown(self) -> None:
-        self._ticket += 1
-        self.panel.shutdown()
+        return self._publish(to_markdown(self.result, self.request.document.source, self.merged))
