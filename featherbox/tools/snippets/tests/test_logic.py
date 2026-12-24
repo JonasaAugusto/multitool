@@ -6,7 +6,7 @@ import pytest
 from featherbox_kit.ai import AIConnectionError, ChatResult, MissingKeyError, Usage
 from featherbox_kit.data import MemoryData
 
-from .. import logic
+from .. import logic, rules
 
 
 def test_make_snippet_validates():
@@ -126,3 +126,50 @@ def test_review_accepts_any_client_and_reports_tokens():
 def test_any_ai_failure_counts_as_no_review(client, expected):
     outcome = _review(client)
     assert outcome.review is None and expected in outcome.failure
+
+
+# -- risco final --------------------------------------------------------------
+LOCAL = {None: "echo a", "medio": "del a.txt", "alto": "del /s a.txt"}
+ORDER = [None, *logic.RISKS]
+
+
+def _outcome(level):
+    if level is None:
+        return logic.ReviewOutcome(failure="Sem chave.")
+    return logic.ReviewOutcome(logic.Review(level, "Resumo."))
+
+
+@pytest.mark.parametrize("local", LOCAL)
+@pytest.mark.parametrize("ai", ORDER)
+def test_final_risk_is_never_lower_than_either_side(ai, local):
+    result = logic.assess("cmd", LOCAL[local], _outcome(ai))
+    assert result.risk == max(ai, local, key=ORDER.index)
+    assert result.needs_confirmation == (ai is None or "alto" in (ai, local))
+    assert result.alerts == rules.check("cmd", LOCAL[local]) and result.understood
+
+
+@pytest.mark.parametrize("ai", ORDER)
+def test_what_is_not_assessed_needs_confirmation(ai):
+    result = logic.assess("cmd", "programa-qualquer /x", _outcome(ai))
+    assert not result.understood and result.needs_confirmation and result.risk == ai
+    assert any("Não avaliado" in line for line in logic.local_check_lines(result))
+
+
+def test_the_warning_never_calls_a_command_safe():
+    for command in (*LOCAL.values(), "programa-qualquer"):
+        for ai in ORDER:
+            outcome = _outcome(ai)
+            result = logic.assess("cmd", command, outcome)
+            text = " ".join(
+                [logic.risk_headline(outcome, result), *logic.local_check_lines(result)]
+            )
+            assert "segur" not in text.lower()
+            assert ("NÃO HOUVE REVISÃO" in text) == (ai is None)
+
+
+def test_the_headline_says_who_raised_the_risk():
+    outcome = _outcome("baixo")
+    result = logic.assess("powershell", "Remove-Item -Recurse -Force x", outcome)
+    assert "A IA avaliou como risco baixo; a verificação local encontrou risco alto." in (
+        logic.risk_headline(outcome, result)
+    )

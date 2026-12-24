@@ -11,6 +11,8 @@ from typing import Any
 from featherbox_kit.ai import AIClient, AIError, AIResponseError, Usage, ask_json
 from featherbox_kit.data import DataStore
 
+from . import rules
+
 COLLECTION = "snippets"  # nome da coleção em ctx.data
 SHELLS = ("powershell", "cmd")
 TEXT = "texto"
@@ -255,3 +257,53 @@ async def review_command(
         return ReviewOutcome(review=parse_review(reply.data), usage=reply.usage)
     except AIError as error:
         return ReviewOutcome(failure=str(error))
+
+
+# -- risco final --------------------------------------------------------------
+@dataclass(frozen=True)
+class Assessment:
+    """O maior risco entre a IA e as regras locais. Nenhum dos dois diminui o outro."""
+
+    risk: str | None  # None: não houve revisão nem alerta
+    needs_confirmation: bool
+    alerts: tuple[rules.Alert, ...] = ()
+    understood: bool = True  # falso: as regras não conhecem tudo o que há no comando
+
+
+def assess(shell: str, command: str, outcome: ReviewOutcome) -> Assessment:
+    """Junta a revisão da IA com a verificação local do mesmo texto que será executado."""
+    report = rules.inspect(shell, command)
+    found = [alert.risk for alert in report.alerts]
+    if outcome.review is not None:
+        found.append(outcome.review.risk)
+    risk = max(found, key=RISKS.index, default=None)
+    return Assessment(
+        risk=risk,
+        needs_confirmation=outcome.review is None or risk == "alto" or not report.understood,
+        alerts=report.alerts,
+        understood=report.understood,
+    )
+
+
+def risk_headline(outcome: ReviewOutcome, assessment: Assessment) -> str:
+    """A primeira linha do aviso. Nunca diz que o comando é seguro."""
+    review = outcome.review
+    if review is None or assessment.risk is None:
+        return f"NÃO HOUVE REVISÃO deste comando. {outcome.failure}".strip()
+    if assessment.risk != review.risk:
+        ai, local = (RISK_LABELS[level].lower() for level in (review.risk, assessment.risk))
+        return (
+            f"{RISK_LABELS[assessment.risk]}. A IA avaliou como {ai}; "
+            f"a verificação local encontrou {local}."
+        )
+    if not assessment.understood:
+        return f"NÃO AVALIADO por completo. {RISK_LABELS[review.risk]} é só a avaliação da IA."
+    return f"{RISK_LABELS[review.risk]} (avaliação da IA, que pode errar)"
+
+
+def local_check_lines(assessment: Assessment) -> list[str]:
+    """O resultado da verificação feita neste computador, para mostrar antes do texto da IA."""
+    lines = [f"{RISK_LABELS[alert.risk]}: {alert.reason}" for alert in assessment.alerts]
+    if not assessment.understood:
+        lines.append("Não avaliado: há partes do comando que esta verificação não conhece.")
+    return lines or ["Nenhum alerta. Isso não garante que o comando seja inofensivo."]
