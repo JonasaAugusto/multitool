@@ -4,6 +4,7 @@ A prova não usa a conferência da ferramenta: decodifica a saída inteira, incl
 de edição esconde, e procura no arquivo os bytes de tudo que está fora do trecho.
 """
 
+import functools
 import hashlib
 import math
 import subprocess
@@ -91,11 +92,22 @@ def videos(tmp_path_factory):
     return get
 
 
+@functools.cache
+def _opened(path: Path, _size: int, _changed: int) -> logic.Source:
+    return logic.open_source(path, tools=TOOLS)
+
+
+def opened(path: Path) -> logic.Source:
+    """O mesmo original é cortado por vários testes: a leitura dele é feita uma vez só."""
+    details = path.stat()
+    return _opened(path, details.st_size, details.st_mtime_ns)
+
+
 def cut(path: Path, output: Path, start=START, end=END, *, cancel=None, status=None, **options):
-    source = logic.open_source(path)
+    source = opened(path)
     chosen = logic.plan(source, start, end, **options)
     with saving_to(output) as partial:
-        logic.cut(source, chosen, partial, cancel=cancel, status=status)
+        logic.cut(source, chosen, partial, tools=TOOLS, cancel=cancel, status=status)
     return source, chosen
 
 

@@ -375,24 +375,22 @@ def test_stop_an_exact_cut(page, context, video, tmp_path, monkeypatch, closing)
 
 
 @needs_ffmpeg
-def test_screen_answers_during_the_cut(page, video, tmp_path, monkeypatch):
-    """O laço da tela não pode parar enquanto o trabalho corre."""
+def test_screen_never_waits_for_ffmpeg(page, video, tmp_path, monkeypatch):
+    """Todo uso do ffmpeg fica fora da thread da tela; medir pausas falharia em máquina ocupada."""
     answer(monkeypatch, tmp_path / "trecho.mp4")
-    gaps = []
+    threads, real = [], media.run_program
 
-    async def watch():
-        last = time.monotonic()
-        while True:
-            await asyncio.sleep(0.01)
-            gaps.append(time.monotonic() - last)
-            last = time.monotonic()
+    def watched(*args, **options):
+        threads.append(threading.current_thread())
+        return real(*args, **options)
+
+    monkeypatch.setattr(media, "run_program", watched)
 
     async def scenario():
-        watcher = asyncio.create_task(watch())
         await choose(page, video, "7", "12")
         page.cut_button.click()
         await until(lambda: not page.task)
-        watcher.cancel()
 
     asyncio.run(scenario())
-    assert max(gaps) < 0.5
+    assert (tmp_path / "trecho.mp4").exists()
+    assert len(threads) > 5 and threading.main_thread() not in threads
