@@ -235,10 +235,11 @@ class DiagramPage(ToolPage):
         self.scan_button.setEnabled(True)
         self._show(result.graph)
         text = f"{result.folders} pasta(s) e {result.files} arquivo(s)."
+        warnings = list(result.warnings)
         if result.truncated:
-            self.status.show_message(
-                f"{text} Limite de itens atingido: o diagrama está incompleto.", "warn"
-            )
+            warnings.append("Limite de itens atingido: o diagrama está incompleto.")
+        if warnings:
+            self.status.show_message("\n".join((text, *warnings)), "warn")
         else:
             self.status.show_message(text, "ok")
 

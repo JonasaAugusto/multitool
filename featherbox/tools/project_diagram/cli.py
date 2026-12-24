@@ -137,6 +137,7 @@ def _from_folder(args: argparse.Namespace) -> logic.Graph:
         direction=args.direcao,
     )
     print(f"{result.folders} pasta(s) e {result.files} arquivo(s).", file=sys.stderr)
+    _warn(result.warnings)
     if result.truncated:
         print(
             "Aviso: limite de itens atingido; o diagrama está incompleto. Aumente --limite.",

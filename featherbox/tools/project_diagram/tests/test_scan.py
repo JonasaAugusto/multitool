@@ -97,3 +97,50 @@ def test_scan_options(tmp_path):
 )
 def test_gitignore_patterns(pattern, path, expected):
     assert scan.is_ignored(scan.parse_rules([pattern]), path, False) is expected
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        "segredó/\n*.log\n".encode("utf-8-sig"),
+        "segredó/\r\n*.log\r\n".encode("utf-16"),
+        b"\xfe\xff" + "segredó/\n*.log\n".encode("utf-16-be"),
+        "segredó/\n*.log\n".encode("cp1252"),
+    ],
+    ids=["utf-8 com BOM", "utf-16 le", "utf-16 be", "ansi"],
+)
+def test_gitignore_in_other_encodings(tmp_path, data):
+    (tmp_path / "segredó").mkdir()
+    for name in ("a.log", "a.py"):
+        (tmp_path / name).touch()
+    (tmp_path / ".gitignore").write_bytes(data)
+    assert _paths(scan.scan(tmp_path)) == {".gitignore", "a.py"}
+
+
+@pytest.mark.parametrize(
+    "data", ["segredo/\n".encode("utf-16-le"), b"x" * (scan.MAX_GITIGNORE + 1)]
+)
+def test_unreadable_gitignore_is_never_taken_as_no_rules(tmp_path, data):
+    (tmp_path / "sub" / "segredo").mkdir(parents=True)
+    (tmp_path / "sub" / ".gitignore").write_bytes(data)
+    result = scan.scan(tmp_path)
+    assert _paths(result) == {"sub/"}
+    assert "sub/ não pôde ser lido" in result.warnings[0]
+    (tmp_path / ".gitignore").write_bytes(data)
+    with pytest.raises(logic.DiagramError, match="Não foi possível ler o .gitignore"):
+        scan.scan(tmp_path)
+    assert "sub/" in _paths(scan.scan(tmp_path, use_gitignore=False))
+
+
+def test_gitignore_without_permission_is_not_ignored(tmp_path, monkeypatch):
+    (tmp_path / ".gitignore").write_text("segredo/")
+    real = builtins.open
+
+    def denied(file, *args, **kwargs):
+        if str(file).endswith(".gitignore"):
+            raise PermissionError
+        return real(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", denied)
+    with pytest.raises(logic.DiagramError, match="gitignore"):
+        scan.scan(tmp_path)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import os
 import re
 from collections import deque
@@ -10,7 +11,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-from .logic import DiagramError, Edge, Graph, Node
+from .logic import DiagramError, Edge, Graph, Node, clean
 
 IGNORED_DIRS = frozenset(
     """.git .hg .svn node_modules bower_components __pycache__ .venv venv env .env dist build
@@ -127,14 +128,38 @@ def _builtin_ignored(name: str, is_dir: bool) -> bool:
     return any(fnmatchcase(lowered, pattern) for pattern in IGNORED_FILES)
 
 
+class UnreadableRules(DiagramError):
+    """Há um .gitignore, mas as regras dele não puderam ser lidas."""
+
+
+def _decode(data: bytes) -> str:
+    """O Bloco de Notas grava UTF-8 com BOM; o PowerShell antigo, UTF-16; editores velhos, ANSI."""
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        text = data.decode("utf-16")
+    else:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = data.decode("cp1252")
+    if "\0" in text:  # UTF-16 sem BOM ou arquivo que não é texto
+        raise ValueError
+    return text
+
+
 def _gitignore(folder: Path, base: str) -> list[Rule]:
     file = folder / ".gitignore"
     try:
-        if file.is_symlink() or not file.is_file() or file.stat().st_size > MAX_GITIGNORE:
+        if not os.path.lexists(file) or file.is_dir():
             return []
-        return parse_rules(file.read_text("utf-8", errors="replace").splitlines(), base)
-    except OSError:
-        return []
+        if file.is_symlink() or file.stat().st_size > MAX_GITIGNORE:
+            raise UnreadableRules
+        with open(file, "rb") as stream:
+            return parse_rules(_decode(stream.read()).splitlines(), base)
+    except (OSError, ValueError):  # inclui UnreadableRules
+        raise UnreadableRules(
+            "Não foi possível ler o .gitignore da pasta, e sem ele não se sabe o que deve ficar de "
+            "fora. Salve o arquivo em UTF-8 e tente de novo."
+        ) from None
 
 
 def _children(folder: Path) -> list[tuple[str, bool]]:
@@ -157,6 +182,7 @@ class ScanResult:
     folders: int
     files: int
     truncated: bool
+    warnings: tuple[str, ...] = ()
 
 
 def scan(
@@ -180,6 +206,7 @@ def scan(
     edges: list[Edge] = []
     folders = files = 0
     truncated = False
+    unreadable: list[str] = []
 
     def add(parent: str, label: str, kind: str) -> str | None:
         nonlocal truncated
@@ -195,7 +222,13 @@ def scan(
     queue = deque([(root, "", "n0", 1, [])])
     while queue:
         folder, relative, node_id, depth, inherited = queue.popleft()
-        rules = inherited + (_gitignore(folder, relative) if use_gitignore else [])
+        try:
+            rules = inherited + (_gitignore(folder, relative) if use_gitignore else [])
+        except UnreadableRules:
+            if relative == "":
+                raise
+            unreadable.append(relative)  # sem as regras, nada do que há dentro aparece
+            continue
         try:
             children = _children(folder)
         except OSError:
@@ -222,4 +255,8 @@ def scan(
                     files += 1
         if hidden_files and add(node_id, f"+{hidden_files} arquivo(s)", "more") is not None:
             files += hidden_files
-    return ScanResult(Graph(direction, nodes, edges), folders, files, truncated)
+    warnings = tuple(
+        f"O .gitignore de {clean(path)} não pôde ser lido: o que há nessa pasta ficou de fora."
+        for path in unreadable
+    )
+    return ScanResult(Graph(direction, nodes, edges), folders, files, truncated, warnings)

@@ -10,7 +10,8 @@ Gera um diagrama [Mermaid](https://mermaid.js.org/) para documentar um projeto, 
   seguidos.
 - Respeita `.gitignore` da pasta escolhida e das subpastas (subconjunto das regras: `!`, `/`, `*`,
   `?`, `[..]`, `**`). Não lê `.gitignore` de pastas acima nem `.git/info/exclude`.
-  Num `.gitignore` salvo em UTF-8 com BOM, a primeira linha não é reconhecida.
+  O arquivo pode estar em UTF-8, UTF-16 ou ANSI. Se não der para ler o da pasta escolhida, a leitura
+  para; o de uma subpasta, ela aparece sem o que há dentro, com aviso.
 - Opções: profundidade, limite de itens, orientação, incluir arquivos (até 8 por pasta, o resto é
   resumido) e padrões extras a ignorar.
 

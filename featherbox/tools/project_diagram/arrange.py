@@ -134,7 +134,7 @@ def listing(result: ScanResult, excluded: Collection[str] = ()) -> Listing:
     )
     left_out = max(0, len(ordered) - MAX_NAMES) + unlisted
 
-    warnings = []
+    warnings = list(result.warnings)
     if len(safe) < len(wanted):
         count = amount(len(wanted) - len(safe), "nome parecia", "nomes pareciam")
         warnings.append(f"{count} de chave ou senha, fora do envio.")
