@@ -346,3 +346,24 @@ def test_errors(loop, page, ready, tmp_path, monkeypatch, caplog):
 )
 def test_time_is_rounded(seconds, text):
     assert ui.about(seconds) == f"cerca de {text}"
+
+
+def test_inside_the_app(qtbot, tool_context, loop, tmp_path, monkeypatch):
+    """O resultado espera na área temporária do app e sai de lá ao trocar a imagem."""
+    monkeypatch.setattr(logic, "available_memory", lambda: 8_000_000_000)
+    context = tool_context("ampliar_imagem")
+    page = context.app.registry.page_class("ampliar_imagem")(context)
+    qtbot.addWidget(page)
+    monkeypatch.setattr(page.models, "has", lambda _quality: True)
+    monkeypatch.setattr(model, "locate", lambda *_: tmp_path)
+    use(monkeypatch, fake_process)
+    source = photo(tmp_path)
+    choose(loop, page, source)
+    page.start()
+    loop.run_until_complete(until(lambda: page.job is None and not page.compare.busy))
+    assert context.app.trash.count_pending() == 1
+    assert page.save_button.artifact.name == "foto-2x.png"
+    choose(loop, page, source)
+    assert context.app.trash.count_pending() == 0
+    assert not context.app.hub.signals
+    page.shutdown()

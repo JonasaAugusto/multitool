@@ -1,0 +1,12 @@
+id = "ampliar_imagem"
+name = "Aumentar resolução"
+description = "Deixe uma imagem 2 ou 4 vezes maior, com IA, neste computador."
+category = "Mídia"
+icon = "image"
+entry = "ui:UpscalePage"
+order = 170
+keywords = ["ampliar", "aumentar", "resolução", "upscale", "upscaler", "4x", "2x", "nitidez", "foto", "imagem", "qualidade", "esrgan"]
+output_types = ["arquivo:png", "arquivo:jpg", "arquivo:webp"]
+
+[params]
+fator = { type = "string", enum = ["2", "4"], description = "Quantas vezes maior a imagem deve ficar" }
