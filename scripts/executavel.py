@@ -537,7 +537,7 @@ def _model_variables(models: Path | None, audio: Path | None) -> dict[str, str]:
         if not models.is_dir():
             raise RunError(f"A pasta de modelos {models} não existe.")
         found[_MODELS] = str(models.resolve())
-        whisper = models.resolve() / "transcricao" / "large-v3"
+        whisper = models.resolve() / "large-v3"
         if (whisper / "model.bin").is_file():
             found[_WHISPER] = str(whisper)
     if audio:
@@ -747,7 +747,7 @@ def _parser() -> argparse.ArgumentParser:
     proving = commands.add_parser("provar", help="roda o autoteste e vigia janelas e processos")
     proving.add_argument("programa", type=Path, help="o Featherbox.exe a provar")
     proving.add_argument("--saida", type=Path, required=True, help="pasta do prova.json")
-    proving.add_argument("--modelos", type=Path, help="uma pasta por ferramenta; nada é baixado")
+    proving.add_argument("--modelos", type=Path, help="uma subpasta por modelo; nada é baixado")
     proving.add_argument("--audio", type=Path, help="fala em WAV, para as provas de transcrição")
     proving.add_argument("--limite", type=_positive, default=900, help="segundos (padrão: 900)")
     measuring = commands.add_parser(
