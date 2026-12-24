@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFontDatabase, QPixmap
+from PySide6.QtGui import QColor, QFontDatabase, QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from featherbox_kit.qt import dialogs
+from featherbox_kit.qt.ai_panel import AIPanel
 from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
@@ -36,8 +38,13 @@ from featherbox_kit.qt.widgets import (
     row,
 )
 
-from . import logic
+from . import explain, logic
 
+PRIVACY = (
+    "A comparação é local. Só ao clicar em “Enviar agora” o diff, com os nomes A e B e já "
+    "mascarado, sai deste computador e vai para a DeepSeek. Nada é executado: a ferramenta não faz "
+    "commit nem altera arquivos."
+)
 MAX_TABLE_ROWS = 3000
 PREVIEW_SIDE = 260
 IMAGE_TYPES = ("png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff")
@@ -120,6 +127,8 @@ class DiffPage(ToolPage):
         self.task: asyncio.Task | None = None
         self.text_result: logic.TextDiff | None = None
         self._text_source: tuple[str, str, str, str] | None = None
+        self._edits = 0
+        self._stale = False  # algum texto ou opção mudou depois da comparação
         self.json_result: list[logic.Change] | None = None
         self.image_result: logic.ImageDiff | None = None
         self.image_paths: list[Path | None] = [None, None]
@@ -167,6 +176,12 @@ class DiffPage(ToolPage):
         self._connect_saved(self.text_save, self.text_status)
         result.body.addLayout(row(self.text_export, self.text_save))
         layout.addWidget(result)
+        layout.addWidget(self._build_ai())
+        for editor in self.text_inputs.editors:
+            editor.textChanged.connect(self._text_changed)
+        for option in (self.ignore_space, self.ignore_case):
+            option.toggled.connect(self._text_changed)
+        self._sync_ai()
         return tab
 
     def compare_text(self) -> None:
@@ -174,6 +189,15 @@ class DiffPage(ToolPage):
         names = tuple(self.text_inputs.names)
         ignore_space = self.ignore_space.isChecked()
         ignore_case = self.ignore_case.isChecked()
+        edits = self._edits
+        self._stale = True  # até o resultado chegar; se a comparação falhar, continua assim
+        self.ai.withdraw()
+        self._sync_ai()
+
+        def show(result: logic.TextDiff) -> None:
+            self._stale = edits != self._edits
+            self._show_text(result, (left, right, *names))
+
         self._start(
             self.text_button,
             self.text_status,
@@ -183,12 +207,14 @@ class DiffPage(ToolPage):
                 ignore_space=ignore_space,
                 ignore_case=ignore_case,
             ),
-            lambda result: self._show_text(result, (left, right, *names)),
+            show,
         )
 
     def _show_text(self, result: logic.TextDiff, source: tuple[str, str, str, str]) -> None:
         self.text_result = result
         self._text_source = source
+        self._clear_explanation()
+        self._sync_ai()
         self.text_save.set_artifact(None)
         self.text_export.setEnabled(source[0] != source[1])
         self._fill_text_table()
@@ -255,6 +281,162 @@ class DiffPage(ToolPage):
         self.text_status.show_message(
             "Arquivo .diff gerado a partir do texto original (ainda não salvo)."
         )
+
+    # -- explicar com IA -----------------------------------------------------
+    def _build_ai(self) -> QWidget:
+        card = Card("Explicar com IA (opcional)")
+        self.ai_toggle = button("Mostrar")
+        self.ai_toggle.clicked.connect(lambda: self._show_ai(self.ai_box.isHidden()))
+        card.body.addLayout(row(self.ai_toggle))
+        self.ai_box = QWidget()
+        layout = QVBoxLayout(self.ai_box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.ai = AIPanel(self.ctx, PRIVACY, "Explicar com IA", maskable=True)
+        self.ai.run_button.clicked.connect(self.explain)
+        for control in (self.ai.back_button, self.ai.cancel_button):
+            control.clicked.connect(self._sync_ai)  # o painel religa o botão sem olhar o diff
+        self.ai.mask_changed.connect(self._sync_ai)
+        layout.addWidget(self.ai)
+        self.ai_hint = muted("")
+        layout.addWidget(self.ai_hint)
+        self.ai_alerts = StatusLabel()
+        layout.addWidget(self.ai_alerts)
+        self.ai_result = QWidget()
+        shown = QVBoxLayout(self.ai_result)
+        shown.setContentsMargins(0, 0, 0, 0)
+        self.explanation = self._output("Explicação da IA", 220)
+        shown.addWidget(muted("Explicação (gerada por IA: confira)"))
+        shown.addWidget(self.explanation)
+        self.commit_box = QWidget()
+        commit = QVBoxLayout(self.commit_box)
+        commit.setContentsMargins(0, 0, 0, 0)
+        self.commit_text = self._output("Mensagem de commit sugerida", 110)
+        self.commit_copy = button("Copiar mensagem")
+        self.commit_copy.clicked.connect(self._copy_commit)
+        commit.addWidget(muted("Mensagem de commit sugerida"))
+        commit.addWidget(self.commit_text)
+        commit.addLayout(row(self.commit_copy))
+        shown.addWidget(self.commit_box)
+        layout.addWidget(self.ai_result)
+        self.ai_result.hide()
+        card.body.addWidget(self.ai_box)
+        self.ai_box.hide()
+        return card
+
+    @staticmethod
+    def _output(name: str, height: int) -> QPlainTextEdit:
+        box = QPlainTextEdit()
+        box.setReadOnly(True)
+        box.setTabChangesFocus(True)
+        box.setAccessibleName(name)
+        box.setMinimumHeight(height)
+        return box
+
+    def _show_ai(self, visible: bool) -> None:
+        self.ai_box.setVisible(visible)
+        self.ai_toggle.setText("Ocultar" if visible else "Mostrar")
+        if not visible:
+            self.ai.withdraw()
+            self._sync_ai()
+
+    def _can_explain(self) -> bool:
+        return self.text_result is not None and not self.text_result.equal and not self._stale
+
+    def _sync_ai(self) -> None:
+        ready = self._can_explain()
+        idle = self.ai.preview_box.isHidden() and self.ai.cancel_button.isHidden()
+        self.ai.run_button.setEnabled(ready and idle)
+        self.ai_hint.setText(
+            "Os textos ou as opções mudaram: compare de novo para explicar."
+            if self._stale and self.text_result is not None
+            else "Compare dois textos com diferenças para explicar."
+        )
+        self.ai_hint.setVisible(not ready)
+
+    def _text_changed(self) -> None:
+        self._edits += 1
+        self._stale = True
+        self.ai.withdraw()
+        if self.ai_result.isHidden():
+            self.ai_alerts.clear()  # os avisos eram da prévia que fechou
+        self._sync_ai()
+
+    def _clear_explanation(self) -> None:
+        self.ai_result.hide()
+        self.ai_alerts.clear()
+        self.explanation.clear()
+        self.commit_text.clear()
+
+    def explain(self) -> None:
+        """Mostra o que seria enviado. Quem envia é o "Enviar agora" do painel."""
+        if not self._can_explain() or self._text_source is None:
+            self._sync_ai()
+            return
+        source = self._text_source
+        personal = self.ai.mask_personal
+        self._clear_explanation()
+
+        def current() -> bool:
+            return (
+                self._can_explain()
+                and source is self._text_source
+                and personal == self.ai.mask_personal
+            )
+
+        def prepare() -> explain.Request:
+            diff = logic.unified(source[0], source[1])  # nomes A e B: o do arquivo não sai
+            return explain.prepare(diff, personal=personal, sources=source[:2])
+
+        def prepared(request: explain.Request) -> None:
+            self.ai.status.clear()
+            if not current() or self.ai_box.isHidden():
+                self._sync_ai()
+                return
+            self.ai.propose(
+                request.sending(),
+                lambda: explain.explain(
+                    self.ctx.ai, self.ctx.ai_model, request, on_part=self.ai.show_progress
+                ),
+                lambda result: self._show_explanation(result, source),
+                lambda _error: self._sync_ai(),
+                model=self.ctx.ai_model,
+            )
+            self.ai_alerts.show_message("\n".join(request.warnings), "warn")
+
+        self._start(
+            self.ai.run_button,
+            self.ai.status,
+            prepare,
+            prepared,
+            self._sync_ai,
+            busy="Preparando a prévia…",
+            failure="Não foi possível preparar o envio.",
+        )
+
+    def _show_explanation(
+        self, result: explain.Explanation, source: tuple[str, str, str, str]
+    ) -> None:
+        self._sync_ai()
+        self.ai.show_usage(result.usage, result.model)
+        warnings = list(result.warnings)
+        if self._stale or source is not self._text_source:
+            warnings.insert(0, "Esta explicação é da comparação anterior: os textos mudaram.")
+        self.explanation.setPlainText(explain.render(replace(result, commit="")))
+        self.commit_text.setPlainText(result.commit)
+        self.commit_box.setVisible(bool(result.commit))
+        self.ai_result.show()
+        self.ai_alerts.show_message("\n".join(warnings), "warn")
+        if result.complete:
+            self.ai.status.show_message("Resposta recebida. Confira antes de usar.", "ok")
+        else:
+            self.ai.status.show_message("Resposta incompleta: veja o que ficou de fora.", "warn")
+
+    def _copy_commit(self) -> None:
+        QGuiApplication.clipboard().setText(self.commit_text.toPlainText())
+        self.ai.status.show_message("Mensagem copiada. Nenhum commit foi feito.", "ok")
+
+    def shutdown(self) -> None:
+        self.ai.shutdown()
 
     # -- JSON ---------------------------------------------------------------
     def _build_json(self) -> QWidget:
@@ -455,10 +637,20 @@ class DiffPage(ToolPage):
     def _connect_saved(self, save: SaveButton, status: StatusLabel) -> None:
         save.saved.connect(lambda path: status.show_message(f"Salvo em {path}", "ok"))
 
-    def _start(self, trigger, status: StatusLabel, work, done, failed=None) -> None:
-        """Roda a comparação fora da interface."""
+    def _start(
+        self,
+        trigger,
+        status: StatusLabel,
+        work,
+        done,
+        failed=None,
+        *,
+        busy: str = "Comparando…",
+        failure: str = "Falha ao comparar.",
+    ) -> None:
+        """Roda o trabalho local fora da interface."""
         trigger.setEnabled(False)
-        status.show_message("Comparando…", "busy")
+        status.show_message(busy, "busy")
 
         def finished(result: Any) -> None:
             trigger.setEnabled(True)
@@ -468,7 +660,7 @@ class DiffPage(ToolPage):
             trigger.setEnabled(True)
             if failed:
                 failed()
-            message = str(error) if isinstance(error, logic.DiffError) else "Falha ao comparar."
+            message = str(error) if isinstance(error, logic.DiffError) else failure
             status.show_message(message, "error")
 
         self.task = self.ctx.run_async(asyncio.to_thread(work), finished, broke)
@@ -481,6 +673,7 @@ def _stamp() -> str:
 if __name__ == "__main__":
     from featherbox_kit.qt.host import StandaloneContext, run_page
 
-    raise SystemExit(
-        run_page(DiffPage, StandaloneContext("diff_compare"), title="Comparador de diff")
-    )
+    from .cli import deepseek_client
+
+    context = StandaloneContext("diff_compare", ai=deepseek_client())
+    raise SystemExit(run_page(DiffPage, context, title="Comparador de diff"))

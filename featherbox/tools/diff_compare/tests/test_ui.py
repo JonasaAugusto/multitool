@@ -1,8 +1,11 @@
 import asyncio
+import json
+import sys
 
 import pytest
 
 from featherbox.ui import dialogs
+from featherbox_kit.ai import ChatResult, Usage
 
 from .test_logic import _image
 
@@ -71,3 +74,153 @@ def test_page_images(qtbot, tool_context, tmp_path, loop):
     assert "100.00%" in page.image_status.text() and not page.previews[2].pixmap().isNull()
     page.export_image()
     assert ctx.app.trash.count_pending() == 1
+
+
+# -- explicar com IA ----------------------------------------------------------
+PASSWORD = "Tr0c" + "ad0-9x"
+
+
+class FakeAI:
+    def __init__(self, **answer):
+        self.requests = []
+        self.finish = "stop"
+        self.answer = {
+            "resumo": "Mudou.",
+            "pontos": [{"arquivo": "B", "trecho": "três", "explicacao": "<b>Troca</b>"}],
+            "commit": {"titulo": "Troca o número", "corpo": ""},
+        } | answer
+
+    async def chat(self, messages, **options):
+        self.requests.append(messages)
+        return ChatResult(json.dumps(self.answer), "modelo", self.finish, Usage(10, 5, 15))
+
+
+@pytest.fixture
+def ai_page(qtbot, tool_context, monkeypatch, loop):
+    ctx, page = _page(qtbot, tool_context)
+    client = FakeAI()
+    monkeypatch.setattr(type(ctx), "ai", property(lambda self: client))
+    page.ai_toggle.click()
+    return page, client
+
+
+def _compare(loop, page, left="um\ndois", right="um\ntrês"):
+    for editor, text in zip(page.text_inputs.editors, (left, right), strict=True):
+        editor.setPlainText(text)
+    page.compare_text()
+    _wait(loop, page)
+
+
+def _preview(loop, page):
+    page.ai.run_button.click()
+    _wait(loop, page)
+    assert not page.ai.preview_box.isHidden()
+
+
+def _send(loop, page):
+    task = page.ai.send_now()
+    loop.run_until_complete(asyncio.wait([task]))
+    loop.run_until_complete(asyncio.sleep(0))
+
+
+def test_comparing_never_touches_the_ai(qtbot, tool_context, monkeypatch, loop):
+    ctx, page = _page(qtbot, tool_context)
+
+    def forbidden(self):
+        raise AssertionError("a comparação usou a IA")
+
+    monkeypatch.setattr(type(ctx), "ai", property(forbidden))
+    assert page.ai_box.isHidden() and not page.ai.run_button.isEnabled()
+    _compare(loop, page)
+    page.apply_params({"modo": "texto"})
+    assert page.text_table.rowCount() == 2
+    page.ai_toggle.click()
+    _preview(loop, page)  # nem a prévia usa
+
+
+def test_button_needs_a_current_difference(ai_page, loop):
+    page, client = ai_page
+    _compare(loop, page, "um", "um")
+    assert not page.ai.run_button.isEnabled()
+    _compare(loop, page)
+    assert page.ai.run_button.isEnabled() and page.ai_hint.isHidden()
+    page.text_inputs.editors[1].setPlainText("outro")
+    assert not page.ai.run_button.isEnabled() and "compare de novo" in page.ai_hint.text()
+    page.explain()
+    assert page.ai.preview_box.isHidden() and client.requests == []
+
+
+@pytest.mark.parametrize("change", ["texto", "opcao", "mascara", "voltar", "recolher"])
+def test_any_change_closes_the_preview(ai_page, loop, change):
+    page, client = ai_page
+    _compare(loop, page, right=f'um\nsenha = "{PASSWORD}"')
+    _preview(loop, page)
+    assert "conter segredo" in page.ai_alerts.text()
+    {
+        "texto": lambda: page.text_inputs.editors[0].setPlainText("outro"),
+        "opcao": page.ignore_case.toggle,
+        "mascara": page.ai.mask_box.toggle,
+        "voltar": page.ai.back_button.click,
+        "recolher": page.ai_toggle.click,
+    }[change]()
+    assert page.ai.preview_box.isHidden() and page.ai.send_now() is None
+    assert page.ai.run_button.isEnabled() is (change not in ("texto", "opcao"))
+    assert client.requests == []
+
+
+def test_sends_exactly_the_preview_and_shows_plain_text(ai_page, loop, monkeypatch):
+    page, client = ai_page
+    page.text_inputs.names = ["C:/Users/fulano/a.txt", "b.txt"]
+    _compare(loop, page, right=f'um\ntrês\nsenha = "{PASSWORD}"')
+    _preview(loop, page)
+    preview, instructions = page.ai.preview.toPlainText(), page.ai.instructions.toPlainText()
+    assert client.requests == [] and PASSWORD not in preview and "fulano" not in preview
+    _send(loop, page)
+    ((system, user),) = client.requests
+    assert (system["content"], user["content"]) == (instructions, preview)
+    assert "“três” em B: <b>Troca</b>" in page.explanation.toPlainText()
+    assert "Troca o número" not in page.explanation.toPlainText()
+    assert "conter segredo" in page.ai_alerts.text() and "15" in page.ai.usage.text()
+
+    copied = []
+
+    class Clipboard:
+        setText = staticmethod(copied.append)  # noqa: N815
+
+    class Gui:
+        clipboard = Clipboard
+
+    monkeypatch.setattr(sys.modules[type(page).__module__], "QGuiApplication", Gui)
+    page.commit_copy.click()
+    assert copied == ["Troca o número"] and "Nenhum commit" in page.ai.status.text()
+
+
+def test_cut_answer_shows_no_explanation(ai_page, loop):
+    page, client = ai_page
+    _compare(loop, page)
+    client.finish = "length"
+    _preview(loop, page)
+    _send(loop, page)
+    assert "cortada" in page.ai.status.text() and page.ai_result.isHidden()
+    assert page.ai.run_button.isEnabled() and len(client.requests) == 1
+
+
+def test_answer_of_an_older_comparison_is_pointed_out(ai_page, loop):
+    page, client = ai_page
+    _compare(loop, page)
+    _preview(loop, page)
+    task = page.ai.send_now()
+    page.text_inputs.editors[0].setPlainText("outro")
+    loop.run_until_complete(asyncio.wait([task]))
+    loop.run_until_complete(asyncio.sleep(0))
+    assert "comparação anterior" in page.ai_alerts.text()
+    assert not page.ai.run_button.isEnabled()
+
+
+def test_too_big_diff_is_refused_before_the_preview(ai_page, loop):
+    page, client = ai_page
+    _compare(loop, page, right="x" * 60_001)
+    page.ai.run_button.click()
+    _wait(loop, page)
+    assert "60.000" in page.ai.status.text() and page.ai.preview_box.isHidden()
+    assert client.requests == [] and page.ai.run_button.isEnabled()

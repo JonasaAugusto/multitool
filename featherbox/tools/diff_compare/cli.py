@@ -11,8 +11,11 @@ import tempfile
 from pathlib import Path
 
 from featherbox_kit import cli
+from featherbox_kit.cli_ai import deepseek_client
 
 from . import logic
+
+__all__ = ["deepseek_client", "main"]  # a tela avulsa (ui.py) usa o mesmo cliente
 
 EQUAL, DIFFERENT, ERROR = 0, 1, 2
 _CODES = "Código de saída, como no diff: 0 se iguais, 1 se diferentes e 2 em caso de erro."

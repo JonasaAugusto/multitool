@@ -1,12 +1,13 @@
 id = "diff_compare"
 name = "Comparador de diff"
-description = "Compare dois textos, dois JSON ou duas imagens lado a lado, sem enviar nada para a internet."
+description = "Compare dois textos, dois JSON ou duas imagens lado a lado. A comparação é local; explicar com IA é opcional e só por clique."
 category = "Dev"
 icon = "icon.svg"
 entry = "ui:DiffPage"
 order = 110
-keywords = ["diff", "comparar", "diferença", "texto", "json", "imagem", "lado a lado"]
-output_types = ["arquivo:diff", "arquivo:json", "arquivo:png"]
+ai_model = "flash"
+keywords = ["diff", "comparar", "diferença", "texto", "json", "imagem", "lado a lado", "explicar", "commit"]
+output_types = ["arquivo:diff", "arquivo:json", "arquivo:png", "texto"]
 
 [params]
 modo = { type = "string", enum = ["texto", "json", "imagem"], description = "Tipo de comparação" }
