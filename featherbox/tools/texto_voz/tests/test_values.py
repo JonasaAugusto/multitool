@@ -186,3 +186,33 @@ def test_measures(text, expected):
 )
 def test_ordinals_and_romans(text, expected):
     assert read(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("(11) 5555-0136", "onze, cinco cinco cinco cinco, zero um três meia"),
+        ("(11) 5555 0136", "onze, cinco cinco cinco cinco, zero um três meia"),
+        (
+            "+55 11 95555-0136",
+            "mais cinquenta e cinco, onze, nove cinco cinco cinco cinco, zero um três meia",
+        ),
+        ("5555-0136", "cinco cinco cinco cinco, zero um três meia"),
+        ("0800 123 4567", "zero oitocentos, um dois três, quatro cinco meia sete"),
+        ("01310-100", "zero um três um zero, um zero zero"),
+        ("123.456.789-09", "um dois três, quatro cinco seis, sete oito nove, zero nove"),
+        (
+            "12.345.678/0001-95",
+            "um dois, três quatro cinco, seis sete oito, zero zero zero um, nove cinco",
+        ),
+        ("CPF 12345678909", "CPF um dois três quatro cinco seis sete oito nove zero nove"),
+        (
+            "0001234-56.2026.8.26.0100",
+            "zero zero zero um dois três quatro, cinco seis, dois zero dois seis, oito, dois seis, "
+            "zero um zero zero",
+        ),
+        ("12-34-56", "um dois, três quatro, cinco seis"),
+    ],
+)
+def test_phones_and_documents(text, expected):
+    assert read(text) == expected

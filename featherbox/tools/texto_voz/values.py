@@ -553,11 +553,69 @@ _ORDINALS = (
 )
 
 
+# Telefones e documentos: algarismo por algarismo
+
+
+def _groups(match: re.Match[str]) -> str:
+    return ", ".join(digits(group) for group in re.findall(r"[0-9]+", match.group()))
+
+
+def _phone(match: re.Match[str]) -> str | None:
+    first, second = match["first"], match["second"]
+    years = 1000 <= int(first) < int(second) <= 2999
+    if years and not match["country"] and "(" not in match.group():
+        return None  # "2020-2026" é intervalo de anos
+    parts = ["mais cinquenta e cinco"] if match["country"] else []
+    area = match["area"] or match["bare"]
+    if area:
+        parts.append(cardinal(int(area)))
+    return ", ".join((*parts, digits(first, half=True), digits(second, half=True)))
+
+
+_DOCUMENTS = (
+    _rule(
+        "telefone",
+        rf"(?<![\w)-])(?<![0-9][.,/:])(?P<country>\+55{_S})?"
+        rf"(?:\({_S}0?(?P<area>[1-9][0-9]){_S}\){_S}|(?P<bare>[1-9][0-9])[ -])?"
+        r"(?P<first>9 ?[0-9]{4}|[2-9][0-9]{3}|(?<=[) ])[0-9]{4}|[12][0-9]{3})"
+        r"(?:-|(?<=\) [0-9]{4}) |(?<=\) [0-9]{5}) )(?P<second>[0-9]{4})(?![\w-])" + _END,
+        _phone,
+    ),
+    _rule(
+        "telefone",
+        _START + r"0(?P<prefix>[3589]00)[ -](?P<a>[0-9]{3})[ -]?(?P<b>[0-9]{4})(?!-)" + _END,
+        lambda match: (
+            f"zero {cardinal(int(match['prefix']))}, {digits(match['a'], half=True)}, "
+            f"{digits(match['b'], half=True)}"
+        ),
+    ),
+    _rule(
+        "documento",
+        _START + r"(?:[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2}"  # CPF
+        r"|[0-9]{2}\.[0-9]{3}\.[0-9]{3}/[0-9]{4}-[0-9]{2}"  # CNPJ
+        r"|[0-9]{1,2}\.[0-9]{3}\.[0-9]{3}-[0-9]"  # RG
+        r"|[0-9]{2}\.?[0-9]{3}-[0-9]{3}"  # CEP
+        r"|[0-9]{7}-[0-9]{2}\.[0-9]{4}\.[0-9]\.[0-9]{2}\.[0-9]{4}"  # processo judicial
+        r"|[0-9]{4}(?: [0-9]{4}){3})(?!-)" + _END,  # cartão
+        _groups,
+    ),
+    # três ou mais grupos com hífen: código, não intervalo
+    _rule("documento", _START + r"[0-9]{1,15}(?:-[0-9]{1,15}){2,10}+" + _END, _groups),
+    _rule(
+        "documento",
+        r"(?:(?<=CPF )|(?<=CPF: )|(?<=CNPJ )|(?<=CNPJ: )|(?<=CEP )|(?<=CEP: )|(?<=RG )|(?<=RG: ))"
+        r"[0-9]{5,14}" + _END,
+        _groups,
+    ),
+)
+
+
 # Da mais específica para a mais geral.
 RULES: tuple[Rule, ...] = (
     *_MONEY,
     *_DATES,
     *_TIMES,
+    *_DOCUMENTS,
     *_MEASURES,
     *_ORDINALS,
     *_LITERALS,
