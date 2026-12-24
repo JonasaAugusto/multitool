@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ctypes
+import json
 import os
 import signal
 import subprocess
@@ -20,6 +22,7 @@ from featherbox_kit.programs import (
     ProgramError,
     find_program,
     run_program,
+    start_detached,
 )
 
 
@@ -303,6 +306,70 @@ def test_executable_is_preferred_to_the_shortcut(tmp_path):
     (real / "exemplo.exe").write_bytes(b"")
     found = find_program("exemplo", {**env, "PATH": os.pathsep.join((str(shortcuts), str(real)))})
     assert os.path.normcase(found) == os.path.normcase(str(real / "exemplo.exe"))
+
+
+# -- abrir e deixar ------------------------------------------------------------
+REPORT = """
+import json, os, sys
+target = sys.argv[1]
+with open(target + ".part", "w", encoding="utf-8") as file:
+    json.dump([sys.argv[2:], os.getcwd(), os.environ.get("EXEMPLO")], file)
+os.replace(target + ".part", target)
+"""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="só abre .exe")
+def test_detached_program_gets_arguments_folder_and_environment(tmp_path):
+    target = tmp_path / "saida.json"
+    arguments = ["-c", REPORT, str(target), 'com espaço & "aspas"', "/PASSIVO"]
+    env = {**os.environ, "EXEMPLO": "valor"}
+    assert start_detached(sys.executable, arguments, env, tmp_path) > 0
+    limit = time.monotonic() + 60
+    while not target.exists() and time.monotonic() < limit:
+        time.sleep(0.05)
+    received, folder, value = json.loads(target.read_text("utf-8"))
+    assert received == ['com espaço & "aspas"', "/PASSIVO"] and value == "valor"
+    assert os.path.samefile(folder, tmp_path)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="pasta de DLLs é do Windows")
+def test_detached_program_does_not_inherit_the_dll_folder(tmp_path, monkeypatch):
+    kernel = ctypes.WinDLL("kernel32")
+    seen = []
+
+    def current() -> str:
+        buffer = ctypes.create_unicode_buffer(1024)
+        kernel.GetDllDirectoryW(1024, buffer)
+        return buffer.value
+
+    def refuse(command, creationflags, **options):
+        seen.append((current(), creationflags & subprocess.CREATE_BREAKAWAY_FROM_JOB))
+        raise PermissionError
+
+    monkeypatch.setattr(programs.subprocess, "Popen", refuse)
+    kernel.SetDllDirectoryW(str(tmp_path))
+    try:
+        with pytest.raises(ProgramError, match="abrir python"):
+            start_detached(sys.executable)
+        assert current() == str(tmp_path)  # o app continua com a dele
+    finally:
+        kernel.SetDllDirectoryW(None)
+    # fora do grupo do app; se o sistema recusar, tenta uma vez dentro
+    assert seen == [("", subprocess.CREATE_BREAKAWAY_FROM_JOB), ("", 0)]
+
+
+def test_detached_accepts_only_a_full_path_to_an_exe(tmp_path, monkeypatch):
+    monkeypatch.setattr(programs.subprocess, "Popen", lambda *_a, **_k: pytest.fail("abriu"))
+    for program in ("python.exe", "pasta/python.exe", tmp_path / "a.bat", tmp_path / "a"):
+        with pytest.raises(ProgramError):
+            start_detached(program)
+    with pytest.raises(TypeError):
+        start_detached(tmp_path / "a.exe", "/S")
+
+
+def test_detached_missing_program(tmp_path):
+    with pytest.raises(ProgramError, match=r"abrir nada\.exe"):
+        start_detached(tmp_path / "nada.exe")
 
 
 def test_staging_error_is_a_file_error():

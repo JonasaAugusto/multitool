@@ -15,7 +15,7 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -95,8 +95,8 @@ def run_program(
 
     No Windows, o programa e o que ele abrir são encerrados junto com o processo que chamou, mesmo
     que este caia ou seja encerrado à força. Por isso, não use para abrir algo que deva continuar
-    depois do app (Explorer, navegador). Em outros sistemas, se o app cair, o programa segue até
-    terminar.
+    depois do app: para isso há ``start_detached``. Em outros sistemas, se o app cair, o programa
+    segue até terminar.
     """
     if isinstance(args, str | bytes):
         raise TypeError("Passe uma lista de argumentos, não um texto único.")
@@ -163,6 +163,72 @@ def run_program(
             if not reader.is_alive():  # fechar durante uma leitura poderia travar
                 stream.close()
     return ProgramResult(process.returncode, b"".join(stdout), stderr.text())
+
+
+def start_detached(
+    program: str | os.PathLike[str],
+    arguments: Sequence[str] = (),
+    env: Mapping[str, str] | None = None,
+    cwd: str | os.PathLike[str] | None = None,
+) -> int:
+    """Abre um programa que continua depois do app (um instalador) e devolve o PID, sem esperar.
+
+    Só caminho absoluto de um .exe, sem shell e sem console. Ele fica fora do grupo que o Windows
+    encerra junto com o app, e não herda arquivos abertos.
+    """
+    if isinstance(arguments, str | bytes):
+        raise TypeError("Passe uma lista de argumentos, não um texto único.")
+    path = Path(program)
+    if not path.is_absolute() or path.suffix.lower() != ".exe":
+        raise ProgramError("Só é possível abrir um .exe pelo caminho completo.")
+    options: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+        "env": None if env is None else dict(env),
+        "cwd": cwd,
+        "start_new_session": not _WINDOWS,
+    }
+    command = [str(path), *arguments]
+    try:
+        with _default_dll_folder():
+            process = _open_apart(command, options)
+    except (OSError, ValueError) as error:
+        raise ProgramError(f"Não foi possível abrir {path.name}.") from error
+    process.returncode = 0  # ninguém vai esperar por ele: evita o aviso de processo esquecido
+    return process.pid
+
+
+def _open_apart(command: list[str], options: dict[str, Any]) -> subprocess.Popen:
+    if not _WINDOWS:
+        return subprocess.Popen(command, **options)
+    flags = NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    try:
+        flags_apart = flags | subprocess.CREATE_BREAKAWAY_FROM_JOB
+        return subprocess.Popen(command, creationflags=flags_apart, **options)
+    except PermissionError:  # quem abriu o app o prendeu num grupo do qual não se sai
+        return subprocess.Popen(command, creationflags=flags, **options)
+
+
+@contextlib.contextmanager
+def _default_dll_folder() -> Iterator[None]:
+    """O PyInstaller muda a pasta de DLLs do processo, e o programa aberto a herdaria."""
+    if not _WINDOWS:
+        yield
+        return
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetDllDirectoryW.argtypes = [ctypes.c_uint32, ctypes.c_wchar_p]
+    kernel.SetDllDirectoryW.argtypes = [ctypes.c_wchar_p]
+    size = kernel.GetDllDirectoryW(0, None)
+    before = ctypes.create_unicode_buffer(size + 1)
+    kernel.GetDllDirectoryW(size + 1, before)
+    kernel.SetDllDirectoryW(None)
+    try:
+        yield
+    finally:
+        if before.value:
+            kernel.SetDllDirectoryW(before.value)
 
 
 def _resolve(program: str) -> str:
