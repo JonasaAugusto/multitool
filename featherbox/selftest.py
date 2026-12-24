@@ -737,6 +737,22 @@ async def _steps(shell, out: Path, report: dict) -> None:
     def images_and_documents(work: Path) -> str:
         return f"{_images_and_ocr(work)}; {_documents(work)}"
 
+    async def youtube():
+        detail = await local(_youtube)()
+        origin = window.open_tool("youtube")
+        assert origin.ctx.can_send("audio"), "nenhuma ferramenta recebe o som"
+        assert not origin.sound_button.isHidden(), "botão de transcrever ausente"
+        sound = services.paths.temp / "som.wav"
+        with wave.open(str(sound), "wb") as file:
+            file.setparams((1, 2, 8000, 0, "NONE", ""))
+            file.writeframes(bytes(1600))
+        origin.ctx.send_file("audio", sound, "som.wav")
+        receiver = services.file_receiver("audio", "youtube")
+        page = window.pages[f"tool:{receiver}"].widget()
+        assert window.stack.currentWidget() is window.pages[f"tool:{receiver}"]
+        assert page.source == sound and page.task is None
+        return f"{detail}; som entregue a {receiver}, sem iniciar nada"
+
     async def semantic():
         folder = os.environ.get("FEATHERBOX_TESTE_MODELO")
         if not folder:
@@ -788,7 +804,7 @@ async def _steps(shell, out: Path, report: dict) -> None:
         ("ia", local(_ai)),
         ("documentos", local(_readings)),
         ("transcricao", local(_transcription)),
-        ("youtube", local(_youtube)),
+        ("youtube", youtube),
         ("busca_semantica", semantic),
     ):
         await step(name, action)
