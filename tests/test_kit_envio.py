@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import random
 import re
 import time
 
+import httpx
 import pytest
 
 from featherbox_kit import outgoing
-from featherbox_kit.outgoing import Integrity, Span, personal_spans, protect
+from featherbox_kit.deepseek import DeepSeekClient
+from featherbox_kit.outgoing import Integrity, Span, personal_spans, protect, sending
 
 UUID4 = "3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b"
 PIX_CODE = "00020126580014BR.GOV.BCB.PIX0136" + UUID4 + "5204000053039865802BR5903ANA6304A1B2"
@@ -313,3 +316,47 @@ def test_mask_is_fast_with_adverse_text(piece):
     assert sent.check(sent.text).ok
     assert sent.restore(sent.text) == text
     assert time.perf_counter() - begin < 2
+
+
+# -- prévia --------------------------------------------------------------------
+def test_preview_is_exactly_what_the_service_receives():
+    received = []
+
+    def handler(request):
+        received.append(json.loads(request.content)["messages"])
+        choice = {"message": {"content": "ok"}, "finish_reason": "stop"}
+        return httpx.Response(200, json={"choices": [choice]})
+
+    sent = protect(f"{PERSONAL}\r\n\tsenha=abc123  🎉\n")
+    messages = [{"role": "system", "content": "Regras."}, {"role": "user", "content": sent.text}]
+    shown = sending([messages], [sent])
+    client = DeepSeekClient(lambda: "chave", transport=httpx.MockTransport(handler))
+    asyncio.run(client.chat(messages))
+    assert received == [messages]
+    assert shown.text.encode() == received[0][1]["content"].encode()
+    assert shown.instructions == received[0][0]["content"]
+    assert shown.masked == {"EMAIL": 1, "CPF": 1, "TELEFONE": 1, "SENHA": 1}
+    assert shown.requests == 1
+    for value in ("ana@", "529.982", "abc123"):
+        assert value not in repr(shown)
+
+
+def test_preview_of_several_requests():
+    system = {"role": "system", "content": "a" * 10}
+    parts = protect("ana@exemplo.com bia@exemplo.com").parts(20)
+    requests = [[system, {"role": "user", "content": part.text}] for part in parts]
+    requests[1].append({"role": "assistant", "content": "resposta anterior"})
+    shown = sending(requests, parts)
+    assert shown.text == (
+        f"--- Pedido 1 de 2 ---\n{parts[0].text}\n\n"
+        f"--- Pedido 2 de 2 ---\n{parts[1].text}\n\nresposta anterior"
+    )
+    assert shown.instructions == "a" * 10  # iguais aparecem uma vez, mas contam nos dois pedidos
+    assert shown.masked == {"EMAIL": 2} and shown.requests == 2
+    contents = [message["content"] for request in requests for message in request]
+    assert shown.tokens == sum(map(outgoing.estimate_tokens, contents))
+
+
+def test_preview_shows_what_was_not_protected():
+    assert sending([[{"role": "user", "content": PERSONAL}]]).text == PERSONAL
+    assert sending([]) == outgoing.Sending("", "", {}, 0, 0)

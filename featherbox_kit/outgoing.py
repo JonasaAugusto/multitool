@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from .ai_cost import estimate_tokens
 from .chunks import split_text
 from .sensitive import merge_spans, secret_spans, without_invisible
 
@@ -318,3 +319,45 @@ def _new_nonce(text: str) -> str:
         if mixed and nonce not in lowered and nonce not in _recent:
             _recent.append(nonce)
             return nonce
+
+
+# -- prévia --------------------------------------------------------------------
+@dataclass(frozen=True)
+class Sending:
+    """O que será enviado. ``tokens`` é uma estimativa e não inclui a resposta, imprevisível."""
+
+    text: str  # o conteúdo das mensagens, sem nenhuma mudança
+    instructions: str  # as instruções de sistema, que também são enviadas
+    masked: Mapping[str, int]
+    requests: int
+    tokens: int
+
+
+def sending(
+    requests: Sequence[Sequence[Mapping[str, str]]], protected: Sequence[Outgoing] = ()
+) -> Sending:
+    """Descreve os pedidos a partir das próprias mensagens que o cliente receberá.
+
+    Passe aqui e a ``chat`` as mesmas listas, sem montar de novo. Com mais de um pedido, uma linha
+    "--- Pedido 1 de 2 ---" separa cada um; ela não é enviada. ``protected`` só serve à contagem
+    do que foi mascarado: um texto que não passou por ``protect`` aparece, e sai, como é.
+    """
+    texts, instructions = [], []
+    tokens = 0
+    for number, messages in enumerate(requests, 1):
+        contents = []
+        for message in messages:
+            content = message["content"]
+            tokens += estimate_tokens(content)
+            if message["role"] != "system":
+                contents.append(content)
+            elif content not in instructions:
+                instructions.append(content)
+        title = f"--- Pedido {number} de {len(requests)} ---\n" if len(requests) > 1 else ""
+        texts.append(title + "\n\n".join(contents))
+    masked: Counter[str] = Counter()
+    for item in protected:
+        masked.update(item.counts)
+    return Sending(
+        "\n\n".join(texts), "\n\n".join(instructions), dict(masked), len(requests), tokens
+    )
