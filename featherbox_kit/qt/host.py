@@ -42,26 +42,14 @@ from ..ai import AIClient, MissingKeyError
 from ..data import DataStore, MemoryData
 from ..events import Event
 from ..files import FileError, saving_to
+from ..handoff import safe_name
 from . import theme
 from .widgets import StatusLabel
 
 SIGNAL_LEVELS = ("ok", "warn", "error", "busy")
 _TASKS_TIMEOUT = 10
 _TOOL_ID = re.compile(r"[A-Za-z0-9_-]+")
-_RESERVED = re.compile(r"(con|prn|aux|nul|com[1-9]|lpt[1-9])", re.IGNORECASE)
 _log = logging.getLogger(__name__)
-
-
-def _safe_name(name: str) -> str:
-    """Só o nome base, sem caracteres nem nomes que o Windows reserva."""
-    name = str(name).replace("\\", "/").rsplit("/", 1)[-1]
-    name = re.sub(r'[<>:"|?*\x00-\x1f]', "_", name).strip(" .")
-    if not name:
-        return "arquivo"
-    if _RESERVED.fullmatch(name.split(".", 1)[0].rstrip()):
-        name = f"_{name}"
-    suffix = Path(name).suffix[:20]
-    return Path(name).stem[: 150 - len(suffix)] + suffix
 
 
 def _local_data_dir() -> Path:
@@ -110,7 +98,7 @@ class LocalFiles:
         item_id = uuid.uuid4().hex
         folder = self.folder / item_id
         folder.mkdir()
-        path = folder / _safe_name(filename)
+        path = folder / safe_name(filename)
         try:
             yield path
             if not path.is_file():
