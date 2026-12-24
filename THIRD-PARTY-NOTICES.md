@@ -151,14 +151,14 @@ O que o executável gerado por `scripts/build.ps1` já cumpre:
   outra versão dessas bibliotecas, e nada na licença MIT restringe modificar ou depurar;
 - este aviso e os textos da LGPL-3.0, GPL-3.0 e LGPL-2.1 acompanham o programa em `licencas\`.
 
-O que **quem distribuir o executável** ainda precisa fazer (o build não faz sozinho): oferecer o
-código-fonte correspondente dessas bibliotecas no mesmo lugar do download (por exemplo, anexado à
-mesma release) ou com indicação clara ao lado dele, e mantê-lo disponível enquanto distribuir.
-O Featherbox não modifica nenhuma delas. Origem do código-fonte:
+O código-fonte correspondente acompanha cada versão publicada, na mesma página do instalador. Quem
+distribuir o executável por outro caminho precisa oferecê-lo também. `scripts/fontes.py` baixa os
+arquivos com SHA-256 fixo e recusa o pacote que tiver uma biblioteca destas sem fonte na lista.
+O Featherbox não modifica nenhuma delas. Origem:
 
-- Qt 6.12.0: <https://download.qt.io/official_releases/qt/6.12/6.12.0/>
+- Qt 6.12.0 (qtbase, qtsvg, qtimageformats, qttools e qttranslations): <https://download.qt.io/official_releases/qt/6.12/6.12.0/submodules/>
 - Qt for Python 6.12.0: <https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.0-src/>
-- GEOS 3.14.1: <https://download.osgeo.org/geos/geos-3.14.1.tar.bz2>
+- GEOS 3.14.1, a que o shapely 2.2.0 compila: <https://download.osgeo.org/geos/geos-3.14.1.tar.bz2>
 
 Publicar apenas o código-fonte deste repositório não distribui nenhuma dessas bibliotecas.
 
