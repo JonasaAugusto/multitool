@@ -11,6 +11,7 @@ antiga e ainda não foi levado para lá.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from loguru import logger
@@ -102,6 +103,12 @@ class SettingsService:
         """Levanta CredentialError, com a mensagem para mostrar, se não der para gravar."""
         self._credentials.put(name, value or "")
         self._delete(LEGACY + name)  # senão o valor antigo venceria na próxima abertura
+
+    def set_secrets(self, values: Mapping[str, str]) -> None:
+        """Grava todos ou nenhum: serve ao que só funciona junto, como o cliente do Google."""
+        self._credentials.put_all(values)
+        for name in values:
+            self._delete(LEGACY + name)
 
     # -- estado interno -----------------------------------------------------
     def get_state(self, name: str, default: Any = None) -> Any:

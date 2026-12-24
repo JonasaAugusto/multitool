@@ -259,7 +259,7 @@ class AppServices:
         self.db = db
         self.registry = registry
         self.credentials = credentials
-        self._env_files = env_files  # do que vale mais para o que vale menos
+        self.env_files = env_files  # do que vale mais para o que vale menos
         self.settings = SettingsService(db, cipher, credentials)
         self.trash = TrashService(db, cipher, paths.staging, paths.temp)
         self.hub = Hub()
@@ -299,7 +299,7 @@ class AppServices:
             return value, "ambiente" if value == variable else ".env"
         if variable:
             return variable, "ambiente"
-        for file in self._env_files:
+        for file in self.env_files:
             if value := _dotenv(file).get(name.lower()):
                 return value, ".env"
         return "", ""
@@ -427,8 +427,10 @@ def _check_key(db: Database, cipher: Cipher, opens_credentials: bool | None) -> 
         return
     for limit in (" LIMIT 1", ""):  # quase sempre o primeiro basta
         tokens = db.execute(_ENCRYPTED + limit)
-        if not tokens and opens_credentials is None:
-            return
+        if not tokens:
+            if opens_credentials is None:
+                return
+            raise CredentialsUnreadableError(_WRONG_KEY)
         for (token,) in tokens:
             try:
                 cipher.decrypt(token)
@@ -436,6 +438,23 @@ def _check_key(db: Database, cipher: Cipher, opens_credentials: bool | None) -> 
                 continue
             return
     raise KeyUnavailableError(_WRONG_KEY)
+
+
+class CredentialsUnreadableError(KeyUnavailableError):
+    """A chave não abre as credenciais, e não há mais nada cifrado: dá para recomeçar só elas."""
+
+
+def start_over_credentials(data_dir: Path, protector: KeyProtector | None = None) -> Path:
+    """Guarda chaves.sqlite3 com outro nome e cria um vazio. Só depois de a pessoa escolher."""
+    paths = AppPaths(data_dir)
+    if not paths.key_file.exists():  # criar uma chave aqui esconderia a falta da original
+        raise KeyUnavailableError(f"Falta o arquivo {paths.key_file.name} na pasta de dados.")
+    cipher = Cipher(load_or_create_data_key(paths.key_file, protector or DpapiProtector()))
+    store = CredentialStore(paths.credentials, cipher)
+    try:
+        return store.start_over()
+    finally:
+        store.close()
 
 
 def _migrate_secrets(db: Database, cipher: Cipher, credentials: CredentialStore) -> None:
@@ -465,7 +484,8 @@ def create_services(
     try:
         opens_credentials = credentials.opens()
         if opens_credentials is False and not paths.database.exists():
-            raise KeyUnavailableError(_WRONG_KEY)  # antes de criar um banco com a chave errada
+            # Antes de criar um banco com a chave errada.
+            raise CredentialsUnreadableError(_WRONG_KEY)
         db = Database(paths.database, extensions_dir=paths.extensions)
         _check_key(db, cipher, opens_credentials)
         _migrate_secrets(db, cipher, credentials)

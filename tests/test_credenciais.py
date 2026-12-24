@@ -570,6 +570,42 @@ def test_only_credentials_and_no_right_key(make_services, damage, with_database)
     assert make_services().settings.get_secret("deepseek_api_key") == AI_KEY
 
 
+@pytest.mark.parametrize("with_database", [True, False])
+def test_starting_over_only_the_credentials_opens_the_app_again(make_services, with_database):
+    services = make_services()
+    services.settings.set_secret("deepseek_api_key", AI_KEY)
+    paths, other = services.paths, make_services("outro").paths.key_file
+    services.shutdown()
+    if not with_database:
+        paths.database.unlink()
+    paths.key_file.write_bytes(other.read_bytes())
+    before = paths.credentials.read_bytes()
+    with pytest.raises(context.CredentialsUnreadableError):
+        make_services()
+    kept = context.start_over_credentials(paths.root, FakeProtector())
+    assert kept.read_bytes() == before and kept.parent == paths.root
+    services = make_services()
+    assert services.credentials.items() == [] and services.credentials.available
+    services.settings.set_secret("deepseek_api_key", "nova")
+    assert services.settings.get_secret("deepseek_api_key") == "nova"
+
+
+def test_other_data_with_the_wrong_key_does_not_offer_to_start_over(make_services):
+    services = make_services()
+    services.settings.set_secret("deepseek_api_key", AI_KEY)
+    services.tool_context("snippets").data.add("snippets", {"title": "Guardado"})
+    paths, other = services.paths, make_services("outro").paths.key_file
+    services.shutdown()
+    paths.key_file.write_bytes(other.read_bytes())
+    with pytest.raises(KeyUnavailableError) as caught:
+        make_services()
+    assert not isinstance(caught.value, context.CredentialsUnreadableError)
+    paths.key_file.unlink()
+    with pytest.raises(KeyUnavailableError):
+        context.start_over_credentials(paths.root, FakeProtector())
+    assert not paths.key_file.exists() and paths.credentials.exists()
+
+
 def test_second_instance_does_not_disturb_the_first(make_services, tmp_path):
     services = make_services()
     services.settings.set_secret("deepseek_api_key", AI_KEY)

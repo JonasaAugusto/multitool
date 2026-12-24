@@ -112,6 +112,11 @@ class CredentialStore:
     def available(self) -> bool:
         return not self.problem
 
+    @property
+    def replaceable(self) -> bool:
+        """Se ``start_over`` é uma saída: arquivo inutilizável ou sem nenhuma linha legível."""
+        return bool(self.problem and self._problem) or self.opens() is False
+
     def opens(self) -> bool | None:
         """Se a chave de dados abre alguma linha; None se não há linha que responda."""
         try:
@@ -163,16 +168,18 @@ class CredentialStore:
                 conn.execute("DELETE FROM credentials WHERE id = ?", [id])
 
     def start_over(self) -> Path:
-        """Guarda o arquivo danificado com outro nome, cria um vazio e devolve o nome novo."""
+        """Guarda o arquivo que não serve com outro nome, cria um vazio e devolve o nome novo.
+
+        Só a pedido da pessoa. Recusa um arquivo bom ou apenas ocupado por outro programa.
+        """
         with self._lock:
-            problem = self.problem
-            if not problem:
-                raise CredentialError("O arquivo de chaves e tokens está bom; nada foi mudado.")
-            if not self._problem:  # recusa passageira: o arquivo pode estar inteiro
-                raise CredentialError(problem)
+            if not self.replaceable:
+                raise CredentialError(
+                    self.problem or "O arquivo de chaves e tokens está bom; nada foi mudado."
+                )
             self._disconnect()
             stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
-            kept = self.path.with_name(f"{self.path.stem}-danificado-{stamp}{self.path.suffix}")
+            kept = self.path.with_name(f"{self.path.stem}-anterior-{stamp}{self.path.suffix}")
             try:
                 os.rename(self.path, kept)
                 # Um journal esquecido seria aplicado sobre o arquivo novo.
