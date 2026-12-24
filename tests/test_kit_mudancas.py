@@ -175,3 +175,80 @@ def test_thousands_of_rows(view):
     QApplication.processEvents()
     assert time.perf_counter() - started < 2
     assert len(view.accepted()) == 5000 and len(view.emitted) == 2
+
+
+# -- com decisão: recusar também conta ------------------------------------------
+@pytest.fixture
+def deciding(qtbot):
+    result = EditsView(decide=True)
+    qtbot.addWidget(result)
+    result.set_rows([*ROWS, EditRow("sim", "não", risky=True)])
+    result.emitted = []
+    result.changed.connect(lambda: result.emitted.append(result.accepted()))
+    return result
+
+
+def words(view):
+    return [cell(view, row, USE) for row in range(view.table.rowCount())]
+
+
+def test_three_states_are_written(deciding):
+    assert words(deciding) == ["Aceita", "Por decidir", "Aceita", "Por decidir"]
+    assert deciding.accepted() == [0, 2] and deciding.pending() == [1, 3]
+    assert "Por decidir: 2" in deciding.count.text()
+    assert deciding.count.property("level") == "warn"
+    name = deciding.table.item(1, USE).data(Qt.ItemDataRole.AccessibleTextRole)
+    assert name.startswith("Por decidir. Usar a mudança 2")
+
+
+def test_refusing_one_by_one_is_a_decision(deciding):
+    deciding.table.setCurrentCell(1, USE)
+    deciding.reject_one.click()
+    assert words(deciding)[1] == "Recusada" and deciding.pending() == [3]
+    assert deciding.table.currentRow() == 3  # já na próxima que falta
+    deciding.accept_one.click()
+    assert deciding.accepted() == [0, 2, 3] and deciding.rejected() == [1]
+    assert not deciding.pending() and deciding.count.property("level") == ""
+    assert deciding.count.text() == "Aceitas: 3 de 4. Recusadas: 1."
+    assert deciding.emitted == [[0, 2], [0, 2, 3]]
+
+
+def test_space_and_mouse_go_from_pending_to_accepted_to_refused(deciding, qtbot):
+    deciding.table.setCurrentCell(1, AFTER)
+    seen = []
+    for _ in range(3):
+        qtbot.keyClick(deciding.table, Qt.Key.Key_Space)
+        seen.append(words(deciding)[1])
+    assert seen == ["Aceita", "Recusada", "Aceita"]
+    deciding.resize(700, 500)
+    deciding.show()
+    box = deciding.table.visualItemRect(deciding.table.item(3, USE))
+    point = box.center()
+    point.setX(box.left() + 10)
+    for expected in ("Aceita", "Recusada"):
+        qtbot.mouseClick(deciding.table.viewport(), Qt.MouseButton.LeftButton, pos=point)
+        assert words(deciding)[3] == expected
+
+
+def test_refuse_only_the_risky(deciding):
+    assert deciding.reject_risky_button.text() == "Recusar as 2 de conferir"
+    deciding.reject_risky_button.click()
+    assert deciding.accepted() == [0, 2] and deciding.rejected() == [1, 3]
+    deciding.accept_button.click()  # não desfaz a recusa
+    assert deciding.rejected() == [1, 3]
+
+
+def test_restore_puts_a_choice_back_in_silence(deciding):
+    deciding.reject_all()
+    deciding.emitted.clear()
+    deciding.restore([0], [3])
+    assert words(deciding) == ["Aceita", "Recusada", "Recusada", "Por decidir"]
+    assert not deciding.emitted and "Por decidir: 1" in deciding.count.text()
+
+
+def test_without_decide_nothing_changes(view):
+    assert view.pending() == [] and view.rejected() == [1]
+    for item in (view.accept_one, view.reject_one, view.reject_risky_button):
+        assert item.isHidden()
+    view.restore([1], [0])
+    assert [cell(view, row, USE) for row in range(3)] == ["Não", "Sim", "Não"]

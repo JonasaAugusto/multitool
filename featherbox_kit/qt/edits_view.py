@@ -9,13 +9,16 @@ Uso típico na tela::
 A lista só guarda a escolha: quem monta o texto é a ferramenta. Mudança com ``risky=True`` aparece
 com a palavra "Confira" e começa fora do texto. "Aceitar todas" não a inclui: ela entra marcada uma
 a uma, ou pelo botão que diz quantas são.
+
+Com ``EditsView(decide=True)``, recusar também é uma decisão. Cada mudança mostra "Por decidir",
+"Aceita" ou "Recusada", e ``pending`` diz as que faltam. Só a mudança ``risky`` começa por decidir.
 """
 
 from __future__ import annotations
 
 import html
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -37,6 +40,9 @@ from .widgets import StatusLabel, button, row
 _CELL = 160  # caracteres na célula; o trecho inteiro fica na dica e na caixa de baixo
 _USE, _BEFORE, _AFTER, _NOTE = range(4)
 _CHECKED, _UNCHECKED = Qt.CheckState.Checked, Qt.CheckState.Unchecked
+_PENDING = Qt.CheckState.PartiallyChecked  # só com ``decide``
+_WORDS = {_CHECKED: "Sim", _UNCHECKED: "Não"}
+_DECISIONS = {_CHECKED: "Aceita", _UNCHECKED: "Recusada", _PENDING: "Por decidir"}
 
 
 @dataclass(frozen=True)
@@ -89,11 +95,6 @@ def _tip(text: str) -> str:
     return f'<p style="white-space: pre-wrap">{html.escape(text)}</p>'
 
 
-def _label_use(item: QTableWidgetItem) -> None:
-    # A palavra diz o estado a quem não distingue a caixa.
-    item.setText("Sim" if item.checkState() == _CHECKED else "Não")
-
-
 class _Table(QTableWidget):
     """Espaço marca ou desmarca a linha atual, em qualquer coluna; Tab sai da tabela."""
 
@@ -111,11 +112,14 @@ class EditsView(QWidget):
 
     _rows: tuple[EditRow, ...] = ()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, decide: bool = False) -> None:
         super().__init__(parent)
+        self._decide = decide
         self.table = _Table(0, 4)
         self.table.setAccessibleName("Mudanças")
-        self.table.setHorizontalHeaderLabels(["Usar", "Antes", "Depois", "Motivo"])
+        self.table.setHorizontalHeaderLabels(
+            ["Decisão" if decide else "Usar", "Antes", "Depois", "Motivo"]
+        )
         self.table.verticalHeader().hide()
         self.table.setWordWrap(False)
         self.table.setTabKeyNavigation(False)
@@ -143,14 +147,24 @@ class EditsView(QWidget):
         self.reject_button = button("Rejeitar todas")
         self.reject_button.clicked.connect(self.reject_all)
 
+        self.accept_one = button("Aceitar esta")
+        self.accept_one.clicked.connect(lambda: self._decide_current(_CHECKED))
+        self.reject_one = button("Recusar esta")
+        self.reject_one.clicked.connect(lambda: self._decide_current(_UNCHECKED))
+        self.reject_risky_button = button("")
+        self.reject_risky_button.clicked.connect(self.reject_risky)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
         layout.addWidget(self.count)
         layout.addWidget(self.table, 1)
         layout.addWidget(self.detail)
+        if decide:
+            self.reject_button.setText("Recusar todas")
+            layout.addLayout(row(self.accept_one, self.reject_one))
         layout.addLayout(row(self.accept_button, self.reject_button))
-        layout.addLayout(row(self.risky_button))
+        layout.addLayout(row(self.risky_button, *((self.reject_risky_button,) if decide else ())))
         self.set_rows(())
 
     def set_rows(self, rows: Sequence[EditRow]) -> None:
@@ -165,6 +179,12 @@ class EditsView(QWidget):
                 self._fill(index, edit)
             self._paint_risky()
             self.table.resizeColumnToContents(_USE)
+            if self._decide:  # o texto mais largo pode aparecer depois
+                metrics = self.table.fontMetrics()
+                shown = [self.table.item(i, _USE).text() for i in range(len(self._rows))]
+                widest = max(map(metrics.horizontalAdvance, shown), default=0)
+                extra = metrics.horizontalAdvance(_DECISIONS[_PENDING]) - widest
+                self.table.setColumnWidth(_USE, self.table.columnWidth(_USE) + max(0, extra))
             self.table.setColumnWidth(_USE, self.table.columnWidth(_USE) + 12)  # "Não" e "Sim"
             if self._rows:
                 self.table.setCurrentCell(0, _USE)
@@ -183,11 +203,37 @@ class EditsView(QWidget):
             else "Aceitar também a de conferir"
         )
         self.risky_button.setVisible(bool(risky))
+        self.reject_risky_button.setText(
+            f"Recusar as {risky} de conferir" if risky > 1 else "Recusar a de conferir"
+        )
+        self.reject_risky_button.setVisible(self._decide and bool(risky))
+        self.accept_one.setVisible(self._decide)
+        self.reject_one.setVisible(self._decide)
+        self.accept_one.setEnabled(bool(self._rows))
+        self.reject_one.setEnabled(bool(self._rows))
         self._show_detail(self.table.currentRow())
         self._show_count()
 
     def accepted(self) -> list[int]:
         return [index for index in range(len(self._rows)) if self._is_accepted(index)]
+
+    def pending(self) -> list[int]:
+        """As que ainda esperam decisão. Sem ``decide``, nenhuma: a lista não sabe dizer."""
+        return self._in_state(_PENDING)
+
+    def rejected(self) -> list[int]:
+        return self._in_state(_UNCHECKED)
+
+    def restore(self, accepted: Collection[int], pending: Collection[int] = ()) -> None:
+        """Repõe uma escolha anterior; o resto fica recusado. Não emite ``changed``."""
+        self.table.blockSignals(True)
+        for index in range(len(self._rows)):
+            waiting = self._decide and index in pending
+            state = _CHECKED if index in accepted else _PENDING if waiting else _UNCHECKED
+            self._set_state(index, state)
+        self.table.blockSignals(False)
+        self.table.viewport().update()
+        self._show_count()
 
     def accept_all(self) -> None:
         """Marca todas, menos as que pedem conferência, que ficam como estão."""
@@ -196,6 +242,10 @@ class EditsView(QWidget):
     def accept_risky(self) -> None:
         """Marca só as que pedem conferência."""
         self._set_all(_CHECKED, risky=True)
+
+    def reject_risky(self) -> None:
+        """Desmarca só as que pedem conferência."""
+        self._set_all(_UNCHECKED, risky=True)
 
     def reject_all(self) -> None:
         self._set_all(_UNCHECKED)
@@ -215,10 +265,12 @@ class EditsView(QWidget):
             | Qt.ItemFlag.ItemIsSelectable
             | Qt.ItemFlag.ItemIsUserCheckable
         )
-        use.setCheckState(_CHECKED if edit.accepted else _UNCHECKED)
-        _label_use(use)
+        waiting = self._decide and edit.risky and not edit.accepted
+        use.setCheckState(_CHECKED if edit.accepted else _PENDING if waiting else _UNCHECKED)
         name = f"Usar a mudança {index + 1}: de {_short(before)} para {_short(after)}. {note}"
         use.setData(Qt.ItemDataRole.AccessibleTextRole, name.strip())
+        use.setData(Qt.ItemDataRole.UserRole, name.strip())
+        self._label_use(use)
         self.table.setItem(index, _USE, use)
         for column, text in ((_BEFORE, before), (_AFTER, after), (_NOTE, note)):
             item = QTableWidgetItem(_short(text))
@@ -239,6 +291,37 @@ class EditsView(QWidget):
                 item.setForeground(color)
         self.table.blockSignals(blocked)
 
+    def _label_use(self, item: QTableWidgetItem) -> None:
+        # A palavra diz o estado a quem não distingue a caixa.
+        item.setText((_DECISIONS if self._decide else _WORDS)[item.checkState()])
+        if self._decide:
+            name = f"{item.text()}. {item.data(Qt.ItemDataRole.UserRole)}"
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, name)
+
+    def _in_state(self, state: Qt.CheckState) -> list[int]:
+        rows = range(len(self._rows))
+        return [index for index in rows if self.table.item(index, _USE).checkState() == state]
+
+    def _set_state(self, index: int, state: Qt.CheckState) -> None:
+        item = self.table.item(index, _USE)
+        item.setCheckState(state)
+        self._label_use(item)
+
+    def _decide_current(self, state: Qt.CheckState) -> None:
+        """Decide a mudança selecionada e vai para a próxima que falta, se houver."""
+        index = self.table.currentRow()
+        if not 0 <= index < len(self._rows):
+            return
+        self.table.blockSignals(True)
+        self._set_state(index, state)
+        self.table.blockSignals(False)
+        self._show_count()
+        self.changed.emit()
+        waiting = self.pending()
+        if waiting and index not in waiting:  # a tela pode ter desfeito a escolha
+            following = next((other for other in waiting if other > index), waiting[0])
+            self.table.setCurrentCell(following, _USE)
+
     def _is_accepted(self, index: int) -> bool:
         return self.table.item(index, _USE).checkState() == _CHECKED
 
@@ -248,9 +331,7 @@ class EditsView(QWidget):
         for index, edit in enumerate(self._rows):
             if risky is not None and edit.risky != risky:
                 continue
-            item = self.table.item(index, _USE)
-            item.setCheckState(state)
-            _label_use(item)
+            self._set_state(index, state)
         self.table.blockSignals(False)
         self.table.viewport().update()
         self._show_count()
@@ -259,7 +340,7 @@ class EditsView(QWidget):
     def _item_changed(self, item: QTableWidgetItem) -> None:
         if item.column() == _USE:
             self.table.blockSignals(True)
-            _label_use(item)
+            self._label_use(item)
             self.table.blockSignals(False)
             self._show_count()
             self.changed.emit()
@@ -280,6 +361,13 @@ class EditsView(QWidget):
         total = len(self._rows)
         if not total:
             self.count.show_message("Nenhuma mudança.")
+            return
+        if self._decide:
+            waiting = len(self.pending())
+            text = f"Aceitas: {len(self.accepted())} de {total}. Recusadas: {len(self.rejected())}."
+            if waiting:
+                text += f" Por decidir: {waiting}, fora do texto até você decidir."
+            self.count.show_message(text, "warn" if waiting else "")
             return
         accepted = set(self.accepted())
         waiting = sum(edit.risky and index not in accepted for index, edit in enumerate(self._rows))
