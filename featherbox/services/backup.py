@@ -42,6 +42,7 @@ MAX_SIZE = 100 * 1024 * 1024
 # expandir muito além do tamanho declarado.
 _COMPRESSION = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 _CORRUPT = "Arquivo de backup corrompido."
+_BATCH = 200  # registros por comando de gravação
 _KEY = "backup_key"
 _SALT = "backup.salt"
 _N = "backup.scrypt_n"
@@ -207,20 +208,25 @@ class BackupManager:
 
     def _apply(self, records: list[list], settings: dict) -> None:
         db = self.app.db
+        # Um registro repetido no arquivo vale pela última vez em que aparece.
+        rows: dict[tuple[str, str, str], list] = {}
+        for tool_id, collection, item_id, value, created, updated in records:
+            encrypted = self.app.cipher.encrypt(json.dumps(value, ensure_ascii=False))
+            rows[(tool_id, collection, item_id)] = [encrypted, float(created), float(updated)]
+        restored = list(rows)
         with db.transaction():
             existing = set(db.execute("SELECT tool_id, collection, item_id FROM tool_data"))
-            restored = set()
-            for tool_id, collection, item_id, value, created, updated in records:
-                restored.add((tool_id, collection, item_id))
-                encrypted = self.app.cipher.encrypt(json.dumps(value, ensure_ascii=False))
+            # Em blocos: gravados um a um, 3 mil registros levavam 7 s com a janela parada.
+            for start in range(0, len(restored), _BATCH):
+                keys = restored[start : start + _BATCH]
                 db.execute(
-                    "INSERT INTO tool_data VALUES (?, ?, ?, ?, ?, ?) "
+                    f"INSERT INTO tool_data VALUES {', '.join(['(?, ?, ?, ?, ?, ?)'] * len(keys))} "
                     "ON CONFLICT (tool_id, collection, item_id) DO UPDATE SET "
                     "payload = excluded.payload, created_at = excluded.created_at, "
                     "updated_at = excluded.updated_at",
-                    [tool_id, collection, item_id, encrypted, float(created), float(updated)],
+                    [value for key in keys for value in (*key, *rows[key])],
                 )
-            for key in existing - restored:
+            for key in existing - rows.keys():
                 db.execute(
                     "DELETE FROM tool_data WHERE tool_id=? AND collection=? AND item_id=?",
                     list(key),

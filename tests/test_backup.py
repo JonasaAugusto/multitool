@@ -267,6 +267,32 @@ def test_restore_rejects_hostile_content(services, plain):
     assert kept.get("nota") == "fica"
 
 
+def test_restore_writes_in_batches_and_the_last_copy_of_a_record_wins(services, monkeypatch):
+    """Gravados um a um, 3 mil registros deixavam a janela parada por 7 s."""
+    records = [["t", "c", f"i{number}", {"n": number}, number, number] for number in range(450)]
+    records.append(["t", "c", "i7", {"n": "último"}, 1, 2])
+    plain = json.dumps({"settings": {}, "tool_data": records}).encode()
+    key = derive_key(PASSWORD, b"\x00\x00\x00", n=N)
+    data = _zip(_kdf_manifest(str(N)), Cipher(key).encrypt_bytes(plain))
+    writes = []
+    execute = services.db.execute
+
+    def counting(sql, params=None):
+        if sql.startswith("INSERT INTO tool_data"):
+            writes.append(sql)
+        return execute(sql, params)
+
+    monkeypatch.setattr(services.db, "execute", counting)
+    assert BackupManager(services).restore(data, PASSWORD) == 451
+    assert len(writes) == 3
+    restored = dict(ToolData(services.db, services.cipher, "t").items("c"))
+    assert (
+        len(restored) == 450
+        and restored["i7"] == {"n": "último"}
+        and restored["i449"] == {"n": 449}
+    )
+
+
 def test_automatic_backup_keeps_remote_file_from_another_computer(make_services):
     """PC novo: definir a senha e conectar não pode trocar o backup antigo por um vazio."""
     api = FakeDrive()
