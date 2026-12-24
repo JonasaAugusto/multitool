@@ -19,9 +19,10 @@ contagens e os exemplos são montados localmente a partir dos números de coment
    de custo da entrada. Só “Enviar agora” envia. Do CSV sai apenas a coluna escolhida.
 2. **Lotes.** Cada pedido leva até 100 comentários ou 15.000 caracteres, um de cada vez. A numeração
    de cada lote e as contagens são feitas aqui, não pela IA.
-3. **Pedido final.** Com mais de um lote, o último pedido leva só a contagem e os nomes dos temas, para
-   juntar os que dizem o mesmo e escrever o resumo geral. Como depende das respostas, a prévia o conta
-   e o descreve, mas não pode mostrar o texto dele.
+3. **Resumo geral, opcional.** Os temas de mesmo nome são somados neste computador, sem IA. Com mais de
+   um lote, “Gerar resumo geral com IA” mostra a prévia de um novo pedido pago, só com a contagem e os
+   nomes dos temas; ele escreve o resumo e junta os temas que dizem o mesmo. Sem esse clique, só os
+   lotes são enviados.
 4. **O que faltou.** Comentário sem resposta, com classificação desconhecida ou repetida fica “sem
    classificação” e é listado. Lote que falha vira aviso e não derruba os outros. “Completar os que
    faltam” pede só esses, com nova prévia, e nunca muda o que já chegou.
@@ -98,6 +99,9 @@ cliente.
 - `on_partial=` em `analyze`: recebe o relatório depois de cada lote; guarde-o para não perder o que foi
   pago se a tarefa for cancelada. `on_progress=` recebe o número do pedido e o total.
 - `report.missing`: números sem classificação. `logic.complete(report)` monta o pedido só com eles.
+- `report.open_summary`: análise em vários lotes ainda sem resumo geral. `logic.summarize(report)` monta
+  esse pedido, que também passa por `preview` e `analyze`.
+- `logic.to_json(report)` e `logic.from_json(texto)`: gravam e reabrem a análise, com os comentários.
 - `report.warnings`: lotes que falharam e o que a IA inventou ou repetiu.
 
 Com um CSV:
@@ -126,12 +130,19 @@ Pela linha de comando, com a DeepSeek e a chave na variável de ambiente `DEEPSE
 python -m review_sentiment.cli comentarios.txt --uso
 python -m review_sentiment.cli - --saida relatorio.txt < comentarios.txt
 python -m review_sentiment.cli --csv dados.csv --coluna comentario --formato csv --saida saida.csv
+python -m review_sentiment.cli --csv dados.csv --formato json --saida analise.json
+python -m review_sentiment.cli --resumir analise.json --ver-envio
+python -m review_sentiment.cli --resumir analise.json
 ```
 
 `--ver-envio` mostra o texto exato e sai sem enviar nem exigir chave. `--completar` pede de novo, uma
 única vez, só o que faltou. `--sem-cabecalho` diz que a primeira linha já é comentário, e `--sem-mascara`
-libera os dados pessoais. Com `--modelo`, a estimativa de custo aparece antes do envio; sem ele, só a de
-tokens. Se faltar classificação, o código de saída é 0, com aviso. Ctrl+C entrega o que já chegou e sai
+libera os dados pessoais. O custo da entrada aparece antes do envio; com outro
+endereço de API ou modelo sem preço conhecido, só os tokens.
+
+O resumo geral só é pedido com `--resumir`, a partir da análise gravada em `json`, que contém os
+comentários. `--ver-envio` mostra antes o texto dele; só os códigos sorteados dos marcadores mudam de uma
+execução para outra. Com `--formato csv`, esse resultado traz só id, comentário, sentimento e temas. Se faltar classificação, o código de saída é 0, com aviso. Ctrl+C entrega o que já chegou e sai
 com 1.
 
 A saída padrão traz só o resultado; avisos, tokens e erros vão para o stderr. Um arquivo existente só
