@@ -204,3 +204,21 @@ def test_icon_of_a_button(themed, qtbot, kind, enabled):
         (x, y) for x in range(area.left(), area.right()) for y in range(area.top(), area.bottom())
     )
     assert max(contrast(image.pixelColor(*point), ground) for point in points) >= MINIMUM
+
+
+@pytest.mark.parametrize("enabled", [True, False], ids=["ligado", "desligado"])
+def test_a_danger_button_only_looks_dangerous_when_it_works(themed, qtbot, enabled):
+    widget, other = button("Excluir", "danger", "trash"), QCheckBox("Outra")
+    page = window(qtbot, widget, other, card=True)
+    other.setFocus()
+    widget.setEnabled(enabled)
+    QApplication.processEvents()
+    image = page.grab(QRect(widget.mapTo(page, QPoint()), widget.size())).toImage()
+    danger = QColor(theme.current().danger)
+    seen = min(
+        max(abs(a - b) for a, b in zip(pixel.getRgb()[:3], danger.getRgb()[:3], strict=True))
+        for pixel in (
+            image.pixelColor(x, y) for x in range(image.width()) for y in range(image.height())
+        )
+    )
+    assert (seen < 40) == enabled, seen

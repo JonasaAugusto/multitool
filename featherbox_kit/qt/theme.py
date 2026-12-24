@@ -227,6 +227,7 @@ def _fluent_qss(p: Palette) -> str:
         background: {p.card}; color: {p.muted}; border-color: {p.border};
     }}
     QPushButton[role="danger"] {{ color: {p.danger}; }}
+    QPushButton[role="danger"]:disabled {{ color: {p.muted}; }}
     /* QSpinBox e QComboBox ficam com o Fusion: estilizá-los apaga as setas. */
     QLineEdit, QPlainTextEdit, QTextEdit {{
         background: {p.input}; border: 1px solid {p.border}; border-radius: 5px; padding: 5px 8px;
@@ -267,6 +268,7 @@ def _material_extra_qss(p: Palette) -> str:
         background: {p.card}; color: {p.muted}; border-color: {p.border};
     }}
     QPushButton[role="danger"] {{ color: {p.danger}; border-color: {p.danger}; }}
+    QPushButton[role="danger"]:disabled {{ color: {p.muted}; border-color: {p.border}; }}
     QLineEdit, QSpinBox, QComboBox {{ color: {p.text}; }}
     QPlainTextEdit, QTextEdit {{ color: {p.text}; }}
     QGroupBox::indicator {{ width: 28px; height: 28px; }}
