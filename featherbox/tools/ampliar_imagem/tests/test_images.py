@@ -119,10 +119,10 @@ def test_png_metadata_after_the_pixels(tmp_path):
 # -- cor ---------------------------------------------------------------------
 @pytest.mark.parametrize("extension", ["png", "jpg", "webp"])
 def test_color_profile_is_kept(tmp_path, extension):
-    source = tmp_path / "a.png"
-    Image.fromarray(noise(6, 6)).save(source, icc_profile=profile("RGB "))
+    source, colors = tmp_path / "a.png", profile("RGB ")  # um só: leva a hora da criação
+    Image.fromarray(noise(6, 6)).save(source, icc_profile=colors)
     result, notes = enlarged(source, tmp_path / f"b.{extension}")
-    assert result.info["icc_profile"] == profile("RGB ")
+    assert result.info["icc_profile"] == colors
     assert notes == ()
 
 
