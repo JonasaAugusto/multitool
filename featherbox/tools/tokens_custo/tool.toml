@@ -1,0 +1,12 @@
+id = "tokens_custo"
+name = "Tokens e custo de IA"
+description = "Conta os tokens de um texto neste computador e estima o custo, em dólar, em cada modelo."
+category = "Dev"
+icon = "text"
+entry = "ui:TokensPage"
+order = 75
+keywords = ["token", "tokens", "custo", "preço", "llm", "ia", "gpt", "claude", "deepseek", "gemini"]
+output_types = ["texto"]
+
+[params]
+modelo = { type = "string", description = "Modelo a procurar na lista; só preenche a busca" }

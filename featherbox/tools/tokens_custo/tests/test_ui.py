@@ -8,8 +8,10 @@ from datetime import date
 from types import SimpleNamespace
 
 import pytest
+from loguru import logger
 from PySide6.QtCore import QMimeData, QUrl
 
+from featherbox.services.backup import BackupManager
 from featherbox_kit.data import JsonData, MemoryData
 from featherbox_kit.download import DownloadCancelled, ModelError
 from featherbox_kit.qt.host import StandaloneContext
@@ -559,3 +561,51 @@ def test_pico_informado_deixa_de_ser_desconhecido(make_page, fill):
     page.edit_button.click()
     assert cells(page, row["modelo"])[4:6] == ["—", "models.dev, não oficial / informado por você"]
     assert "desconhecido." not in page.details.text()
+
+
+def test_no_app_o_texto_nao_vai_para_os_dados_nem_para_o_log(
+    qtbot, make_services, count, fill, tmp_path, caplog
+):
+    services = make_services()
+    ctx = services.tool_context("tokens_custo")
+    page = ctx.app.registry.page_class("tokens_custo")(ctx)
+    qtbot.addWidget(page)
+    lines = []
+    sink = logger.add(lines.append, level=0, backtrace=True, diagnose=True)
+    caplog.set_level(0)
+    try:
+        count(page, f"{MARK} " * 50)
+        assert cells(page, OPUS)[2] == "Estimativa"
+        select(page, OPUS)
+        fill(input="7,5")
+        page.edit_button.click()
+        assert cells(page, OPUS)[5] == "informado por você"
+    finally:
+        logger.remove(sink)
+        page.shutdown()
+    assert MARK not in "".join(map(str, lines)) + caplog.text
+    assert MARK not in str(ctx.data.get("precos")) and ctx.files.pending() == []
+    # O banco é cifrado: em vez de procurar o texto nele, confere que só os preços foram guardados.
+    rows = services.db.execute("SELECT item_id FROM tool_data WHERE tool_id = 'tokens_custo'")
+    assert [tuple(row) for row in rows] == [("precos",)]
+    others = [f for f in tmp_path.rglob("*") if f.is_file() and ".duckdb" not in f.name]
+    assert not any(MARK.encode() in file.read_bytes() for file in others)
+
+
+def test_backup_do_app_devolve_os_precos(qtbot, make_services, fill):
+    services = make_services()
+    ctx = services.tool_context("tokens_custo")
+    page = ctx.app.registry.page_class("tokens_custo")(ctx)
+    qtbot.addWidget(page)
+    select(page, OPUS)
+    fill(input="7,5")
+    page.edit_button.click()
+    manager = BackupManager(services)
+    manager.set_password("recuperacao ficticia", n=2**12)
+    backup = manager.export()
+    select(page, OPUS)
+    fill(input="8")
+    page.edit_button.click()
+    manager.restore(backup, "recuperacao ficticia")
+    assert "US$ 7,5;" in select(page, OPUS) and cells(page, OPUS)[5] == "informado por você"
+    page.shutdown()
