@@ -10,8 +10,10 @@ from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError, AIResponseError
 from featherbox_kit.cli_ai import (
     add_ai,
+    add_confirmation,
     add_preview,
     client_or_env,
+    confirm_sending,
     deepseek_client,
     show_sending,
     show_usage,
@@ -61,6 +63,7 @@ def _parser() -> argparse.ArgumentParser:
         help="mostra no stderr o que foi melhorado e o que falta informar",
     )
     add_preview(parser)
+    add_confirmation(parser)
     add_ai(parser, "o pedido ou o prompt, o ajuste e as opções")
     cli.add_output(parser)
     return parser
@@ -89,8 +92,10 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
         if args.ver_envio:
             show_sending(request.sending())
             return
+        ready = client_or_env(client)
+        confirm_sending(request.sending(), yes=args.sim)
         try:
-            result = asyncio.run(logic.improve(client_or_env(client), args.modelo, request))
+            result = asyncio.run(logic.improve(ready, args.modelo, request))
         except AIResponseError as error:  # recusada, mas cobrada
             if args.uso:
                 show_usage(error.usage)

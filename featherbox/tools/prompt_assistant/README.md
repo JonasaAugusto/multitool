@@ -111,11 +111,15 @@ Pela linha de comando, com a DeepSeek e a chave na variável de ambiente `DEEPSE
 
 ```text
 python -m prompt_assistant.cli pedido.txt --destino codigo --idioma en --notas
-python -m prompt_assistant.cli - --saida prompt.txt --uso < pedido.txt
+python -m prompt_assistant.cli - --saida prompt.txt --uso --sim < pedido.txt
 python -m prompt_assistant.cli prompt.md --ajustar "mais curto" --ver-envio
 python -m prompt_assistant.cli prompt.md --ajustar "mais curto" --saida novo.md
 python -m prompt_assistant.cli novo.md --comparar prompt.md
 ```
+
+Antes de enviar, o comando mostra no terminal as instruções e o texto exatos, já mascarados, e só envia se
+você responder `s`. Sem ninguém no terminal, como num script ou com a entrada redirecionada, nada sai sem
+`--sim`, que dispensa a prévia e a pergunta.
 
 `--ver-envio` mostra o que sairia e termina sem enviar; `--comparar` não usa IA. `--sem-mascara`
 libera os dados pessoais, nunca as senhas reconhecidas.
