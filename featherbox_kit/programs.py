@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import contextlib
 import ctypes
 import functools
 import os
@@ -136,10 +137,14 @@ def run_program(
                 line = lines.get(timeout=_POLL)
             except queue.Empty:
                 continue
-            if on_line:
+            if not line:  # a saída fechou: espera só o programa sair, sem o intervalo inteiro
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(_POLL)
+            elif on_line:
                 on_line(line)
         while on_line and not lines.empty():
-            on_line(lines.get())
+            if line := lines.get():
+                on_line(line)
     except BaseException:  # inclui erro em on_line e Ctrl+C: nada fica rodando
         _kill_tree(process)
         raise
@@ -187,6 +192,7 @@ def _read_lines(stream, blocks: list[bytes], lines: queue.SimpleQueue[str]) -> N
     rest += decoder.decode(b"", final=True)
     if rest.strip():
         lines.put(rest)
+    lines.put("")  # fim da saída
 
 
 def _kill_tree(process: subprocess.Popen) -> None:

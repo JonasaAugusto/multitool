@@ -99,6 +99,19 @@ def test_lines_arrive_during_execution():
     assert "ação" in result.stderr
 
 
+def test_program_that_closes_the_messages_early_is_still_awaited():
+    """O fim das mensagens não é o fim do programa, e não chega a quem recebe as linhas."""
+    code = (
+        "import os, sys, time\n"
+        "sys.stderr.write('única'); sys.stderr.flush(); os.close(2)\n"
+        "time.sleep(0.5); sys.stdout.write('depois'); sys.stdout.flush(); os._exit(4)\n"
+    )
+    seen = []
+    result = run_program(python(code), on_line=seen.append)
+    assert (result.returncode, result.stdout, len(seen)) == (4, b"depois", 1)
+    assert run_program(python(code)).stdout == b"depois"
+
+
 def test_cancel_ends_whole_tree():
     cancel = threading.Event()
     pids, moment = [], []
