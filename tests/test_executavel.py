@@ -315,9 +315,7 @@ def test_prove_approves_and_passes_the_models(program, tmp_path, as_program, cap
     audio = tmp_path / "fala.wav"
     audio.touch()
     command = program(REPORT + "report(True); window('Principal'); pump(0.2)")
-    code, proof = prove(
-        command, tmp_path, "--modelos", str(whisper.parent), "--audio", str(audio)
-    )
+    code, proof = prove(command, tmp_path, "--modelos", str(whisper.parent), "--audio", str(audio))
     assert code == 0 and proof["aprovado"] and proof["problemas"] == []
     assert proof["codigo_de_saida"] == 0 and proof["autoteste"]["ok"]
     assert [window["titulo"] for window in proof["janelas"]] == ["Principal"]
