@@ -31,8 +31,12 @@ com frequência; se um nome de menu diferir, procure por "Google Auth Platform".
 1. **Clientes → Criar cliente → Tipo: App para computador (Desktop app)**.
 2. Copie o **ID do cliente** e a **chave secreta**. O console só mostra a chave secreta completa
    **no momento da criação**; se perder, gere outra.
-3. Coloque no `.env` (nunca no git). O arquivo pode ficar na raiz do projeto, ao lado do
-   `Featherbox.exe` ou em `%LOCALAPPDATA%\Featherbox\.env`:
+3. No Featherbox, abra **Configurações → Chaves e tokens → Cliente do Google**, clique em
+   **Adicionar**, cole os dois e salve. Eles ficam cifrados neste computador.
+
+Outra opção é um arquivo `.env` (nunca no git), na pasta de dados (`%LOCALAPPDATA%\Featherbox\.env`),
+ao lado do `Featherbox.exe` ou na raiz do projeto. O botão **Importar do .env** leva os valores dele
+para o app:
 
 ```
 GOOGLE_CLIENT_ID=...apps.googleusercontent.com
@@ -42,6 +46,9 @@ GOOGLE_CLIENT_SECRET=...
 Em apps de computador a "chave secreta" não é realmente confidencial (o Google trata o app como
 cliente público); por isso o fluxo usa **PKCE** e redirecionamento para `127.0.0.1`. Ainda assim,
 não a publique.
+
+Se houver valores em mais de um lugar, vale o guardado no app; depois, a variável de ambiente, o
+`.env` da pasta de dados e, por último, o `.env` ao lado do programa.
 
 ## 4. Usar no app
 
@@ -56,11 +63,11 @@ revisões anteriores por um tempo.
 
 ## 5. Restaurar em um computador novo
 
-1. Instale o Featherbox e coloque o `.env` com **o mesmo** ID e chave secreta (com outro cliente o
-   escopo `drive.file` não enxerga o arquivo antigo).
+1. Instale o Featherbox e informe, em **Chaves e tokens**, **o mesmo** ID e chave secreta (com outro
+   cliente o escopo `drive.file` não enxerga o arquivo antigo).
 2. Configurações → **Conectar conta Google** (mesma conta).
 3. **Restaurar do Google Drive** → informe a senha de recuperação → confirme.
-4. Informe novamente a chave da DeepSeek (ela não vai no backup).
+4. Informe novamente a chave da DeepSeek e as demais (elas não vão no backup).
 
 Enquanto este computador não tiver enviado nem restaurado o backup que está no Drive, o envio
 automático não o substitui (e avisa). **Fazer backup agora** substitui.
@@ -80,7 +87,7 @@ Nesses casos o app avisa; basta conectar de novo (ou recriar o cliente).
 | Vai (cifrado com a senha) | Não vai |
 |---|---|
 | preferências da tela de Configurações | chave de dados local (DPAPI) |
-| dados das ferramentas (ex.: endereços do Ping) | chave da DeepSeek |
+| dados das ferramentas (ex.: endereços do Ping) | todas as chaves de **Chaves e tokens** |
 | parâmetros do scrypt e sal (em `manifest.json`) | tokens e client secret do Google |
 | | sessão de login, IDs do Drive, arquivos da Lixeira |
 
