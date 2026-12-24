@@ -38,6 +38,8 @@ from featherbox_kit.qt.widgets import (
 
 from . import logic, report
 from .prices import PriceTable
+from .ui_vocab import VocabularyCard
+from .vocab import VOCABULARIES
 
 PRICES_KEY = "precos"  # publicado: não muda mais
 WAIT_MS = 500
@@ -171,6 +173,10 @@ class TokensPage(ToolPage):
         self._timer.timeout.connect(self.count_now)
         self.body.addWidget(self._build_input())
         self.body.addWidget(self._build_results())
+        self.vocabularies = {name: VocabularyCard(ctx, name) for name in VOCABULARIES}
+        for card in self.vocabularies.values():
+            card.downloaded.connect(self.count_now)
+            self.body.addWidget(card)
         self.body.addStretch(1)
         self._load_prices()
         self._unsubscribe = ctx.data_restored.subscribe(self._load_prices)
@@ -473,8 +479,14 @@ class TokensPage(ToolPage):
         if isinstance(model := params.get("modelo"), str):
             self.search.setText(model[:_MAX_SEARCH])
 
+    def on_show(self) -> None:
+        for card in self.vocabularies.values():
+            card.show_state()
+
     def shutdown(self) -> None:
         self._closed = True
+        for card in self.vocabularies.values():
+            card.shutdown()
         self._timer.stop()
         self._unsubscribe()
         for task in (self.task, self.read_task):

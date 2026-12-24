@@ -8,9 +8,10 @@ from datetime import date
 import pytest
 from PySide6.QtCore import QMimeData, QUrl
 
+from featherbox_kit.download import DownloadCancelled, ModelError
 from featherbox_kit.qt.host import StandaloneContext
 
-from .. import logic, report, ui
+from .. import logic, report, ui, vocab
 
 MARK = "marcador-secreto-7391"
 OPUS = "anthropic/claude-opus-5-6"
@@ -47,20 +48,21 @@ def wait(loop):
 
 @pytest.fixture
 def make_page(qtbot, loop, tmp_path):
-    contexts = []
+    pages = []
 
     def build(data=None):
         context = StandaloneContext("tokens_custo", models_dir=tmp_path / "modelos", data=data)
-        contexts.append(context)
         page = ui.TokensPage(context)
         qtbot.addWidget(page)
+        pages.append(page)
         page.resize(900, 1200)
         return page
 
     yield build
-    for context in contexts:
-        loop.run_until_complete(context.cancel_tasks())
-        context.close()
+    for page in pages:
+        page.shutdown()
+        loop.run_until_complete(page.ctx.cancel_tasks())
+        page.ctx.close()
 
 
 @pytest.fixture
@@ -268,3 +270,52 @@ def test_encerrar_durante_a_contagem(make_page, wait):
     wait(task)
     assert task.cancelled() and page.counts == {}
     page.ctx.data_restored.emit()  # sem assinatura, nada acontece
+
+
+def test_vocabulario_mostra_origem_e_tamanho_antes_do_clique(make_page):
+    page = make_page()
+    for name, size in (("deepseek", "6 MB"), ("o200k", "9 MB")):
+        card = page.vocabularies[name]
+        text = card.address.text().replace("\u200b", "")
+        assert size in text and "MIT" in text and vocab.VOCABULARIES[name].source in text
+        assert card.task is None and card.run_button.text() == "Baixar"
+
+
+def test_vocabulario_baixado_refaz_a_contagem(make_page, wait, monkeypatch):
+    calls = []
+    monkeypatch.setattr(vocab, "download", lambda *args: calls.append(args[1]))
+    page = make_page()
+    page.text.setPlainText("abc")
+    page.vocabularies["o200k"].run_button.click()
+    card = page.vocabularies["o200k"]
+    assert card.run_button.text() == "Cancelar"
+    wait(card.task)
+    assert calls == ["o200k"] and card.task is None and page.task is not None
+
+
+def test_download_cancelado_e_com_falha(make_page, wait, monkeypatch):
+    def endless(folder, name, progress, cancel):
+        progress.stage = "Baixando x"
+        assert cancel.wait(10)
+        raise DownloadCancelled("Cancelado.")
+
+    monkeypatch.setattr(vocab, "download", endless)
+    card = make_page().vocabularies["deepseek"]
+    card.run_button.click()
+    task = card.task
+    card.run_button.click()
+    assert card.run_button.text() == "Cancelando…" and not card.run_button.isEnabled()
+    wait(task)
+    assert "Interrompido" in card.status.text() and card.run_button.text() == "Baixar"
+    for error, expected in (
+        (ModelError("Sem conexão."), "Sem conexão."),
+        (KeyError("x"), "KeyError"),
+    ):
+
+        def broken(*args, error=error):
+            raise error
+
+        monkeypatch.setattr(vocab, "download", broken)
+        card.run_button.click()
+        wait(card.task)
+        assert expected in card.status.text() and card.run_button.isEnabled()
