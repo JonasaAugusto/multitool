@@ -1,35 +1,48 @@
 """Comparação pela linha de comando: ``python -m diff_compare.cli texto antigo.txt novo.txt``.
 
-Aqui o código de saída 1 quer dizer "diferentes", como no ``diff``; erro é 2.
+Aqui o código de saída 1 quer dizer "diferentes", como no ``diff``; erro é 2. A exceção é
+``explicar``, o único modo que usa a internet: 0 certo, 1 falha e 2 uso errado.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import sys
 import tempfile
 from pathlib import Path
 
 from featherbox_kit import cli
-from featherbox_kit.cli_ai import deepseek_client
+from featherbox_kit.ai import AIClient, AIError
+from featherbox_kit.cli_ai import (
+    add_ai,
+    add_preview,
+    client_or_env,
+    deepseek_client,
+    show_sending,
+    show_usage,
+)
 
-from . import logic
+from . import explain, logic
 
 __all__ = ["deepseek_client", "main"]  # a tela avulsa (ui.py) usa o mesmo cliente
 
 EQUAL, DIFFERENT, ERROR = 0, 1, 2
 _CODES = "Código de saída, como no diff: 0 se iguais, 1 se diferentes e 2 em caso de erro."
 
+_AI_CODES = "Código de saída: 0 se deu certo, 1 em caso de falha e 2 se o uso estiver errado."
+
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Compara dois textos, dois JSON ou duas imagens, sem usar a internet.",
+        description="Compara dois textos, dois JSON ou duas imagens. A comparação é local; só "
+        "o modo explicar, opcional, envia o diff à IA.",
         epilog=_CODES,
     )
-    modes = parser.add_subparsers(dest="modo", required=True, metavar="texto|json|imagem")
+    modes = parser.add_subparsers(dest="modo", required=True, metavar="texto|json|imagem|explicar")
 
-    def add(name: str, summary: str) -> argparse.ArgumentParser:
-        mode = modes.add_parser(name, help=summary, description=summary, epilog=_CODES)
+    def add(name: str, summary: str, codes: str = _CODES) -> argparse.ArgumentParser:
+        mode = modes.add_parser(name, help=summary, description=summary, epilog=codes)
         mode.add_argument("a", metavar="A", help='arquivo original; "-" lê da entrada padrão')
         mode.add_argument("b", metavar="B", help='arquivo novo; "-" lê da entrada padrão')
         cli.add_output(mode)
@@ -51,6 +64,14 @@ def _parser() -> argparse.ArgumentParser:
         default=0,
         help="diferença por canal que ainda conta como igual, de 0 a 254 (padrão: 0)",
     )
+    ai = add("explicar", "explica com IA o diff de dois textos e sugere o commit", _AI_CODES)
+    ai.add_argument(
+        "--so-commit",
+        action="store_true",
+        help="escreve só a mensagem de commit sugerida; nenhum commit é feito",
+    )
+    add_ai(ai, "o diff e os nomes A e B, sem os nomes dos arquivos,")
+    add_preview(ai)
     return parser
 
 
@@ -91,10 +112,36 @@ def _image(args: argparse.Namespace, a: Path, b: Path) -> tuple[bool, bytes]:
     return result.equal, result.diff_png
 
 
+def _explain(args: argparse.Namespace, a: Path, b: Path, client: AIClient | None) -> str | None:
+    """Relatório ou mensagem de commit; ``None`` se foi só a prévia."""
+    left, right = logic.read_text(a), logic.read_text(b)
+    request = explain.prepare(
+        logic.unified(left, right), personal=not args.sem_mascara, sources=(left, right)
+    )
+    if args.ver_envio:
+        _warn(request.warnings)
+        show_sending(request.sending())
+        return None
+    result = asyncio.run(explain.explain(client_or_env(client), args.modelo, request))
+    _warn(result.warnings)
+    if args.uso:
+        show_usage(result.usage, result.model)
+    if not args.so_commit:
+        return explain.render(result) + "\n"
+    if not result.commit:
+        raise logic.DiffError("Não há mensagem de commit para escrever: veja os avisos.")
+    return result.commit + "\n"
+
+
+def _warn(warnings: tuple[str, ...]) -> None:
+    if warnings:
+        print("Confira:", *(f"- {item}" for item in warnings), sep="\n", file=sys.stderr)
+
+
 _MODES = {"texto": _text, "json": _json, "imagem": _image}
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
     cli.setup_streams()
     parser = _parser()
     args = parser.parse_args(argv)
@@ -103,21 +150,27 @@ def main(argv: list[str] | None = None) -> int:
     if args.modo == "imagem" and args.saida is None and sys.stdout.isatty():
         parser.error("PNG não pode ser mostrado no terminal; use --saida diferencas.png")
     equal = True
+    explaining = args.modo == "explicar"
 
     def action() -> None:
         nonlocal equal
-        cli.check_output(args)
+        if not (explaining and args.ver_envio):
+            cli.check_output(args)  # antes do envio, para não pagar por algo que não se grava
         with tempfile.TemporaryDirectory(prefix="diff_compare-") as folder:
             # A lógica lê arquivos, com os limites dela: a entrada padrão vira um.
             piped = Path(folder) / "entrada"
             if "-" in (args.a, args.b):
                 piped.write_bytes(cli.read_bytes("-"))
             a, b = (piped if name == "-" else Path(name) for name in (args.a, args.b))
-            equal, report = _MODES[args.modo](args, a, b)
-        cli.write_output(args, report)
+            if explaining:
+                report = _explain(args, a, b, client)
+            else:
+                equal, report = _MODES[args.modo](args, a, b)
+        if report is not None:
+            cli.write_output(args, report)
 
-    if cli.run(action, logic.DiffError):
-        return ERROR
+    if failed := cli.run(action, logic.DiffError, AIError):
+        return failed if explaining else ERROR
     return EQUAL if equal else DIFFERENT
 
 

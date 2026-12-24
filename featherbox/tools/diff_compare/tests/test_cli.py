@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from .. import cli, logic
+from featherbox_kit.ai import ChatResult, Usage
+
+from .. import cli, explain, logic
 from .test_logic import _image
 
 PACKAGE = cli.__name__.rpartition(".")[0]
@@ -192,3 +194,94 @@ def test_help_explains_the_exit_codes(capsys, args):
         run(*args)
     text = " ".join(capsys.readouterr().out.split())
     assert stop.value.code == 0 and "1 se diferentes e 2 em caso de erro" in text
+
+
+# -- explicar com IA ----------------------------------------------------------
+PASSWORD = "Tr0c" + "ad0-9x"
+
+
+class FakeAI:
+    def __init__(self, finish="stop", **answer):
+        self.finish = finish
+        self.requests = []
+        self.answer = {
+            "resumo": "Mudou.",
+            "pontos": [{"arquivo": "B", "trecho": "sumiu", "explicacao": "Inventado."}],
+            "commit": {"titulo": "Troca o número", "corpo": "Motivo."},
+        } | answer
+
+    async def chat(self, messages, **options):
+        self.requests.append(messages)
+        return ChatResult(json.dumps(self.answer), "modelo", self.finish, Usage(10, 5, 15))
+
+
+def explain_run(client, *args):
+    return cli.main(["explicar", *map(str, args)], client=client)
+
+
+def test_explain_writes_the_report(pair, capsys):
+    client = FakeAI()
+    assert explain_run(client, *pair("um\n", f'senha = "{PASSWORD}"\n'), "--uso") == 0
+    out, err = capsys.readouterr()
+    assert "RESUMO\nMudou." in out and out.endswith("Troca o número\n\nMotivo.\n")
+    assert "- [não conferido] sumiu em B" in out
+    assert "conter segredo" in err and "não foram encontrados" in err and "total 15" in err
+    sent = "".join(message["content"] for message in client.requests[0])
+    assert PASSWORD not in sent + out + err and "a.txt" not in sent
+
+
+def test_only_the_commit_message(pair, tmp_path, capsys):
+    paths = pair("um\n", "dois\n")
+    before = [path.read_bytes() for path in paths]
+    assert explain_run(FakeAI(), *paths, "--so-commit") == 0
+    assert capsys.readouterr().out == "Troca o número\n\nMotivo.\n"
+    assert [path.read_bytes() for path in paths] == before
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["a.txt", "b.txt"]
+    assert explain_run(FakeAI(commit=None), *paths, "--so-commit") == 1
+    assert capsys.readouterr().out == ""
+
+
+def test_preview_is_what_is_sent_and_needs_no_key(pair, capsys, monkeypatch):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr(explain.Isolation, "__init__", lambda self: setattr(self, "nonce", "abc1"))
+    paths = pair("um\n", "dois\n")
+    client = FakeAI()
+    assert explain_run(client, *paths, "--ver-envio") == 0
+    out, err = capsys.readouterr()
+    assert client.requests == [] and "nada foi enviado" in err
+    assert explain_run(client, *paths) == 0
+    ((system, user),) = client.requests
+    assert user["content"] == out and system["content"] in err
+    capsys.readouterr()
+    assert explain_run(None, *paths) == 1
+    assert "DEEPSEEK_API_KEY" in capsys.readouterr().err
+
+
+def test_explain_failures(pair, tmp_path, capsys):
+    client = FakeAI(finish="length")
+    different = pair("um\n", "dois\n")
+    target = tmp_path / "saida.txt"
+    assert explain_run(client, *different, "--saida", target) == 1
+    assert "cortada" in capsys.readouterr().err and not target.exists()
+    client = FakeAI()
+    target.write_text("meu")
+    assert explain_run(client, *different, "--saida", target) == 1
+    assert explain_run(client, *pair("um\n", "um\n")) == 1
+    assert "Não há diferença" in capsys.readouterr().err
+    assert explain_run(client, *pair("um\n", "x" * 60_001)) == 1
+    assert client.requests == [] and target.read_text() == "meu"
+
+
+@pytest.mark.parametrize("mode", ["texto", "json", "imagem"])
+@pytest.mark.parametrize("option", ["--modelo=x", "--ver-envio", "--so-commit"])
+def test_comparing_has_no_ai_option(mode, option):
+    with pytest.raises(SystemExit) as stop:
+        run(mode, "a", "b", option)
+    assert stop.value.code == 2
+
+
+def test_comparing_never_calls_the_ai(pair):
+    client = FakeAI()
+    assert cli.main(["texto", *map(str, pair("um\n", "dois\n"))], client=client) == 1
+    assert cli.main(["json", *map(str, pair("1", "1"))], client=client) == 0
+    assert client.requests == []
