@@ -5,20 +5,27 @@ O cartão nunca mexe no texto sozinho: o que o usuário aplica sai pelo sinal ``
 
 from __future__ import annotations
 
+import html
 from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QComboBox,
     QFormLayout,
+    QHeaderView,
     QLineEdit,
     QPlainTextEdit,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from featherbox_kit.files import FileError
+from featherbox_kit.qt import theme
 from featherbox_kit.qt.ai_panel import AIPanel
 from featherbox_kit.qt.dialogs import confirm
 from featherbox_kit.qt.edits_view import EditRow, EditsView
@@ -59,10 +66,12 @@ class SaveOnDemand(SaveButton):
 class ImproveCard(Card):
     applied = Signal(str)  # o texto que deve ocupar a caixa
 
-    def __init__(self, ctx: Any, text: QPlainTextEdit) -> None:
+    def __init__(self, ctx: Any, text: QPlainTextEdit, stem: Callable[[], str]) -> None:
         super().__init__("Melhorar com IA (opcional)")
         self.ctx = ctx
         self.text = text
+        self._stem = stem
+        self.structured: improve.Structured | None = None
         self.correction: improve.Correction | None = None
         self._expected = ""  # o que a caixa tinha quando a lista valia para ela
         self._undo: str | None = None
@@ -94,6 +103,7 @@ class ImproveCard(Card):
         layout.addWidget(self.status)
         layout.addWidget(self.warnings)
         layout.addWidget(self._build_edits())
+        layout.addWidget(self._build_fields())
         self.body.addWidget(self.content)
         self.form.setRowVisible(self.wanted, False)
         self.expand(False)
@@ -123,6 +133,38 @@ class ImproveCard(Card):
         layout.addLayout(row(self.apply_button, self.undo_button))
         return self.edits_box
 
+    def _build_fields(self) -> QWidget:
+        self.fields_box = QWidget()
+        layout = QVBoxLayout(self.fields_box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        layout.addWidget(
+            muted(
+                "“Está no texto” quer dizer que o valor foi lido na imagem, não que a IA o pôs no "
+                "campo certo: compare com o trecho."
+            )
+        )
+        self.table = QTableWidget(0, 4)
+        self.table.setAccessibleName("Campos")
+        self.table.setHorizontalHeaderLabels(["Campo", "Valor", "Situação", "Trecho"])
+        self.table.verticalHeader().hide()
+        self.table.setTabKeyNavigation(False)
+        self.table.setMinimumHeight(200)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.table)
+        self.fields_format = QComboBox()
+        self.fields_format.setAccessibleName("Formato dos campos")
+        self.fields_format.addItem("Planilha (.csv)", "csv")
+        self.fields_format.addItem("JSON (.json)", "json")
+        self.save_fields = SaveOnDemand(self.ctx, self._prepare_fields, "Salvar campos")
+        self.save_fields.saved.connect(
+            lambda path: self.status.show_message(f"Salvo em {path}", "ok")
+        )
+        layout.addLayout(row(self.fields_format, self.save_fields))
+        return self.fields_box
+
     def expand(self, visible: bool) -> None:
         self.content.setVisible(visible)
         self.toggle.setText("Ocultar" if visible else "Mostrar opções")
@@ -139,12 +181,17 @@ class ImproveCard(Card):
 
     def clear(self) -> None:
         self.correction = None
+        self.structured = None
         self._undo = None
         self.undo_button.setEnabled(False)
         self.status.clear()
         self.warnings.clear()
         self.edits.set_rows(())
         self.edits_box.hide()
+        self.table.setRowCount(0)
+        self.fields_box.hide()
+        # O arquivo de campos que não foi salvo continua na Lixeira.
+        self.save_fields.set_artifact(None)
 
     def shutdown(self) -> None:
         self.ai.shutdown()
@@ -155,10 +202,22 @@ class ImproveCard(Card):
         if not self.ai.run_button.isEnabled():
             return
         text, personal = self.text.toPlainText(), self.ai.mask_personal
+        fields = self.mode.currentData() == "campos"
         try:
-            request = improve.prepare_correction(text, personal=personal)
+            if fields:
+                request = improve.prepare_structure(text, self.wanted.text(), personal=personal)
+            else:
+                request = improve.prepare_correction(text, personal=personal)
         except improve.InputError as error:
             self.ai.status.show_message(str(error), "error")
+            return
+        if fields:
+            self.ai.propose(
+                improve.preview(request),
+                lambda: improve.structure(self.ctx.ai, self.ctx.ai_model, request),
+                self._show_fields,
+                model=self.ctx.ai_model,
+            )
             return
         self.ai.propose(
             improve.preview(request),
@@ -244,3 +303,46 @@ class ImproveCard(Card):
         self._undo, self._expected = None, self.text.toPlainText()
         self.undo_button.setEnabled(False)
         self.status.show_message("O texto voltou a ser o de antes de aplicar.")
+
+    # -- campos ----------------------------------------------------------------
+    def _show_fields(self, result: improve.Structured) -> None:
+        self.clear()
+        self.structured = result
+        warn = QColor(theme.current().warn)
+        self.table.setRowCount(len(result.fields))
+        for index, field in enumerate(result.fields):
+            state = ": ".join(filter(None, (field.state, field.note)))
+            state = state[:1].upper() + state[1:]
+            for column, text in enumerate((field.name, field.value, state, field.quote)):
+                item = QTableWidgetItem(text)
+                # O Qt adivinha se a dica é HTML: escapar garante que o texto apareça como é.
+                item.setToolTip(f"<p>{html.escape(text)}</p>" if text else "")
+                if column == 2 and not field.ok:
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                    item.setForeground(warn)
+                self.table.setItem(index, column, item)
+        self.fields_box.show()
+        self.save_fields.setEnabled(True)
+        self.warnings.show_message("\n".join(result.warnings), "warn")
+        self.ai.show_usage(result.usage, result.model or self.ctx.ai_model)
+        found = sum(field.ok for field in result.fields)
+        complete = found == len(result.fields)
+        self.status.show_message(
+            f"Campos com valor que está no texto: {found} de {len(result.fields)}.",
+            "ok" if complete else "warn",
+        )
+
+    def _prepare_fields(self) -> None:
+        if self.structured is None:
+            return
+        self.save_fields.discard_pending()
+        fmt = self.fields_format.currentData()
+        if fmt == "csv":
+            content = improve.structured_to_csv(self.structured).encode("utf-8-sig")
+        else:
+            content = improve.structured_to_json(self.structured).encode("utf-8")
+        self.save_fields.set_artifact(
+            self.ctx.files.create(f"{self._stem()}-campos.{fmt}", content)
+        )

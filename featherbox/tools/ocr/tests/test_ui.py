@@ -11,7 +11,7 @@ import pytest
 from featherbox_kit.ocr.layout import Item
 
 from .. import improve_ui, logic, ui
-from .test_improve import CPF, FakeAI, swap
+from .test_improve import CPF, FakeAI, item, swap
 from .test_logic import draw
 
 
@@ -319,6 +319,42 @@ def test_interrupted_reply_is_never_shown_as_complete(ai_page):
     assert "incompleta: 1 bloco" in ai_page.improve.status.text()
     ai_page.improve.edits.reject_all()
     assert "incompleta" in ai_page.improve.status.text()
+
+
+def test_fields_say_what_is_in_the_text_and_can_be_saved(ai_page, tmp_path, monkeypatch):
+    from featherbox.ui import dialogs
+
+    ctx = ai_page.ctx
+    original = read(ai_page, *LINES)
+    card = ai_page.improve
+    card.mode.setCurrentIndex(1)
+    card.wanted.setText("total, desconto, CNPJ")
+    fields = [
+        item("total", "1.250,90", "Total 1.250,90"),
+        item("desconto", "<b>99</b>"),
+        item("CNPJ", ""),
+    ]
+    client = improve(ai_page, {"campos": fields})
+    assert "total, desconto, CNPJ" in client.calls[0][0][1]["content"]
+    cells = [[card.table.item(r, c).text() for c in range(4)] for r in range(3)]
+    assert cells[0] == ["total", "1.250,90", "Está no texto", "Total 1.250,90"]
+    assert cells[1][1] == "<b>99</b>" and cells[1][2].startswith("Não encontrado no texto")
+    assert cells[2][1] == "" and cells[2][2].startswith("Vazio")
+    assert "1 de 3" in card.status.text() and card.status.property("level") == "warn"
+    assert ai_page.text.toPlainText() == original
+    before = ctx.app.trash.count_pending()
+    for index, name in enumerate(("nota.csv", "nota.json")):
+        card.fields_format.setCurrentIndex(index)
+        target = tmp_path / name
+        monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, t=target, **k: str(t))
+        assert card.save_fields.save() == target
+    assert (tmp_path / "nota.csv").read_bytes().startswith(b"\xef\xbb\xbfcampo;valor;")
+    data = json.loads((tmp_path / "nota.json").read_text("utf-8"))
+    assert data["campos"][1]["situacao"] == "não encontrado no texto"
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: "")
+    card.save_fields.save()
+    card.save_fields.save()
+    assert ctx.app.trash.count_pending() == before + 1
 
 
 def test_opening_the_page_does_not_import_heavy_libraries():

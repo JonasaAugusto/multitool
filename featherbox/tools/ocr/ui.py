@@ -103,7 +103,7 @@ class OcrPage(ToolPage):
         output.body.addLayout(row(self.copy_button, self.save_button, self.original_button))
         output.body.addWidget(muted(ctx.unsaved_note))
         self.body.addWidget(output)
-        self.improve = ImproveCard(ctx, self.text)
+        self.improve = ImproveCard(ctx, self.text, lambda: self.stem)
         self.improve.applied.connect(self._replace_text)
         self.body.addWidget(self.improve)
         self.body.addStretch(1)
