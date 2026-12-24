@@ -156,6 +156,7 @@ def read_scans(
     cancel = cancel or threading.Event()
     left = MAX_CHARS - sum(len(page.text) for page in pages.values())
     stopped, worked = "", False
+    silent: list[int] = []
     for start in range(0, len(wanted), OCR_BATCH):
         batch = wanted[start : start + OCR_BATCH]
 
@@ -176,6 +177,7 @@ def read_scans(
             if text is None:
                 pages[number] = replace(page, origin="falhou")
             elif not text:  # nada a reconhecer: fica o que o PDF já trazia
+                silent.append(number)
                 origin = "texto" if page.text else "vazia"
                 pages[number] = replace(page, origin=origin, scanned=False)
             elif len(text) - len(page.text) > left:
@@ -189,6 +191,10 @@ def read_scans(
         report(len(batch))
     old = _page_warnings(document.pages)
     notes = [w for w in document.warnings if w not in old and not w.startswith(_STOPPED)]
+    if silent:  # foto, folha em branco ou imagem que o leitor de PDF não conseguiu desenhar
+        notes.append(
+            f"O reconhecimento não achou texto nestas páginas; confira: {_ranges(silent)}."
+        )
     result = tuple(pages[page.number] for page in document.pages)
     notes += [*_page_warnings(result), *([stopped] if stopped else [])]
     return replace(document, pages=result, warnings=tuple(notes))

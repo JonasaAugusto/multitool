@@ -92,7 +92,10 @@ def test_unreadable_page_is_reported_and_the_others_go_on(tmp_path):
     result = pages.read_scans(data, document, [2, 3, 4], tmp_path, extract=ocr)
     assert [p.origin for p in result.pages] == ["texto", "ocr", "falhou", "texto"]
     assert "Digitalizado" in result.pages[2].text and "Digitalizado" in result.pages[3].text
-    assert result.warnings == ("Páginas que não puderam ser lidas: 3.",)
+    assert result.warnings == (
+        "O reconhecimento não achou texto nestas páginas; confira: 4.",
+        "Páginas que não puderam ser lidas: 3.",
+    )
     assert pages.pages_to_ocr(result) == ()
 
 
