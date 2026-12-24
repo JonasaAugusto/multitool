@@ -8,6 +8,8 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+from featherbox.core import images
+
 IMAGE_TYPES = ("png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff")
 FORMATS = ("css", "json", "png", "txt")
 MAX_PIXELS = 60_000_000
@@ -83,7 +85,9 @@ def extract(source: Path | bytes, count: int = 6, *, min_distance: float = 48) -
     if not 0 <= min_distance <= 300:
         raise PaletteError("Diferença mínima fora dos limites.")
     try:
-        with Image.open(io.BytesIO(source) if isinstance(source, bytes) else source) as image:
+        with Image.open(
+            io.BytesIO(source) if isinstance(source, bytes) else source, formats=images.FORMATS
+        ) as image:
             if image.width * image.height > MAX_PIXELS:
                 raise PaletteError("Imagem grande demais (limite de 60 megapixels).")
             full = ImageOps.exif_transpose(image).convert("RGBA")
@@ -92,7 +96,7 @@ def extract(source: Path | bytes, count: int = 6, *, min_distance: float = 48) -
     except Image.DecompressionBombError as error:
         raise PaletteError("Imagem grande demais.") from error
     except (OSError, SyntaxError, ValueError) as error:
-        raise PaletteError("Não foi possível abrir a imagem.") from error
+        raise PaletteError(f"Não foi possível abrir a imagem. {images.HINT}") from error
 
     sample = full
     if max(full.size) > SAMPLE_SIDE:
