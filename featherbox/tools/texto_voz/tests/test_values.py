@@ -1,3 +1,7 @@
+import random
+import re
+import time
+
 import pytest
 
 from ..rules import apply, scan
@@ -234,3 +238,113 @@ def test_feminine_noun(word):
 )
 def test_masculine_noun(word):
     assert not feminine_noun(word)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("2 pessoas", "duas pessoas"),
+        ("200 casas", "duzentas casas"),
+        ("2 dias", "dois dias"),
+        ("2 problemas", "dois problemas"),
+        ("2 mapas", "dois mapas"),
+        ("21 mulheres", "vinte e uma mulheres"),
+        ("1 casa", "uma casa"),
+        ("2 a 3 pessoas", "duas a três pessoas"),
+        ("1-2 vezes", "uma a duas vezes"),
+        ("2 mil pessoas", "duas mil pessoas"),
+        ("2 milhões de pessoas", "dois milhões de pessoas"),
+        ("página 2 da lista", "página dois da lista"),
+        ("2 para cada", "dois para cada"),
+        ("às 2 da tarde", "às duas da tarde"),
+        ("às 2 horas", "às duas horas"),
+    ],
+)
+def test_agreement(text, expected):
+    assert read(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1.250", "mil duzentos e cinquenta"),
+        ("3,14", "três vírgula catorze"),
+        ("3.14", "três ponto catorze"),
+        ("1,250.50", "um vírgula duzentos e cinquenta ponto cinquenta"),
+        ("v2.10.3", "versão dois ponto dez ponto três"),
+        ("192.168.0.1", "cento e noventa e dois ponto cento e sessenta e oito ponto zero ponto um"),
+        (
+            "192.168.100.200",
+            "cento e noventa e dois ponto cento e sessenta e oito ponto cem ponto duzentos",
+        ),
+        ("Lei 8.078/90", "Lei oito mil e setenta e oito barra noventa"),
+        ("2020-2026", "dois mil e vinte a dois mil e vinte e seis"),
+        ("007", "zero zero sete"),
+        ("-5", "menos cinco"),
+        ("1 mil", "mil"),
+        ("art. 10", "artigo dez"),
+        ("nº 7", "número sete"),
+        ("5G", "cinco G"),
+        ("H2O", "H dois O"),
+        ("COVID-19", "COVID-dezenove"),
+        ("1½", "um e um meio"),
+        ("5²", "cinco ao quadrado"),
+        ("10x15 cm", "dez por quinze centímetros"),
+        ("10 x 15 x 20 cm", "dez por quinze por vinte centímetros"),
+        ("5-10 km", "cinco a dez quilômetros"),
+        ("5-10%", "cinco a dez por cento"),
+        ("R$ 10\n20", "dez reais\nvinte"),
+        ("1" * 16, " ".join(["um"] * 16)),
+        ("٣ laranjas", "٣ laranjas"),
+        ("sem número algum: ção ® 漢字 🙂", "sem número algum: ção ® 漢字 🙂"),
+        ("", ""),
+    ],
+)
+def test_numbers(text, expected):
+    assert read(text) == expected
+
+
+PARAGRAPH = (
+    "Em 23/12/2026, às 14h30, 2 pessoas pagaram R$ 1.250,50, com 12,5% de desconto.\n"
+    "O prazo vai de 05/01 a 31/01/2027; a loja (sala 21, 3º andar) abre das 9h às 18h."
+)
+
+
+def test_whole_paragraph():
+    assert read(PARAGRAPH) == (
+        "Em vinte e três de dezembro de dois mil e vinte e seis, às catorze e trinta, duas pessoas "
+        "pagaram mil duzentos e cinquenta reais e cinquenta centavos, com doze vírgula cinco por "
+        "cento de desconto.\n"
+        "O prazo vai de cinco de janeiro a trinta e um de janeiro de dois mil e vinte e sete; "
+        "a loja (sala vinte e um, terceiro andar) abre das nove horas às dezoito horas."
+    )
+
+
+def test_reading_the_result_again_changes_nothing():
+    assert scan(read(PARAGRAPH), RULES) == []
+
+
+def test_no_digit_is_left_and_other_text_never_disappears():
+    generator = random.Random(9)
+    pieces = [
+        "1", "23", "004", "2026", "1.250", "R$ ", "%", "/", ":", "-", ",", ".", "h", " ", "\n", "º",
+        "kg", "(", ")", "às ", "XII", "x", "½", "€", "@", "<b>", "ção", "§", "²", "+55 ", "9" * 17,
+    ]  # fmt: skip
+    for _ in range(3000):
+        text = "".join(generator.choices(pieces, k=generator.randint(1, 12)))
+        changes = scan(text, RULES)
+        spoken = apply(text, changes)
+        assert not re.search("[0-9]", spoken), text
+        assert all(change.after.strip() for change in changes), text
+        for kept in ("@", "<b>", "ção", "\n"):
+            assert spoken.count(kept) == text.count(kept), text
+
+
+@pytest.mark.parametrize(
+    "piece", ["1.", "R$ ", "9", "9 ", "1,", "1-", "12:30:", "1/", "XVI ", "R$ 1.", "a", "10h ", "("]
+)
+def test_hostile_text_does_not_hang(piece):
+    text = (piece * 200_000)[:200_000]
+    start = time.perf_counter()
+    apply(text, scan(text, RULES))
+    assert time.perf_counter() - start < 5

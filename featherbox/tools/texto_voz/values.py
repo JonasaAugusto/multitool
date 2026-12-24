@@ -680,6 +680,47 @@ def _counts_feminine(match: re.Match[str], number: str) -> bool:
     return bool(hour) and not (word and counted)
 
 
+# Números restantes
+
+
+def _plain(match: re.Match[str]) -> str:
+    number = match["number"]
+    sign = "menos " if match["sign"] else ""
+    if number.isdigit() and (len(number) > 1 and number[0] == "0"):
+        return sign + digits(number)
+    return sign + decimal(number, feminine=_counts_feminine(match, number))
+
+
+def _address(match: re.Match[str]) -> str | None:
+    """ "192.168.100.200" tem cara de milhar, mas é endereço de rede."""
+    parts = match.group().split(".")
+    if any(int(part) > 255 or (len(part) > 1 and part[0] == "0") for part in parts):
+        return None
+    return _literal(match)
+
+
+_NUMBERS = (
+    _rule(
+        "versão",
+        r"(?<!\w)[vV]\.? ?(?P<number>[0-9]{1,5}(?:\.[0-9]{1,5}){1,5})" + _END,
+        lambda match: "versão " + " ponto ".join(map(_integer, match["number"].split("."))),
+    ),
+    _rule("número", _START + r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}" + _END, _address),
+    # número de lei: "8.078/90"
+    _rule(
+        "número",
+        _START + r"(?P<number>[1-9][0-9]{0,2}(?:\.[0-9]{3}){1,3})/(?P<year>[0-9]{2,4})" + _END,
+        lambda match: f"{decimal(match['number'])} barra {_integer(match['year'])}",
+    ),
+    _rule("número", _START + r"1 mil(?!\w)", lambda match: "mil"),
+    _rule("número", _SIGN + rf"(?P<number>{_NUMBER})(?![0-9])(?![.,/:][0-9])", _plain),
+    *_LITERALS,
+    _rule("intervalo", r"(?<=[0-9])[-–](?=[0-9])", lambda match: " a "),
+    # rede de segurança: nenhum algarismo sobra
+    _rule("número", r"(?<![0-9])[0-9]++", lambda match: _integer(match.group())),
+)
+
+
 # Da mais específica para a mais geral.
 RULES: tuple[Rule, ...] = (
     *_MONEY,
@@ -688,5 +729,5 @@ RULES: tuple[Rule, ...] = (
     *_DOCUMENTS,
     *_MEASURES,
     *_ORDINALS,
-    *_LITERALS,
+    *_NUMBERS,
 )
