@@ -2,10 +2,12 @@ import asyncio
 import json
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel
 
 from featherbox_kit.ai import AIError, ChatResult, Usage
 
+from .. import followup
 from .test_logic import CODE, REPLY, SECRET, Blocks, long_code
 
 
@@ -212,3 +214,101 @@ def test_cancelling_keeps_the_blocks_already_received(
     assert "Cancelado" in page.status.text() and "nota 149" in page.output.toPlainText()
     assert "Linhas 151 a 300 sem resposta. Cancelado antes de" in page.notice.text()
     assert "total 15" in page.ai.usage.text() and not page.missing_button.isHidden()
+
+
+def question(page, text):
+    page.questions.question.setPlainText(text)
+    page.questions.ask()
+    return page.questions
+
+
+def test_question_has_its_own_preview_equal_to_what_is_sent(
+    qtbot, make_services, fake_deepseek, wait
+):
+    page = make_page(qtbot, make_services, fake_deepseek)
+    fake_deepseek.reply = json.dumps(REPLY)
+    page.code.setPlainText(CODE + f'\ntoken = "{SECRET}"')
+    wait(send(page))
+    fake_deepseek.reply = json.dumps({"resposta": "<b>Imprime</b>", "linhas": [4, 999]})
+    card = question(page, "O que faz ana@exemplo.com.br?")
+    preview, instructions = card.ai.preview.toPlainText(), card.ai.instructions.toPlainText()
+    assert len(fake_deepseek.requests) == 1 and page.ai.preview_box.isHidden()
+    assert "código inteiro (5 linhas" in card.ai.summary.text()
+    assert "Custo da entrada" in card.ai.summary.text() and "Imprime x." in preview
+    assert SECRET not in preview and "ana@" not in preview
+    wait(card.ai.send_now())
+    sent = fake_deepseek.requests[1]["messages"]
+    assert [message["content"] for message in sent] == [instructions, preview]
+    text = card.answers.toPlainText()
+    assert "<b>Imprime</b>" in text and "4 |     print(x)" in text  # texto puro
+    assert "não existem: 999" in text and "conferir" in card.ai.status.text()
+    assert card.question.toPlainText() == ""
+
+
+def test_enter_in_the_question_sends_nothing(qtbot, make_services, fake_deepseek):
+    page = make_page(qtbot, make_services, fake_deepseek)
+    page.code.setPlainText(CODE)
+    box = page.questions.question
+    qtbot.keyClicks(box, "e agora?")
+    qtbot.keyClick(box, Qt.Key.Key_Return)
+    qtbot.keyClick(box, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    assert page.questions.ai.preview_box.isHidden() and not fake_deepseek.requests
+
+
+def test_conversation_goes_along_and_ends_when_the_code_changes(
+    qtbot, make_services, fake_deepseek, wait
+):
+    page = make_page(qtbot, make_services, fake_deepseek)
+    fake_deepseek.reply = json.dumps({"resposta": "Primeira.", "linhas": [1]})
+    page.code.setPlainText(CODE)
+    wait(question(page, "um?").ai.send_now())
+    card = question(page, "dois?")
+    assert "Primeira." in card.ai.preview.toPlainText()
+    assert "1 pergunta anterior" in card.ai.summary.text()
+    page.code.setPlainText("y = 2")
+    assert card.ai.preview_box.isHidden() and "conversa anterior terminou" in (
+        card.answers.toPlainText()
+    )
+    card.ask()
+    assert "Primeira." not in card.ai.preview.toPlainText()
+    assert "1| y = 2" in card.ai.preview.toPlainText()
+
+
+def test_screen_says_when_the_oldest_question_leaves(qtbot, make_services, fake_deepseek, wait):
+    page = make_page(qtbot, make_services, fake_deepseek)
+    fake_deepseek.reply = json.dumps({"resposta": "Sim.", "linhas": [1]})
+    page.code.setPlainText(CODE)
+    for number in range(followup.MAX_TURNS + 1):
+        wait(question(page, f"{number}?").ai.send_now())
+    assert "Fora do envio: 1 pergunta mais antiga" in question(page, "mais?").ai.summary.text()
+
+
+def test_question_errors(qtbot, make_services, fake_deepseek, wait):
+    page = make_page(qtbot, make_services, fake_deepseek)
+    assert "Cole o código" in question(page, "o quê?").ai.status.text()
+    page.code.setPlainText(CODE)
+    assert "Escreva a pergunta" in question(page, " ").ai.status.text()
+    fake_deepseek.reply = "isto não é json"
+    card = question(page, "o quê?")
+    wait(card.ai.send_now())
+    assert "JSON" in card.ai.status.text() and card.question.toPlainText() == "o quê?"
+    assert card.result.isHidden()
+
+
+def test_answer_that_arrives_after_the_code_changed(
+    qtbot, make_services, fake_deepseek, wait, monkeypatch
+):
+    page = make_page(qtbot, make_services, fake_deepseek)
+    page.code.setPlainText(CODE)
+
+    async def chat(*_args, **_options):
+        page.code.setPlainText("y = 2")
+        return ChatResult(json.dumps({"resposta": "Antiga.", "linhas": [4]}))
+
+    monkeypatch.setattr(page.ctx.ai, "chat", chat)
+    card = question(page, "o quê?")
+    wait(card.ai.send_now())
+    text = card.answers.toPlainText()
+    assert text.startswith("Resposta sobre o código anterior.") and "4 |     print(x)" in text
+    card = question(page, "e agora?")
+    assert "Antiga." not in card.ai.preview.toPlainText()

@@ -5,18 +5,22 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from PySide6.QtGui import QFontDatabase, QGuiApplication
-from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
+from PySide6.QtGui import QFontDatabase, QGuiApplication, QTextCursor
+from PySide6.QtWidgets import QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
 from featherbox_kit.ai import AIError, require_key
 from featherbox_kit.qt.ai_panel import AIPanel
 from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
 
-from . import logic
+from . import followup, logic
 
 PRIVACY = (
     "O código sai deste computador e vai para a API da DeepSeek só depois de você ver o texto "
     "exato e clicar em Enviar agora. Ele nunca é executado."
+)
+QUESTION_PRIVACY = (
+    "A cada pergunta, o código inteiro, o resumo e as perguntas anteriores saem deste computador e "
+    "vão para a API da DeepSeek, só depois de você ver o texto exato e clicar em Enviar agora."
 )
 EFFORT = (
     "A IA analisa o código com esforço alto: a resposta demora mais e gasta mais tokens de saída."
@@ -40,6 +44,108 @@ class _Job:
     request: logic.Request
     base: logic.Explanation | None = None
     received: dict[int, logic.Explanation] = field(default_factory=dict)
+
+
+def _copy_from(box: QPlainTextEdit) -> QPushButton:
+    copy = button("Copiar")
+    copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(box.toPlainText()))
+    return copy
+
+
+class QuestionCard(Card):
+    """Perguntas sobre o código que está na tela. Trocar o código começa outra conversa."""
+
+    def __init__(self, ctx: Any) -> None:
+        super().__init__("Perguntas sobre o código")
+        self.ctx = ctx
+        self._code = self._language = self._summary = ""
+        self._thread: followup.Thread | None = None
+        self.question = QPlainTextEdit()
+        self.question.setPlaceholderText("Por exemplo: o que acontece se a lista vier vazia?")
+        self.question.setAccessibleName("Pergunta")
+        self.question.setTabChangesFocus(True)
+        self.question.setMinimumHeight(70)
+        self.question.setMaximumHeight(110)
+        self.ai = AIPanel(ctx, QUESTION_PRIVACY, "Perguntar", maskable=True)
+        self.ai.run_button.clicked.connect(self.ask)
+        self.question.textChanged.connect(self.ai.withdraw)
+        self.answers = _code_box("", 260)
+        self.answers.setReadOnly(True)
+        self.answers.setAccessibleName("Respostas")
+        self.result = QWidget()
+        layout = QVBoxLayout(self.result)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.answers)
+        layout.addWidget(muted("Gerado por IA: confira antes de confiar."))
+        layout.addLayout(row(_copy_from(self.answers)))
+        self.result.hide()
+        for widget in (self.question, self.ai, self.result):
+            self.body.addWidget(widget)
+
+    def set_source(self, code: str, language: str) -> None:
+        self.ai.withdraw()
+        self._language = language
+        if code != self._code:
+            self._code, self._summary = code, ""
+            if self._thread is not None and self._thread.turns:
+                self._append("O código mudou: a conversa anterior terminou aqui.")
+            self._thread = None
+
+    def set_summary(self, summary: str) -> None:
+        """O resumo da explicação deste código, que passa a ir junto."""
+        self.ai.withdraw()
+        self._summary = summary
+
+    def ask(self) -> None:
+        """Mostra o que sairia; quem envia é o Enviar agora."""
+        if not self.ai.cancel_button.isHidden():
+            return  # há um pedido em andamento
+        try:
+            thread = self._thread or followup.Thread(self._code)
+            thread.language, thread.summary = self._language, self._summary
+            question = thread.prepare(self.question.toPlainText(), personal=self.ai.mask_personal)
+            require_key(self.ctx.ai)
+        except (logic.InputError, AIError) as error:
+            self.ai.status.show_message(str(error), "error")
+            return
+        self._thread = thread
+        model = self.ctx.ai_model
+        self.ai.propose(
+            question.sending(),
+            lambda: followup.ask(self.ctx.ai, model, question),
+            lambda answer: self._done(thread, question, answer),
+            model=model,
+            waiting="Enviando à DeepSeek… pode levar alguns minutos.",
+        )
+        self.ai.summary.setText(f"{question.coverage}\n{self.ai.summary.text()}\n{EFFORT}")
+
+    def _done(
+        self, thread: followup.Thread, question: followup.Question, answer: followup.Answer
+    ) -> None:
+        self.ai.show_usage(answer.usage, answer.model)
+        thread.remember(question.text, answer)
+        text = followup.render(question, answer)
+        if thread is not self._thread:
+            text = f"Resposta sobre o código anterior.\n\n{text}"
+        self._append(text)
+        if self.question.toPlainText().strip() == question.text:
+            self.question.clear()
+        if answer.warnings:
+            self.ai.status.show_message("Resposta recebida, mas há o que conferir nela.", "warn")
+        else:
+            self.ai.status.show_message("Resposta recebida.", "ok")
+
+    def _append(self, text: str) -> None:
+        """Acrescenta no fim e deixa à vista o começo do que chegou."""
+        before = self.answers.toPlainText()
+        start = len(before.encode("utf-16-le")) // 2  # o cursor conta em UTF-16
+        self.answers.setPlainText(f"{before}\n\n{'─' * 30}\n\n{text}" if before else text)
+        self.result.show()
+        cursor = self.answers.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        self.answers.setTextCursor(cursor)
+        cursor.setPosition(start + 34 if before else 0)
+        self.answers.setTextCursor(cursor)
 
 
 class CodeExplainerPage(ToolPage):
@@ -72,15 +178,15 @@ class CodeExplainerPage(ToolPage):
         self.output = _code_box("", 360)
         self.output.setReadOnly(True)
         self.output.setAccessibleName("Explicação linha a linha")
-        copy = button("Copiar")
-        copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.output.toPlainText()))
         self.result_card.body.addWidget(self.notice)
         self.result_card.body.addLayout(row(self.missing_button))
         self.result_card.body.addWidget(self.output)
         self.result_card.body.addWidget(muted("Gerado por IA: confira antes de confiar."))
-        self.result_card.body.addLayout(row(copy))
+        self.result_card.body.addLayout(row(_copy_from(self.output)))
         self.result_card.hide()
         self.body.addWidget(self.result_card)
+        self.questions = QuestionCard(ctx)
+        self.body.addWidget(self.questions)
         self.body.addStretch(1)
 
     def apply_params(self, params: dict[str, Any]) -> None:
@@ -163,14 +269,18 @@ class CodeExplainerPage(ToolPage):
         self._result = job.source, result
         self.output.setPlainText(logic.render(result))
         self.result_card.show()
+        if job.source[0] == self.code.toPlainText():
+            self.questions.set_summary(result.summary)
         self._refresh()
 
     def shutdown(self) -> None:
         self.ai.shutdown()
+        self.questions.ai.shutdown()
 
     # -- tela ------------------------------------------------------------------
     def _source_changed(self) -> None:
         self.ai.withdraw()
+        self.questions.set_source(*self._source())
         self._refresh()
 
     def _refresh(self) -> None:
