@@ -80,6 +80,11 @@ def test_zip_code_without_hyphen_needs_the_word():
     assert found("lote 01310100") == []
 
 
+def test_random_pix_key_of_another_version_needs_the_word():
+    key = "123e4567-e89b-12d3-a456-426614174000"
+    assert found(f"Chave Pix aleatória: {key}") == [("PIX", key)]
+
+
 def test_number_before_the_data_does_not_hide_it():
     assert found("item 1234 4111 1111 1111 1111") == [("CARTAO", "4111 1111 1111 1111")]
     assert found("12 529 982 247 25") == [("CPF", "529 982 247 25")]
@@ -123,7 +128,7 @@ def test_common_numbers_are_left_alone(text):
 
 ADVERSE = [
     "a", "1", "1 ", "11", "9", "a@", "@a.", "a.", "a@a.a", "%40", "000201", "000201 6304", "cep",
-    "cep ", "529.982.247-25 ", "ana@exemplo.com ", "(11) ", "+55", "1-", "4111 ", "\u200b",
+    "pix", "cep ", "529.982.247-25 ", "ana@exemplo.com ", "(11) ", "+55", "1-", "4111 ", "\u200b",
     "1\u200b", "a1-", "ab ", UUID4, "3f2b8c1e-",
 ]  # fmt: skip
 

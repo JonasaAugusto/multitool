@@ -5,9 +5,10 @@ Uso típico: ``protect`` no texto inteiro, antes de dividir ou cortar; mensagens
 ``check`` e ``restore`` na resposta.
 
 A máscara reconhece formatos, não significados. Ficam de fora, entre outros: nomes de pessoas,
-endereços por extenso, datas de nascimento, RG, CNH, passaporte, telefone sem DDD de 8 dígitos ou de
-outro país, CEP sem hífen e sem a palavra "CEP", número escrito por extenso ou partido em linhas,
-e-mail disfarçado ("ana arroba...") e senha solta no texto. Por isso, mostre sempre a prévia.
+endereços por extenso, datas de nascimento, RG, CNH, passaporte, conta bancária, telefone de outro
+país ou de 8 dígitos sem DDD, CEP sem hífen e sem a palavra "CEP", número escrito por extenso ou
+partido em linhas, e-mail disfarçado ("ana arroba...") e as senhas que ``secret_spans`` não acha.
+Por isso, mostre sempre a prévia.
 """
 
 from __future__ import annotations
@@ -97,6 +98,12 @@ _PERSONAL: list[tuple[str, re.Pattern[str], Callable[[str], bool] | None]] = [
             "PIX",
             r"(?i)(?<![0-9a-f])(?=([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}"
             r"-[0-9a-f]{12})(?![0-9a-f]))",
+            None,
+        ),
+        (  # de outra versão, só com a palavra por perto
+            "PIX",
+            r"(?i)(?<=pix)(?=[^\r\n]{0,30}?(?<![0-9a-f])([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
+            r"(?![0-9a-f]))",
             None,
         ),
         (
