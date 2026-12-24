@@ -64,6 +64,7 @@ LOOK_LOST = (
 )
 _NOT_COPIED = "O ffmpeg não conseguiu copiar este arquivo. Nada foi salvo."
 _BROKEN = "O arquivo está corrompido ou não é do tipo indicado pela extensão. Nada foi salvo."
+_MAX_END_TAGS = 64
 _NOT_VERIFIED = "A conferência da cópia contra o original falhou. Nada foi salvo."
 
 _STILL_IMAGES = (b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1", b"avif")
@@ -217,7 +218,8 @@ def _sound_end(source: Path) -> int:
             stream.seek(end - back)
             return stream.read(amount)
 
-        while True:
+        # Um arquivo de verdade tem poucas etiquetas no fim; milhões delas seguidas travariam aqui.
+        for _ in range(_MAX_END_TAGS):
             size = 0
             if before(128, 3) == b"TAG":
                 size = 355 if before(355, 4) == b"TAG+" else 128
@@ -233,6 +235,7 @@ def _sound_end(source: Path) -> int:
             if not 0 < size < end:
                 return end
             end -= size
+    raise CleanError(_BROKEN)
 
 
 # -- faixas -------------------------------------------------------------------

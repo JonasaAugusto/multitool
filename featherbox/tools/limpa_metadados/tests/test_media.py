@@ -4,6 +4,7 @@ import hashlib
 import json
 import subprocess
 import threading
+import time
 
 import pytest
 
@@ -182,6 +183,16 @@ def test_lying_tags_at_the_end_are_ignored(tmp_path, content):
     source = tmp_path / "a.mp3"
     source.write_bytes(content)
     assert media._sound_end(source) == len(content)
+
+
+def test_endless_tags_at_the_end_are_refused_at_once(tmp_path):
+    """Sem limite, cada etiqueta custava uma leitura: um arquivo grande prendia a limpeza."""
+    source = tmp_path / "a.mp3"
+    source.write_bytes(b"ID3" + bytes(125) + (b"APETAGEX" + bytes(24)) * 200_000)
+    started = time.monotonic()
+    with pytest.raises(media.CleanError, match="corrompido"):
+        media._sound_end(source)
+    assert time.monotonic() - started < 0.2  # eram 0,5 s para estes 6 MB, e minutos para gigabytes
 
 
 @needs_ffmpeg
