@@ -11,7 +11,13 @@ from featherbox.core.context import create_services
 from featherbox.core.crypto import Cipher, DpapiProtector, derive_key
 from featherbox.core.tooldata import ToolData
 from featherbox.services import gdrive
-from featherbox.services.backup import AutoBackup, BackupError, BackupManager, WrongPasswordError
+from featherbox.services.backup import (
+    AutoBackup,
+    BackupError,
+    BackupManager,
+    PasswordNotKeptError,
+    WrongPasswordError,
+)
 
 PASSWORD = "senha de recuperacao"
 N = 2**12
@@ -485,3 +491,20 @@ def test_auto_backup_ignored_when_disabled_and_reports_failure(make_services):
     auto.finished.subscribe(lambda ok, message: results.append((ok, message)))
     assert asyncio.run(auto.run()) is False
     assert results[0][0] is False and "Drive" in results[0][1]
+
+
+def test_restore_without_a_place_for_the_password_still_warns_the_screens(make_services):
+    origin, target = make_services("origem"), make_services("destino")
+    _fill(origin)
+    manager = BackupManager(origin)
+    manager.set_password(PASSWORD, n=N)
+    data = manager.export()
+    target.paths.credentials.write_bytes(b"isto nao e um banco " * 400)
+    warned = []
+    target.hub.data_restored.subscribe(lambda: warned.append(1))
+    with pytest.raises(PasswordNotKeptError, match="Backup restaurado .*danificado"):
+        BackupManager(target).restore(data, PASSWORD)
+    assert warned == [1] and target.settings.values.ping_interval_minutes == 3
+    assert len(target.tool_context("ping").data.items("alvos")) == 1
+    with pytest.raises(BackupError, match="A senha não foi guardada"):
+        BackupManager(target).set_password(PASSWORD, n=N)

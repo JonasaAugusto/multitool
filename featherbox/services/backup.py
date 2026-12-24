@@ -28,6 +28,7 @@ from pydantic import ValidationError
 
 from featherbox import __version__
 from featherbox.core.context import AppServices
+from featherbox.core.credentials import CredentialError
 from featherbox.core.crypto import SCRYPT_N, SCRYPT_P, SCRYPT_R, Cipher, CryptoError, derive_key
 from featherbox.core.events import Event
 from featherbox.core.settings import AppSettings
@@ -57,6 +58,10 @@ class WrongPasswordError(BackupError):
     pass
 
 
+class PasswordNotKeptError(BackupError):
+    """O backup foi restaurado; só a senha de recuperação não pôde ser guardada."""
+
+
 class BackupManager:
     def __init__(self, services: AppServices, drive: GoogleDrive | None = None) -> None:
         self.app = services
@@ -74,7 +79,10 @@ class BackupManager:
         if len(password) < MIN_PASSWORD:
             raise BackupError(f"Use uma senha de pelo menos {MIN_PASSWORD} caracteres.")
         salt = os.urandom(16)
-        self._remember(derive_key(password, salt, n=n), salt, n)
+        try:
+            self._remember(derive_key(password, salt, n=n), salt, n)
+        except CredentialError as error:
+            raise BackupError(f"A senha não foi guardada: {error}") from error
 
     def _remember(self, key: bytes, salt: bytes, n: int) -> None:
         self.app.settings.set_secret(_KEY, key.decode("ascii"))
@@ -131,7 +139,10 @@ class BackupManager:
 
     # -- restauração --------------------------------------------------------
     def restore(self, data: bytes, password: str) -> int:
-        """Substitui configurações e dados das ferramentas. Retorna o número de registros."""
+        """Substitui configurações e dados das ferramentas. Retorna o número de registros.
+
+        ``PasswordNotKeptError`` também significa restaurado: falta só guardar a senha.
+        """
         manifest, encrypted = self._open(data)
         try:
             kdf = manifest["kdf"]
@@ -152,10 +163,20 @@ class BackupManager:
             raise BackupError("Conteúdo do backup inválido.") from error
         records, settings = self._validate(payload)
         self._apply(records, settings)
-        self._remember(key, salt, n)
+        problem = None
+        try:
+            self._remember(key, salt, n)
+        except CredentialError as error:  # os dados já foram trocados: as telas precisam saber
+            problem = error
         self.drive.mark_restored(data)
         self.app.settings.reload()
         self.app.hub.data_restored.emit()
+        if problem:
+            raise PasswordNotKeptError(
+                f"Backup restaurado ({len(records)} registro(s)). Só a senha de recuperação não "
+                f"foi guardada: {problem} Depois de resolver, defina-a de novo para voltar a "
+                "fazer backup com ela."
+            ) from problem
         return len(records)
 
     def _open(self, data: bytes) -> tuple[dict, bytes]:
