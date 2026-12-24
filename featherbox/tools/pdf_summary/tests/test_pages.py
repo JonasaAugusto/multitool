@@ -244,6 +244,16 @@ def test_form_is_reported():
     assert "formulário" in document.warnings[0]
 
 
+def test_scripts_of_the_pdf_cannot_run():
+    from pypdfium2.version import PDFIUM_INFO
+
+    assert not {"V8", "XFA"} & set(PDFIUM_INFO.flags)  # sem motor de JavaScript
+    action = b"/Type /Catalog /OpenAction << /S /JavaScript /JS (app.alert\\(1\\)) >>"
+    data = pdf(lines("Texto")).replace(b"/Type /Catalog", action)
+    data = data[: data.index(b"xref")] + b"trailer << /Root 1 0 R >>"
+    assert pages.read_pdf(data, "a.pdf").text == "Texto"
+
+
 def test_web_page_and_text_have_no_pages():
     read = logic.extract_content("a.txt", "Olá".encode(), "text/plain")
     document = pages.from_text(read)
