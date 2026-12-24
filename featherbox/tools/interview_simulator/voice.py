@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
 import os
@@ -12,11 +13,21 @@ import wave
 from array import array
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from featherbox_kit.download import ModelFile, Progress, fetch, is_complete
+from featherbox_kit.download import (
+    ModelFile,
+    Progress,
+    fetch,
+    format_bytes,
+    is_complete,
+    total_size,
+)
+from featherbox_kit.transcription import cuda, model, runner, system
+from featherbox_kit.transcription.runner import Status
 
 from .microphone import MicrophoneError
 
@@ -55,6 +66,10 @@ class VoiceError(Exception):
 
 class ModelMissing(VoiceError):
     """Falta baixar um modelo. Baixar é decisão do usuário."""
+
+
+class VoiceCancelled(VoiceError):
+    """Interrompido por quem pediu."""
 
 
 # -- quando há fala ------------------------------------------------------------
@@ -284,3 +299,85 @@ def _to_wav(samples: bytes) -> bytes:
         file.setframerate(SAMPLE_RATE)
         file.writeframes(samples)
     return stream.getvalue()
+
+
+# -- texto da resposta ---------------------------------------------------------
+async def transcribe_answer(
+    recording: Recording,
+    models_dir: Path,
+    *,
+    language: str = "pt",
+    status: Status | None = None,
+    cancel: threading.Event | None = None,
+    target: Callable[..., None] | None = None,
+) -> str:
+    """O texto da resposta, pelo Whisper deste computador. Vazio se não houve fala.
+
+    O som vai pela memória ao processo da transcrição: nenhum arquivo é criado e a memória volta
+    no fim. Levanta ``ModelMissing``, ``VoiceCancelled`` ou ``VoiceError``; a gravação continua com
+    quem chamou, que pode tentar de novo. ``target`` troca o processo nos testes. O programa que
+    chama precisa de ``if __name__ == "__main__":``.
+    """
+    if not recording.has_speech:
+        return ""
+    cancel = cancel or threading.Event()
+    work = partial(target or _transcribe_in_memory, wav=recording.wav)
+    try:
+        return await asyncio.to_thread(_transcribe, work, models_dir, language, status, cancel)
+    except asyncio.CancelledError:
+        cancel.set()  # a thread não para sozinha: é isto que encerra o processo
+        raise
+
+
+def _transcribe(
+    work: Callable[..., None],
+    models_dir: Path,
+    language: str,
+    status: Status | None,
+    cancel: threading.Event,
+) -> str:
+    shared = model.shared_dir(models_dir)
+    found = model.locate(shared)
+    if found is None:
+        raise ModelMissing(
+            "Para transformar a fala em texto neste computador é preciso baixar uma vez o modelo "
+            f"Whisper large-v3 ({format_bytes(total_size(model.FILES))}, licença MIT)."
+        )
+    libraries = (cuda.folder(shared),)
+    device = system.choose_device("auto", system.detect_gpu(), system.has_cuda_libraries(libraries))
+    try:
+        result = runner.transcribe(
+            Path("resposta.wav"),  # só um nome: o som vai em ``work``
+            found[0],
+            ffmpeg="",
+            device=device.device,
+            compute_type=device.compute_type,
+            language=language,
+            cpu_fallback=True,
+            cuda_dirs=libraries,
+            status=status,
+            cancel=cancel,
+            target=work,
+        )
+    except runner.Cancelled:
+        raise VoiceCancelled("Transcrição cancelada.") from None
+    except runner.TranscriptionError as error:
+        raise VoiceError(str(error)) from None
+    return " ".join(text.strip() for _, _, text in result.segments if text.strip())
+
+
+def _transcribe_in_memory(queue: Any, options: dict[str, Any], *, wav: bytes) -> None:
+    """No processo separado: a transcrição do kit, com o som da memória no lugar do arquivo."""
+    from featherbox_kit.transcription import audio, worker
+
+    # O kit só lê arquivo. A troca vale apenas neste processo, que acaba com a transcrição.
+    audio.decode = lambda ffmpeg, source: _samples(wav)
+    worker.run(queue, options)
+
+
+def _samples(wav: bytes) -> Any:
+    import numpy as np
+
+    with wave.open(BytesIO(wav)) as file:
+        data = file.readframes(file.getnframes())
+    return np.frombuffer(data, dtype="<i2") / np.float32(32768)

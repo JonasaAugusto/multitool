@@ -1,13 +1,18 @@
 """Gravar e transcrever uma resposta, com som, detector e transcrição de mentira."""
 
+import asyncio
 import builtins
 import io
+import queue
 import threading
+import time
 import tracemalloc
 import wave
 from array import array
 
 import pytest
+
+from featherbox_kit.transcription import audio, model, system, worker
 
 from .. import voice
 from ..microphone import MicrophoneError
@@ -218,3 +223,144 @@ def test_nothing_is_written_to_disk(monkeypatch):
     monkeypatch.setattr(io, "open", forbidden)
     recording = take((VOICE, 1))
     assert recording.has_speech and not recording.error
+
+
+# -- transcrição, num processo separado de verdade, com um motor de mentira ----
+def answers(queue, options, *, wav):
+    with wave.open(io.BytesIO(wav)) as file:
+        seconds = file.getnframes() / file.getframerate()
+    text = f" {options['language']} {seconds:.0f} s "
+    segments = [(0.0, 1.0, text), (1.0, 2.0, " "), (2.0, 3.0, " fim.")]
+    result = {"segments": segments, "language": "pt", "duration": seconds, "device": "cpu"}
+    queue.put(("done", result))
+
+
+def fails(queue, options, *, wav):
+    queue.put(("error", "Memória insuficiente no computador."))
+
+
+def sleeps(queue, options, *, wav):
+    queue.put(("stage", "Transcrevendo…"))
+    time.sleep(60)
+
+
+@pytest.fixture
+def models(monkeypatch, tmp_path):
+    """Pasta de modelos com um Whisper de mentira; sem GPU e sem olhar as pastas do usuário."""
+    monkeypatch.setattr(model, "shared_dir", lambda folder: folder)
+    monkeypatch.setattr(
+        model, "locate", lambda folder: (folder, "app") if folder.is_dir() else None
+    )
+    monkeypatch.setattr(system, "detect_gpu", lambda: None)
+    folder = tmp_path / "modelos"
+    folder.mkdir()
+    return folder
+
+
+@pytest.fixture
+def answer():
+    return take((NOISE, 1), (VOICE, 2), (NOISE, 1))
+
+
+def files_in(folder):
+    return sorted(path.name for path in folder.rglob("*"))
+
+
+def test_answer_becomes_text_without_leaving_a_file(models, answer, tmp_path):
+    text = asyncio.run(voice.transcribe_answer(answer, models, target=answers))
+    assert text == "pt 3 s fim."
+    assert files_in(tmp_path) == ["modelos"]
+
+
+def test_without_speech_nothing_is_transcribed(tmp_path):
+    silent = take((NOISE, 2))
+    # Sem modelo na pasta: se tentasse transcrever, daria ModelMissing.
+    assert asyncio.run(voice.transcribe_answer(silent, tmp_path / "nada")) == ""
+
+
+def test_missing_whisper_is_explained(models, answer, tmp_path):
+    with pytest.raises(voice.ModelMissing, match="baixar uma vez o modelo Whisper"):
+        asyncio.run(voice.transcribe_answer(answer, tmp_path / "nada", target=answers))
+
+
+def test_failure_is_explained_and_can_be_repeated(models, answer, tmp_path):
+    with pytest.raises(voice.VoiceError, match="Memória insuficiente"):
+        asyncio.run(voice.transcribe_answer(answer, models, target=fails))
+    assert files_in(tmp_path) == ["modelos"]
+    assert asyncio.run(voice.transcribe_answer(answer, models, target=answers))
+
+
+def when_started(status, action):
+    def wait():
+        limit = time.monotonic() + 30
+        while not status.stage and time.monotonic() < limit:
+            time.sleep(0.02)
+        action()
+
+    threading.Thread(target=wait, daemon=True).start()
+
+
+def test_cancelling_by_the_event(models, answer, tmp_path):
+    status, cancel = voice.Status(), threading.Event()
+    when_started(status, cancel.set)
+    started = time.monotonic()
+    with pytest.raises(voice.VoiceCancelled):
+        asyncio.run(
+            voice.transcribe_answer(answer, models, status=status, cancel=cancel, target=sleeps)
+        )
+    assert time.monotonic() - started < 40
+    assert files_in(tmp_path) == ["modelos"]
+
+
+def test_cancelling_the_task_ends_the_process(models, answer):
+    async def main():
+        status = voice.Status()
+        task = asyncio.create_task(
+            voice.transcribe_answer(answer, models, status=status, target=sleeps)
+        )
+        loop = asyncio.get_running_loop()
+        when_started(status, lambda: loop.call_soon_threadsafe(task.cancel))
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    started = time.monotonic()
+    asyncio.run(main())  # só volta quando a thread, e com ela o processo, termina
+    assert time.monotonic() - started < 40
+
+
+def test_the_kit_engine_receives_the_sound_from_memory(monkeypatch, answer):
+    received = []
+
+    def run(messages, options):
+        received.append(audio.decode(options["ffmpeg"], options["source"]))
+
+    monkeypatch.setattr(audio, "decode", audio.decode)  # desfaz a troca no fim do teste
+    monkeypatch.setattr(worker, "run", run)
+    options = {"ffmpeg": "", "source": "não existe"}
+    voice._transcribe_in_memory(queue.Queue(), options, wav=answer.wav)
+    (samples,) = received
+    assert samples.dtype == "float32" and len(samples) == answer.seconds * 16000
+    assert samples.max() == pytest.approx(VOICE / 32768)
+
+
+def test_the_kit_worker_still_reads_the_sound_through_decode(monkeypatch):
+    """Se o kit mudar a leitura do áudio, a troca acima deixa de valer: este teste avisa."""
+
+    def decode(ffmpeg, source):
+        raise RuntimeError("passou por aqui")
+
+    monkeypatch.setattr(audio, "decode", decode)
+    monkeypatch.setattr(worker.signal, "signal", lambda *_: None)
+    messages = queue.Queue()
+    worker.run(messages, {"ffmpeg": "", "source": "x"})
+    assert messages.get()[0] == "stage" and messages.get() == ("error", "passou por aqui")
+
+
+def test_the_real_process_starts_and_explains_a_broken_model(models, answer, tmp_path):
+    """Sem trocar o processo: a pasta vazia faz o motor recusar, depois de receber o som."""
+    status = voice.Status()
+    with pytest.raises(voice.VoiceError) as caught:
+        asyncio.run(voice.transcribe_answer(answer, models, status=status))
+    assert "não existe mais" not in str(caught.value)  # o kit não procurou o arquivo
+    assert status.stage.startswith("Carregando") or "No module" in str(caught.value)
+    assert files_in(tmp_path) == ["modelos"]
