@@ -396,11 +396,37 @@ def test_route_without_tool_and_long_query(fake_deepseek):
 
 
 @pytest.mark.parametrize("ask", [partial(search_ai.route, manifests=MANIFESTS), search_ai.plan])
-def test_phrase_with_a_password_is_not_sent(fake_deepseek, ask):
-    phrase = "abrir o cofre com a senha: Inventada-Qx71!"
-    with pytest.raises(DeepSeekError, match="não foi enviada") as refused:
-        asyncio.run(ask(client_for(fake_deepseek), query=phrase))
-    assert not fake_deepseek.requests and "Inventada" not in str(refused.value)
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "senha: Inventada-Qx71!",
+        "senha: abcdef",
+        "sk-abcdef123456",
+        "GOCSPX-" + "abc123def",
+        "1//0abcdefghijk",
+        "bearer abcdefgh1",
+        "code: 4/0AbCdEfGh",
+        "code: AbCdEfGh",
+        "code: senha: abcdef",
+        "ghp_" + "a1B2" * 9,
+        "AKIA" + "ABCD" * 4,
+        "https://ana:segredo9@exemplo.test",
+    ],
+)
+def test_phrase_with_a_password_is_not_sent(fake_deepseek, ask, secret):
+    with pytest.raises(DeepSeekError, match="não foi enviada.*de novo") as refused:
+        asyncio.run(ask(client_for(fake_deepseek), query=f"abrir com {secret}"))
+    assert not fake_deepseek.requests and secret not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    ["code: formatar json", "VS Code: Explicar uma função", "gerar senha", "trocar a senha do zip"],
+)
+def test_common_phrases_are_sent(fake_deepseek, phrase):
+    fake_deepseek.reply = '{"ferramenta": null, "motivo": "x"}'
+    asyncio.run(search_ai.route(client_for(fake_deepseek), MANIFESTS, phrase))
+    assert len(fake_deepseek.requests) == 1
 
 
 def test_plan(fake_deepseek):

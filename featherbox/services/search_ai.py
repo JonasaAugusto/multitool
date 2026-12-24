@@ -8,10 +8,12 @@ confiável: o id precisa existir e os parâmetros são validados contra o manife
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from featherbox.core.log import redact
 from featherbox.core.manifest import CATEGORIES, ToolManifest
 from featherbox.core.params import validate_params
 from featherbox.services.deepseek import DeepSeekClient, DeepSeekError, DeepSeekModel
@@ -21,6 +23,8 @@ MAX_QUERY = 2000
 _MAX_REASON = 300
 _MAX_FIELD = 600
 _MAX_TOKENS = 4000
+# "code: formatar json" é um pedido comum. Um código de acesso tem números, símbolos ou maiúsculas.
+_COMMON_CODE = re.compile(r"(?i:\bcode)\s*[:=]\s*(?=[^\W\d_][a-zà-ÿ]{0,19}(?:\s|$))")
 
 _ROUTE_PROMPT = """Você é o roteador de busca de um app desktop de ferramentas, em português.
 Receberá um JSON com "ferramentas" e "pedido". Escolha no máximo uma ferramenta que realmente
@@ -85,8 +89,12 @@ def _check_query(query: str) -> str:
         raise DeepSeekError("Digite o que você quer fazer.")
     if len(query) > MAX_QUERY:
         raise DeepSeekError(f"A frase passa de {MAX_QUERY} caracteres; resuma o pedido.")
-    if secret_spans(query):
-        raise DeepSeekError("A frase parece ter uma senha ou chave e não foi enviada.")
+    checked = _COMMON_CODE.sub("", query)
+    if secret_spans(query) or redact(checked) != checked:
+        raise DeepSeekError(
+            "A frase parece ter uma senha ou chave e não foi enviada. Tire esse trecho, ou escreva "
+            "de outro jeito, e tente de novo."
+        )
     return query
 
 
