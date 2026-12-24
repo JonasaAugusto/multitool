@@ -7,8 +7,12 @@ escrito nas notas da versão. Não troque só o valor esperado.
 
 from __future__ import annotations
 
+import json
+import tomllib
+import zipfile
 from pathlib import Path
 
+from featherbox import __version__
 from featherbox.core.db import SCHEMA_VERSION
 from featherbox.services import backup
 from featherbox.services.backup import BackupManager
@@ -65,6 +69,15 @@ def test_tables_are_the_ones_of_the_first_version(services):
 def test_versions_of_the_formats():
     assert (SCHEMA_VERSION, backup.VERSION) == (1, 1), CHANGED
     assert backup.FORMAT == "featherbox-backup", CHANGED
+
+
+def test_version_is_the_same_everywhere_and_newer_than_the_old_backup():
+    project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text("utf-8"))
+    assert project["project"]["version"] == __version__
+    with zipfile.ZipFile(OLD_BACKUP) as archive:
+        old = json.loads(archive.read("manifest.json"))["app_version"]
+    # O teste abaixo restaura esse arquivo: a versão do app não impede a restauração.
+    assert [int(n) for n in __version__.split(".")] > [int(n) for n in old.split(".")]
 
 
 def test_old_records_survive_the_new_tools_and_another_backup(make_services):
