@@ -73,7 +73,7 @@ def test_explain_with_any_client():
     client = ChatOnly(json.dumps(REPLY), Usage(10, 5, 15))
     request = logic.prepare(CODE, "Python")
     result = asyncio.run(logic.explain(client, None, request))
-    assert client.calls == [(request.messages, None, True, {})]
+    assert client.calls == [(request.messages, None, True, {"reasoning_effort": "high"})]
     assert request.messages[1]["content"].startswith("Linguagem informada: Python\n<codigo-")
     assert result.usage == Usage(10, 5, 15) and result.warnings == ("x é sempre verdadeiro.",)
     text = logic.render(result)

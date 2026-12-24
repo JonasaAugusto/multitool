@@ -101,9 +101,8 @@ class TaskExtractorPage(ToolPage):
         self.delete_button.clicked.connect(self.delete_task)
         self.restore_button = button("Desfazer exclusões")
         self.restore_button.clicked.connect(self.restore_tasks)
-        card.body.addLayout(
-            in_row(self.checked_button, self.add_button, self.delete_button, self.restore_button)
-        )
+        card.body.addLayout(in_row(self.checked_button, self.add_button, self.delete_button))
+        card.body.addLayout(in_row(self.restore_button))
         self.help = muted("")
         self.questions = muted("")
         for label in (self.source, self.help, self.questions):
