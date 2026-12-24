@@ -10,7 +10,8 @@ import pytest
 
 from featherbox_kit.ocr.layout import Item
 
-from .. import logic, ui
+from .. import improve_ui, logic, ui
+from .test_improve import CPF, FakeAI, swap
 from .test_logic import draw
 
 
@@ -130,6 +131,7 @@ def answers(monkeypatch):
         return state.accept
 
     monkeypatch.setattr(ui, "confirm", confirm)
+    monkeypatch.setattr(improve_ui, "confirm", confirm)
     return state
 
 
@@ -184,6 +186,139 @@ def test_json_carries_the_corrected_text(qtbot, tool_context, tmp_path, monkeypa
     data = json.loads(target.read_text("utf-8"))
     assert data["texto_corrigido"] == "um texto melhor" and data["aviso"]
     assert data["documentos"] == json.loads(logic.to_json(page.documents))
+
+
+# -- IA ------------------------------------------------------------------------
+@pytest.fixture
+def ai_page(qtbot, tool_context, answers, loop, monkeypatch):
+    """Tela com a IA trocada por uma falsa; ``use`` define as respostas dela."""
+    ctx, page = make_page(qtbot, tool_context)
+    monkeypatch.setattr(type(ctx), "ai", property(lambda self: page.fake), raising=False)
+
+    def use(*replies, **options):
+        page.fake = FakeAI(*replies, **options)
+        return page.fake
+
+    page.use = use
+    use(AssertionError("não era para enviar"))
+    page.wait = lambda task: _finish(loop, task)
+    yield page
+    page.shutdown()
+
+
+LINES = ("Pagarnento da rnesa", "Total 1.250,90", f"CPF {CPF}")
+WRONG = (("Pagarnento", "Pagamento"), ("rnesa", "mesa"), ("1.250,90", "1.260,90"))
+
+
+def improve(page, *replies, **options):
+    client = page.use(*replies, **options)
+    page.improve.propose()
+    assert not client.calls
+    page.wait(page.improve.ai.send_now())
+    return client
+
+
+def test_without_a_key_the_tool_works_and_the_card_is_closed(qtbot, tool_context, loop):
+    _, page = make_page(qtbot, tool_context)
+    page.show()
+    text = read(page, *LINES)
+    assert page.improve.content.isHidden() and page.save_button.isEnabled()
+    page.improve.toggle.click()
+    assert not page.improve.content.isHidden()
+    page.improve.propose()
+    assert page.improve.ai.preview.toPlainText()  # a prévia não precisa de chave
+    _finish(loop, page.improve.ai.send_now())
+    assert page.improve.ai.status.property("level") == "error"
+    assert page.text.toPlainText() == text and not page.corrected
+
+
+def test_preview_is_exactly_what_the_ai_receives(ai_page):
+    read(ai_page, *LINES)
+    client = ai_page.use(swap(*WRONG))
+    ai_page.improve.propose()
+    shown = ai_page.improve.ai.preview.toPlainText()
+    instructions = ai_page.improve.ai.instructions.toPlainText()
+    assert not client.calls and CPF not in shown and "Pagarnento" in shown
+    ai_page.wait(ai_page.improve.ai.send_now())
+    messages = client.calls[0][0]
+    assert [m["content"] for m in messages] == [instructions, shown]
+
+
+def test_risky_changes_wait_and_only_accepted_ones_enter(ai_page, answers):
+    original = read(ai_page, *LINES)
+    improve(ai_page, swap(*WRONG))
+    card = ai_page.improve
+    assert ai_page.text.toPlainText() == original  # nada muda antes de aplicar
+    waiting = card.edits.pending()
+    assert [card.correction.edits[i].after for i in waiting] == ["1.260,90"]
+    assert "Confira" in card.edits.table.item(waiting[0], 3).text()
+    assert "Por decidir: 1" in card.status.text()
+    card.apply_button.click()
+    text = ai_page.text.toPlainText()
+    assert text == f"Pagamento da mesa\nTotal 1.250,90\nCPF {CPF}\n"
+    assert "fora do texto: 1" in card.status.text() and ai_page.corrected
+    card.edits.risky_button.click()
+    card.apply_button.click()
+    assert "1.260,90" in ai_page.text.toPlainText() and len(answers.asked) == 1
+    card.undo_button.click()
+    assert ai_page.text.toPlainText() == text and not card.undo_button.isEnabled()
+    ai_page.restore_original()
+    assert ai_page.text.toPlainText() == original and card.correction is None
+
+
+def test_applying_over_a_manual_edit_asks_and_can_be_undone(ai_page, answers):
+    read(ai_page, *LINES)
+    improve(ai_page, swap(*WRONG))
+    ai_page.text.setPlainText("editado à mão")
+    answers.accept = False
+    ai_page.improve.apply()
+    assert ai_page.text.toPlainText() == "editado à mão" and len(answers.asked) == 1
+    answers.accept = True
+    ai_page.improve.apply()
+    assert "Pagamento" in ai_page.text.toPlainText()
+    ai_page.improve.undo()
+    assert ai_page.text.toPlainText() == "editado à mão"
+
+
+def test_changing_the_input_closes_the_preview(ai_page, tmp_path):
+    read(ai_page, *LINES)
+    draw(tmp_path / "outra.png")
+    changes = (
+        lambda: ai_page.text.setPlainText("outro texto"),
+        lambda: ai_page.set_sources([tmp_path / "outra.png"]),
+        lambda: ai_page.layout_mode.setCurrentIndex(1),
+        lambda: ai_page.improve.ai.mask_box.setChecked(False),
+        lambda: ai_page.improve.mode.setCurrentIndex(1),
+        lambda: ai_page.improve.wanted.setText("total"),
+    )
+    for change in changes:
+        ai_page.improve.propose()
+        assert not ai_page.improve.ai.preview_box.isHidden()
+        change()
+        assert ai_page.improve.ai.preview_box.isHidden()
+        assert ai_page.improve.ai.send_now() is None
+    assert not ai_page.fake.calls
+
+
+def test_params_never_send(ai_page):
+    ai_page.apply_params({"formato": "json", "disposicao": "paragrafos", "corrigir": True})
+    ai_page.on_show()
+    ai_page.improve.propose()  # sem texto
+    assert "Não há texto" in ai_page.improve.ai.status.text()
+    assert ai_page.improve.ai.send_now() is None and not ai_page.fake.calls
+
+
+def test_interrupted_reply_is_never_shown_as_complete(ai_page):
+    original = read(ai_page, *LINES)
+    improve(ai_page, swap(*WRONG), reason="length")
+    assert "cortada" in ai_page.improve.ai.status.text()
+    assert ai_page.improve.correction is None and ai_page.improve.edits_box.isHidden()
+    assert ai_page.text.toPlainText() == original
+    ai_page.text.setPlainText("a rnesa azul\n" * 1500)
+    improve(ai_page, swap(("rnesa", "mesa")), {"outro": 1})
+    assert "incompleta: 1 bloco" in ai_page.improve.status.text()
+    ai_page.improve.edits.reject_all()
+    assert "incompleta" in ai_page.improve.status.text()
 
 
 def test_opening_the_page_does_not_import_heavy_libraries():

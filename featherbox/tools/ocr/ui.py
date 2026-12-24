@@ -12,12 +12,10 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QPlainTextEdit, QProgressBar
 
-from featherbox_kit.files import FileError
 from featherbox_kit.qt.dialogs import confirm
 from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
-    SaveButton,
     StatusLabel,
     ToolPage,
     button,
@@ -26,21 +24,10 @@ from featherbox_kit.qt.widgets import (
 )
 
 from . import improve, logic
+from .improve_ui import ImproveCard, SaveOnDemand
 
 _LAYOUTS = (("linhas", "Manter as linhas da imagem"), ("paragrafos", "Unir em parágrafos"))
 _FORMATS = (("txt", "Texto (.txt)"), ("json", "JSON com posições (.json)"))
-
-
-class _SaveText(SaveButton):
-    """Antes de salvar, regrava o arquivo se o texto foi corrigido na tela."""
-
-    def __init__(self, ctx, before_save) -> None:
-        self._before_save = before_save
-        super().__init__(ctx)
-
-    def save(self):
-        self._before_save()
-        return super().save()
 
 
 def _combo(options) -> QComboBox:
@@ -109,13 +96,16 @@ class OcrPage(ToolPage):
         self.copy_button.clicked.connect(self.copy)
         self.original_button = button("Voltar ao texto reconhecido")
         self.original_button.clicked.connect(self.restore_original)
-        self.save_button = _SaveText(ctx, self._apply_edits)
+        self.save_button = SaveOnDemand(ctx, self._apply_edits)
         self.save_button.saved.connect(
             lambda path: self.status.show_message(f"Salvo em {path}", "ok")
         )
         output.body.addLayout(row(self.copy_button, self.save_button, self.original_button))
         output.body.addWidget(muted(ctx.unsaved_note))
         self.body.addWidget(output)
+        self.improve = ImproveCard(ctx, self.text)
+        self.improve.applied.connect(self._replace_text)
+        self.body.addWidget(self.improve)
         self.body.addStretch(1)
 
         self._timer = QTimer(self)
@@ -133,6 +123,7 @@ class OcrPage(ToolPage):
     def set_sources(self, paths: list[Path]) -> None:
         if self._busy():
             return
+        self.improve.ai.withdraw()
         self.sources, self.pasted = [Path(p) for p in paths], None
         names = ", ".join(s.name for s in self.sources[:6])
         if len(self.sources) > 6:
@@ -148,6 +139,7 @@ class OcrPage(ToolPage):
         if image.isNull():
             self.status.show_message("Não há imagem na área de transferência.", "warn")
             return
+        self.improve.ai.withdraw()
         self.sources, self.pasted = [], image
         self.source_label.setText(f"Imagem colada ({image.width()} x {image.height()} px)")
         self.status.clear()
@@ -190,6 +182,7 @@ class OcrPage(ToolPage):
         self.save_button.set_artifact(None)
         self.documents = []
         self._recognized = ""
+        self.improve.reset()
         self._set_text("")
         self.bar.setValue(0)
         self.bar.show()
@@ -294,6 +287,10 @@ class OcrPage(ToolPage):
         self.edited = True
         self._text_changed()
 
+    def _replace_text(self, value: str) -> None:
+        """Mudanças aceitas pelo usuário: contam como correção feita na tela."""
+        self.text.setPlainText(value)
+
     def _text_changed(self) -> None:
         self.copy_button.setEnabled(bool(self.text.toPlainText()))
         self.original_button.setEnabled(self.corrected)
@@ -315,6 +312,7 @@ class OcrPage(ToolPage):
         """Refaz o texto a partir do reconhecimento (descarta correções manuais)."""
         if not self.documents:
             return
+        self.improve.reset()
         self._set_text(logic.to_text(self.documents, self.layout_mode.currentData()))
         self._recognized = self.text.toPlainText()
         self.original_button.setEnabled(False)
@@ -328,7 +326,7 @@ class OcrPage(ToolPage):
         if fmt == "json":
             recognized = logic.to_json(self.documents)
             content = improve.corrected_json(recognized, content) if self.corrected else recognized
-        self._discard_pending()
+        self.save_button.discard_pending()
         artifact = self.ctx.files.create(f"{self.stem}.{fmt}", content.encode("utf-8"))
         self.save_button.set_artifact(artifact)
         self.edited = False
@@ -336,17 +334,6 @@ class OcrPage(ToolPage):
     def _apply_edits(self) -> None:
         if self.edited and self.documents:
             self._publish()
-
-    def _discard_pending(self) -> None:
-        previous = self.save_button.artifact
-        if previous is None:
-            return
-        try:
-            if self.ctx.files.get(previous.id).is_pending:
-                self.ctx.files.discard(previous.id)
-        except FileError:
-            pass  # já removido pela Lixeira
-        self.save_button.set_artifact(None)
 
     def copy(self) -> None:
         QGuiApplication.clipboard().setText(self.text.toPlainText())
@@ -358,9 +345,13 @@ class OcrPage(ToolPage):
     def shutdown(self) -> None:
         self._cancel.set()
         self._timer.stop()
+        self.improve.shutdown()
 
 
 if __name__ == "__main__":
     from featherbox_kit.qt.host import StandaloneContext, run_page
 
-    raise SystemExit(run_page(OcrPage, StandaloneContext("ocr"), title="Extrator de texto (OCR)"))
+    from .cli import deepseek_client
+
+    context = StandaloneContext("ocr", ai=deepseek_client())
+    raise SystemExit(run_page(OcrPage, context, title="Extrator de texto (OCR)"))
