@@ -5,5 +5,5 @@ category = "Dev"
 icon = "shield"
 entry = "ui:JwtPage"
 order = 45
-keywords = ["jwt", "token", "bearer", "claims", "assinatura", "expiração"]
+keywords = ["jwt", "token", "bearer", "claims", "assinatura", "expiração", "ver conteúdo", "decodificar", "validade"]
 output_types = ["texto"]
