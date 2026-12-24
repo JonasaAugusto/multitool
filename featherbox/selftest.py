@@ -315,6 +315,81 @@ def _dev_and_utilities(work: Path) -> str:
     return f"JWT RS256, JSON para 3 formatos, {len(prices.models())} preços, disco e tarja"
 
 
+def _media(work: Path) -> str:
+    import numpy as np
+    import rapidocr
+
+    from featherbox.tools.ampliar_imagem import tiles
+    from featherbox.tools.queimar_legenda import logic as subtitle
+    from featherbox.tools.reduzir_ruido import dsp
+    from featherbox_kit import inference
+
+    def network(block):  # no lugar do modelo: repete cada ponto
+        return block.repeat(tiles.SCALE, axis=2).repeat(tiles.SCALE, axis=3)
+
+    picture = np.arange(90 * 70 * 3, dtype=np.uint8).reshape(70, 90, 3)
+    big = tiles.upscale(picture, network, 4, tile=48, overlap=8)
+    assert np.array_equal(big, picture.repeat(4, axis=0).repeat(4, axis=1)), "emenda na ampliação"
+
+    # Um passo que devolve o quadro recebido, com o atraso que o modelo teria.
+    sound = np.sin(np.arange(2 * dsp.RATE) / 20).astype(np.float32) / 2
+    waiting = [np.zeros((1, 1, dsp.BINS, 2), np.float32)] * (dsp.DELAY // dsp.HOP)
+    position, treated = 0, []
+
+    def read(count: int):
+        nonlocal position
+        position += count
+        return sound[position - count : position]
+
+    def step(frame, state):
+        waiting.append(frame.copy())
+        return waiting.pop(0), state
+
+    dsp.enhance(read, treated.append, sound.size, step, np.zeros(1), lambda _fraction: None)
+    difference = np.abs(np.concatenate(treated) - sound)[dsp.WINDOW : -dsp.WINDOW].max()
+    assert difference < 1e-3, f"o som mudou de lugar ou de forma: {difference}"
+
+    text = work / "legenda.srt"
+    text.write_bytes("1\n00:00:00,000 --> 00:00:01,000\nAção e coração\n".encode("cp1252"))
+    lines = subtitle.read_subtitle(text)
+    assert "Ação e coração" in lines.text, "acentos da legenda antiga"
+    fonts = Path(subtitle.__file__).with_name("fontes")  # precisam ter ido para o executável
+    assert (fonts / "NotoSans-Regular.ttf").stat().st_size == 621_572, "fonte da legenda"
+    assert "SIL Open Font License" in (fonts / "OFL.txt").read_text("utf-8"), "licença da fonte"
+
+    # Só prova que o modelo abre do jeito que as duas ferramentas abrem os seus.
+    model = min(
+        Path(rapidocr.__file__).parent.rglob("*.onnx"), key=lambda file: file.stat().st_size
+    )
+    assert inference.open_session(model, threads=1).get_inputs(), "sessão do ONNX Runtime"
+    return f"ampliação e som com redes falsas, legenda, fonte e modelo; {_video(work, lines)}"
+
+
+def _video(work: Path, lines) -> str:
+    from featherbox.tools.cortar_video import logic as cutter
+    from featherbox.tools.queimar_legenda import logic as subtitle
+    from featherbox_kit import media
+
+    try:
+        tools = media.find_tools()
+    except media.MediaError:
+        return "corte e queima pulados: sem ffmpeg"
+    source, piece, burned = work / "video.mp4", work / "corte.mp4", work / "legendado.mp4"
+    made = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=3", "-g", "10", "-pix_fmt", "yuv420p"]
+    media.run(tools, [*made, str(source)])
+    opened = cutter.open_source(source, tools=tools)
+    cutter.cut(opened, cutter.plan(opened, 1, 2), piece, tools=tools)
+    length = media.probe(tools, piece).duration
+    assert 0.8 <= length <= 1.2, f"o corte saiu com {length} s"
+    try:
+        subtitle.check_support(tools)
+    except subtitle.BurnError:
+        return "1 s cortado; queima pulada: ffmpeg sem libass"
+    subtitle.burn(source, lines, subtitle.Style(), burned, work, tools=tools)
+    assert media.probe(tools, burned).video, "vídeo legendado sem imagem"
+    return "1 s cortado e uma legenda queimada"
+
+
 def _transcription(work: Path) -> str:
     from featherbox.tools.transcricao import logic
     from featherbox_kit.transcription import runner
@@ -631,6 +706,7 @@ async def _steps(shell, out: Path, report: dict) -> None:
         ("imagens_e_documentos", local(images_and_documents)),
         ("seguranca", local(_security)),
         ("dev_e_utilitarios", local(_dev_and_utilities)),
+        ("midia", local(_media)),
         ("transcricao", local(_transcription)),
         ("youtube", local(_youtube)),
         ("busca_semantica", semantic),
