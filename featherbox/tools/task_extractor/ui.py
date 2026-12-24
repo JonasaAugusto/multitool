@@ -21,9 +21,10 @@ from PySide6.QtWidgets import (
 
 from featherbox_kit.ai import AIError, require_key
 from featherbox_kit.qt.ai_panel import AIPanel
-from featherbox_kit.qt.widgets import Card, SaveButton, StatusLabel, ToolPage, button, muted, row
+from featherbox_kit.qt.widgets import Card, SaveButton, StatusLabel, ToolPage, button, muted
+from featherbox_kit.qt.widgets import row as in_row
 
-from . import ics, logic
+from . import ics, logic, rows
 
 PRIVACY = (
     "A mensagem e a data de referência saem deste computador e vão para a API da DeepSeek só "
@@ -37,8 +38,10 @@ _CHECK = len(_FIELDS)
 class TaskExtractorPage(ToolPage):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(ctx, parent)
-        self._tasks: list[logic.Task] = []
+        self._rows: list[rows.Row] = []
+        self._shown: list[int] = []  # posição em _rows de cada linha da tabela
         self._request: logic.Request | None = None  # o que gerou a tabela
+        self._received: dict[int, logic.Reply] = {}  # as respostas que já estão nela
         self._sent: tuple[logic.Request, dict[int, logic.Reply]] | None = None
         self.body.addWidget(self._build_source())
         self.body.addWidget(self._build_result())
@@ -58,7 +61,7 @@ class TaskExtractorPage(ToolPage):
         self.reference.setAccessibleName("Data de referência")
         self.reference.setMaximumWidth(130)
         note = muted("Data de referência: “sexta” e “amanhã” são contados a partir dela.")
-        card.body.addLayout(row(self.reference, note))
+        card.body.addLayout(in_row(self.reference, note))
         self.ai = AIPanel(self.ctx, PRIVACY, "Extrair tarefas", maskable=True)
         self.ai.run_button.clicked.connect(self.extract)
         self.ai.cancel_button.clicked.connect(self._keep_received)
@@ -71,9 +74,9 @@ class TaskExtractorPage(ToolPage):
         card = Card("Tarefas")
         self.notice = StatusLabel()
         card.body.addWidget(self.notice)
-        self.resume_button = button("Pedir o que faltou (refaz a tabela)")
+        self.resume_button = button("Pedir o que faltou")
         self.resume_button.clicked.connect(self.resume)
-        card.body.addLayout(row(self.resume_button))
+        card.body.addLayout(in_row(self.resume_button))
         self.table = QTableWidget(0, len(_COLUMNS))
         self.table.setHorizontalHeaderLabels(_COLUMNS)
         self.table.setAccessibleName("Tarefas encontradas")
@@ -92,7 +95,7 @@ class TaskExtractorPage(ToolPage):
         self.checked_button = button("Já conferi esta tarefa")
         self.checked_button.clicked.connect(self.mark_checked)
         card.body.addWidget(self.source)
-        card.body.addLayout(row(self.checked_button))
+        card.body.addLayout(in_row(self.checked_button))
         self.help = muted("")
         self.questions = muted("")
         for label in (self.source, self.help, self.questions):
@@ -105,7 +108,7 @@ class TaskExtractorPage(ToolPage):
         self.format.setAccessibleName("Formato do arquivo")
         for value, label in ics.FORMATS.items():
             self.format.addItem(label, value)
-        self.format.currentIndexChanged.connect(lambda _: self._invalidate_file())
+        self.format.currentIndexChanged.connect(self._format_changed)
         self.export_button = button("Gerar arquivo", icon="file")
         self.export_button.clicked.connect(self.export_file)
         self.save_button = SaveButton(self.ctx)
@@ -113,8 +116,11 @@ class TaskExtractorPage(ToolPage):
             lambda path: self.status.show_message(f"Salvo em {path}", "ok")
         )
         card.body.addLayout(
-            row(self.copy_button, self.format, self.export_button, self.save_button)
+            in_row(self.copy_button, self.format, self.export_button, self.save_button)
         )
+        self.reimport_note = muted(ics.REIMPORT_NOTE)
+        self.reimport_note.hide()
+        card.body.addWidget(self.reimport_note)
         self.status = StatusLabel()
         card.body.addWidget(self.status)
         card.body.addWidget(muted(self.ctx.unsaved_note))
@@ -147,8 +153,8 @@ class TaskExtractorPage(ToolPage):
 
     def resume(self) -> None:
         """Mostra só as partes que ficaram sem resposta, para enviar de novo."""
-        if self._sent is not None:
-            self._propose(*self._sent)
+        if self._request is not None:
+            self._propose(self._request, self._received)
 
     def _propose(self, request: logic.Request, received: dict[int, logic.Reply]) -> None:
         model = self.ctx.ai_model
@@ -163,10 +169,9 @@ class TaskExtractorPage(ToolPage):
 
     def _done(self, extraction: logic.Extraction) -> None:
         self.ai.show_usage(extraction.usage, extraction.model)
-        self._request = self._sent[0]
-        self._show(extraction)
-        count = len(extraction.tasks)
-        doubts = sum(bool(task.issues) for task in extraction.tasks)
+        self._receive(extraction)
+        tasks = [self._rows[index].task for index in self._shown]
+        count, doubts = len(tasks), sum(bool(task.issues) for task in tasks)
         if extraction.missing:
             self.ai.status.show_message(f"Lista incompleta: {count} tarefa(s) até aqui.", "warn")
         elif not count:
@@ -181,27 +186,22 @@ class TaskExtractorPage(ToolPage):
     def _keep_received(self) -> None:
         """Cancelou no meio de um texto longo: as partes que já chegaram foram pagas."""
         if self._sent is not None and self._sent[1]:
-            self._request, received = self._sent
-            self._show(logic.collect(self._request, received))
+            self._receive(logic.collect(*self._sent))
+
+    def _receive(self, extraction: logic.Extraction) -> None:
+        """Mensagem nova troca a lista; o que faltava da mesma entra no meio do que já está nela."""
+        request, received = self._sent
+        self.table.setCurrentCell(-1, -1)  # grava a célula que estiver sendo editada
+        if request is self._request:
+            self._rows, extraction = rows.complete(self._rows, request, received, extraction.errors)
+        else:
+            self._rows = rows.start(extraction)
+        self._request, self._received = request, received
+        self._show(extraction)
 
     # -- tabela ----------------------------------------------------------------
     def _show(self, extraction: logic.Extraction) -> None:
-        self._tasks = list(extraction.tasks)
-        self.table.blockSignals(True)
-        self.table.setCurrentCell(-1, -1)
-        self.table.setRowCount(len(self._tasks))
-        for index in range(len(self._tasks)):
-            for column in range(len(_COLUMNS)):
-                item = QTableWidgetItem()
-                if column == 0:
-                    item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                    item.setCheckState(Qt.CheckState.Checked)
-                elif column == _CHECK:
-                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                self.table.setItem(index, column, item)
-            self._fill(index)
-        self.table.blockSignals(False)
-        self.table.resizeRowsToContents()
+        self._fill_table()
         self.notice.show_message("\n".join(extraction.warnings), "warn")
         self.notice.setVisible(bool(extraction.warnings))
         self.resume_button.setVisible(bool(extraction.missing))
@@ -212,50 +212,75 @@ class TaskExtractorPage(ToolPage):
         if self._request is not None:
             help_text += f"\nData de referência dos prazos: {logic.day(self._request.today)}."
         self.help.setText(help_text)
-        for widget in (self.copy_button, self.export_button):
-            widget.setEnabled(bool(self._tasks))
         self.status.clear()
+
+    def _fill_table(self) -> None:
+        self._shown = [index for index, row in enumerate(self._rows) if not row.deleted]
+        self.table.blockSignals(True)
+        self.table.setCurrentCell(-1, -1)
+        self.table.setRowCount(len(self._shown))
+        for line, index in enumerate(self._shown):
+            for column in range(len(_COLUMNS)):
+                item = QTableWidgetItem()
+                if column == 0:
+                    item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    checked = self._rows[index].checked
+                    item.setCheckState(
+                        Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+                    )
+                elif column == _CHECK:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.table.setItem(line, column, item)
+            self._fill(line)
+        self.table.blockSignals(False)
+        self.table.resizeRowsToContents()
+        for widget in (self.copy_button, self.export_button):
+            widget.setEnabled(bool(self._shown))
         self._show_source()
         self._invalidate_file()
 
-    def _fill(self, index: int) -> None:
-        task = self._tasks[index]
+    def _fill(self, line: int) -> None:
+        task = self._rows[self._shown[line]].task
         values = [getattr(task, name) for name in _FIELDS]
         for column, value in enumerate((*values, "; ".join(task.issues))):
-            item = self.table.item(index, column)
+            item = self.table.item(line, column)
             item.setText(value)
             item.setToolTip(value)
 
     def _edited(self, item: QTableWidgetItem) -> None:
-        index, column = item.row(), item.column()
+        line, column = item.row(), item.column()
         if column < len(_FIELDS) and self._request is not None:
-            task = self._tasks[index]
-            changed = logic.edit(task, _FIELDS[column], item.text(), self._request.today)
-            self._replace(index, changed)
+            row = self._rows[self._shown[line]]
+            task = logic.edit(row.task, _FIELDS[column], item.text(), self._request.today)
+            checked = self.table.item(line, 0).checkState() == Qt.CheckState.Checked
+            self._replace(line, replace(row, task=task, checked=checked))
         self._invalidate_file()
 
-    def _replace(self, index: int, task: logic.Task) -> None:
-        self._tasks[index] = task
+    def _replace(self, line: int, row: rows.Row) -> None:
+        self._rows[self._shown[line]] = row
         self.table.blockSignals(True)
-        self._fill(index)
+        self._fill(line)
         self.table.blockSignals(False)
-        self.table.resizeRowToContents(index)
+        self.table.resizeRowToContents(line)
         self._show_source()
 
+    def _selected(self) -> rows.Row | None:
+        line = self.table.currentRow()
+        return self._rows[self._shown[line]] if 0 <= line < len(self._shown) else None
+
     def mark_checked(self) -> None:
-        index = self.table.currentRow()
-        if index >= 0:
-            self._replace(index, replace(self._tasks[index], issues=()))
+        if row := self._selected():
+            self._replace(self.table.currentRow(), replace(row, task=logic.confirm(row.task)))
             self._invalidate_file()
 
     def _show_source(self) -> None:
         """Mostra e destaca o trecho da tarefa selecionada, se a mensagem ainda for a mesma."""
-        index = self.table.currentRow()
-        task = self._tasks[index] if 0 <= index < len(self._tasks) else None
+        selected = self._selected()
+        task = selected.task if selected else None
         self.checked_button.setEnabled(bool(task and task.issues))
         self.text.setExtraSelections([])
         if task is None:
-            text = "Selecione uma tarefa para ver de onde ela saiu." if self._tasks else ""
+            text = "Selecione uma tarefa para ver de onde ela saiu." if self._shown else ""
         elif task.source:
             text = f"Trecho da mensagem: “{task.source}”"
         else:
@@ -264,7 +289,7 @@ class TaskExtractorPage(ToolPage):
             text += f"\nConferir: {'; '.join(task.issues)}."
         self.source.setText(text)
         self.source.setVisible(bool(text))
-        self.checked_button.setVisible(bool(self._tasks))
+        self.checked_button.setVisible(bool(self._shown))
         message = self.text.toPlainText()
         if task and task.span and self._request and message == self._request.text:
             self._highlight(message, *task.span)
@@ -288,12 +313,7 @@ class TaskExtractorPage(ToolPage):
 
     def selected_tasks(self) -> list[logic.Task]:
         """Tarefas marcadas, já com as edições feitas na tabela."""
-        checked = Qt.CheckState.Checked
-        return [
-            task
-            for index, task in enumerate(self._tasks)
-            if self.table.item(index, 0).checkState() == checked
-        ]
+        return [row.task for row in self._rows if row.checked and not row.deleted]
 
     # -- saída -----------------------------------------------------------------
     def copy(self) -> None:
@@ -322,6 +342,10 @@ class TaskExtractorPage(ToolPage):
         if fmt == "ics":
             message += f" {ics.report(tasks, left_out)}"
         self.status.show_message(message, "warn" if left_out else "")
+
+    def _format_changed(self) -> None:
+        self.reimport_note.setVisible(self.format.currentData() == "ics")
+        self._invalidate_file()
 
     def _invalidate_file(self) -> None:
         """O arquivo gerado antes não reflete mais a tela."""

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import csv
 import functools
+import hashlib
 import io
 import json
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date
@@ -90,6 +92,9 @@ class Task:
     source: str = ""  # trecho da mensagem, só se foi mesmo encontrado nela
     issues: tuple[str, ...] = ()  # o que conferir, em português
     span: tuple[int, int] | None = None  # onde o trecho está na mensagem
+    uid: str = ""  # identidade no calendário: não muda quando a tarefa é editada
+    origins: tuple[tuple[int, int], ...] = ()  # parte da mensagem e posição na resposta
+    revision: int = 0  # quantas vezes mudou desde que veio da IA
 
 
 @dataclass(frozen=True)
@@ -99,6 +104,7 @@ class Extraction:
     usage: Usage = Usage()
     warnings: tuple[str, ...] = ()
     model: str = ""  # o informado pelo serviço, para o custo
+    errors: Mapping[int, str] = field(default_factory=dict)  # por que cada parte faltou
     missing: tuple[int, ...] = ()  # partes do texto sem resposta; as tarefas delas não estão aqui
 
 
@@ -349,29 +355,45 @@ def parse_extraction(data: Any, text: str, today: date | None = None) -> Extract
 
     Nenhuma tarefa some calada: a que tem problema fica marcada, e a que não coube é contada.
     """
-    return _limited(_parse(data, text, today or date.today()))
+    today = today or date.today()
+    return _limited(_parse(data, text, today, _seed(text, today)))
+
+
+def _seed(text: str, today: date) -> str:
+    """Outra mensagem ou outra data: outras tarefas, mesmo com o título igual."""
+    return hashlib.sha256(f"{today}\n{text}".encode("utf-8", "replace")).hexdigest()
+
+
+def _new_uid(seed: str, task: Task, used: Counter[str]) -> str:
+    key = repr((seed, task.title, task.source, task.span))
+    used[key] += 1
+    return hashlib.sha256(f"{used[key]}{key}".encode("utf-8", "replace")).hexdigest()[:32]
+
+
+def over_limit(extra: int) -> str:
+    count = _counted(extra, "tarefa ficou", "tarefas ficaram")
+    return f"A lista mostra só {MAX_TASKS} tarefas; {count} de fora."
 
 
 def _limited(extraction: Extraction) -> Extraction:
     extra = len(extraction.tasks) - MAX_TASKS
     if extra <= 0:
         return extraction
-    count = _counted(extra, "tarefa ficou", "tarefas ficaram")
-    warning = f"A lista mostra as {MAX_TASKS} primeiras; {count} de fora."
     return replace(
         extraction,
         tasks=extraction.tasks[:MAX_TASKS],
-        warnings=(*extraction.warnings, warning),
+        warnings=(*extraction.warnings, over_limit(extra)),
     )
 
 
-def _parse(data: Any, text: str, today: date, start: int = 0) -> Extraction:
+def _parse(data: Any, text: str, today: date, seed: str, start: int = 0) -> Extraction:
     if not isinstance(data, dict) or not isinstance(data.get("tarefas"), list):
         raise TaskError(BAD_REPLY)
     items = data["tarefas"]
     finder = _Finder(text)
     tasks = []
     used: dict[tuple[str, str], int] = {}  # a mesma tarefa pedida duas vezes: dois lugares
+    uids: Counter[str] = Counter()
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -382,7 +404,7 @@ def _parse(data: Any, text: str, today: date, start: int = 0) -> Extraction:
         task = _with_computed_due(_with_source(task, quote, span, text), today)
         if span:
             task = replace(task, span=(span[0] + start, span[1] + start))
-        tasks.append(task)
+        tasks.append(replace(task, uid=_new_uid(seed, task, uids)))
     warnings = []
     if unread := [_clean(item)[:80] for item in items if not isinstance(item, dict)]:
         count = _counted(len(unread), "item da resposta veio", "itens da resposta vieram")
@@ -445,6 +467,7 @@ def _joined(one: Task, other: Task) -> Task:
         owner=best.owner or rest.owner,
         details=details,
         issues=tuple(issues),
+        origins=(*one.origins, *other.origins),
     )
 
 
@@ -468,7 +491,13 @@ def edit(task: Task, name: str, value: str, today: date) -> Task:
     elif name == "due":
         issue = check_due(value, today)
     kept = [item for item in task.issues if not _is_about(item, name)]
-    return replace(task, **{name: value}, issues=(*kept, *filter(None, [issue])))
+    issues = (*kept, *filter(None, [issue]))
+    return replace(task, **{name: value}, issues=issues, revision=task.revision + 1)
+
+
+def confirm(task: Task) -> Task:
+    """A tarefa que o usuário conferiu: os avisos saem."""
+    return replace(task, issues=(), revision=task.revision + 1) if task.issues else task
 
 
 def day(value: date) -> str:
@@ -583,11 +612,22 @@ def collect(
     request: Request, replies: Mapping[int, Reply], errors: Mapping[int, str] | None = None
 ) -> Extraction:
     """A lista com as partes que já têm resposta; as outras viram aviso e ``missing``."""
-    found = [
-        _parse(replies[index].data, part.text, request.today, part.start)
-        for index, part in enumerate(request.parts)
-        if index in replies
-    ]
+    return _limited(gather(request, replies, errors))
+
+
+def gather(
+    request: Request, replies: Mapping[int, Reply], errors: Mapping[int, str] | None = None
+) -> Extraction:
+    """``collect`` sem o limite de tarefas."""
+    seed = _seed(request.text, request.today)
+    found = []
+    for index, part in enumerate(request.parts):
+        if index not in replies:
+            found.append(Extraction())  # as partes em volta de uma que falta não são vizinhas
+            continue
+        read = _parse(replies[index].data, part.text, request.today, f"{seed}{index}", part.start)
+        tasks = [replace(task, origins=((index, n),)) for n, task in enumerate(read.tasks)]
+        found.append(replace(read, tasks=tasks))
     missing = tuple(index for index in range(len(request.parts)) if index not in replies)
     warnings = []
     for index in missing:
@@ -599,13 +639,12 @@ def collect(
         )
     warnings += [warning for extraction in found for warning in extraction.warnings]
     questions = [question for extraction in found for question in extraction.questions]
-    return _limited(
-        Extraction(
-            _merge([extraction.tasks for extraction in found]),
-            list(dict.fromkeys(questions)),
-            warnings=tuple(warnings),
-            missing=missing,
-        )
+    return Extraction(
+        _merge([extraction.tasks for extraction in found]),
+        list(dict.fromkeys(questions)),
+        warnings=tuple(warnings),
+        errors=dict(errors or {}),
+        missing=missing,
     )
 
 

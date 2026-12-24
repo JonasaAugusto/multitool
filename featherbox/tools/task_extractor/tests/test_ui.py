@@ -3,6 +3,7 @@ import json
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QLineEdit
 
 from featherbox.ui import dialogs
 
@@ -183,6 +184,25 @@ def test_calendar_file_has_only_the_tasks_with_a_date(five, monkeypatch, tmp_pat
     assert "Marque ao menos uma" in five.status.text()
 
 
+def test_calendar_identity_survives_edits_on_the_screen(five):
+    five.apply_params({"formato": "ics"})
+    assert "Nem todo calendário atualiza" in five.reimport_note.text()
+    assert not five.reimport_note.isHidden()
+
+    def events():
+        five.export_file()
+        return read(five.save_button.artifact.path.read_bytes())
+
+    before = events()
+    five.table.item(0, 0).setText("Outro título")
+    five.table.item(0, 1).setText("alta")
+    five.table.item(0, 2).setText("08/01/2090")
+    after = events()
+    assert [event["UID"] for event in after] == [event["UID"] for event in before]
+    assert after[0]["DTSTART;VALUE=DATE"] == "20900108" and int(after[0]["SEQUENCE"]) == 3
+    assert after[1]["SEQUENCE"] == "0"
+
+
 def test_long_text_with_a_cut_part_can_be_completed(loop, make_page, monkeypatch):
     page = make_page()
     page.text.setPlainText(long_text(400, "\n"))
@@ -200,6 +220,50 @@ def test_long_text_with_a_cut_part_can_be_completed(loop, make_page, monkeypatch
     assert len(client.bodies) == count + 1 and client.bodies[-1] in shown
     assert page.table.rowCount() == 400
     assert page.notice.isHidden() and page.resume_button.isHidden()
+
+
+def test_missing_part_keeps_what_the_person_did(loop, make_page, monkeypatch):
+    page = make_page()
+    page.show()
+    page.text.setPlainText(long_text(400, "\n"))
+    client = Reader(broken=[2])
+    monkeypatch.setattr(type(page.ctx), "ai", property(lambda self: client))
+    send(loop, page)
+    before = page.table.rowCount()
+    last = before - 1
+    page.table.item(0, 0).setText("Meu título")
+    page.table.item(1, 0).setCheckState(Qt.CheckState.Unchecked)
+    page.table.item(2, 2).setText("sexta")
+    page.table.setCurrentCell(2, 0)
+    page.checked_button.click()
+    page.resume_button.click()
+    task = page.ai.send_now()
+    page.table.setCurrentCell(last, 3)  # ainda digitando quando a resposta chega
+    page.table.editItem(page.table.item(last, 3))
+    page.table.viewport().findChild(QLineEdit).setText("Bia")
+    loop.run_until_complete(asyncio.wait([task]))
+    assert page.table.rowCount() == 400 and page.resume_button.isHidden()
+    assert page.table.item(0, 0).text() == "Meu título"
+    assert page.table.item(1, 0).checkState() == Qt.CheckState.Unchecked
+    assert page.table.item(2, 2).text() == "sexta" and page.table.item(2, CHECK).text() == ""
+    assert page.table.item(399, 3).text() == "Bia"
+    assert len(page.selected_tasks()) == 399
+
+
+def test_missing_part_is_asked_for_the_message_of_the_table(loop, make_page, monkeypatch):
+    page = make_page()
+    page.text.setPlainText(long_text(400, "\n"))
+    client = Reader(broken=[2])
+    monkeypatch.setattr(type(page.ctx), "ai", property(lambda self: client))
+    send(loop, page)
+    count = len(client.bodies)
+    client.broken = {count + 1}
+    page.text.setPlainText("Tarefa 9: outra mensagem.")
+    send(loop, page)  # falhou: a tabela continua sendo a da primeira
+    page.resume_button.click()
+    assert "outra mensagem" not in page.ai.preview.toPlainText()
+    loop.run_until_complete(asyncio.wait([page.ai.send_now()]))
+    assert page.table.rowCount() == 400
 
 
 def test_cancelling_keeps_the_parts_already_received(loop, make_page, monkeypatch):
