@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -546,3 +546,13 @@ def test_offer_to_save_that_can_be_cancelled(unsaved, tmp_path, monkeypatch):
     assert len(errors) == 1 and not list(tmp_path.iterdir())
     unsaved.presses = ["Descartar"]
     assert unsaved.ask(can_cancel=True) == dialogs.DROPPED
+
+
+@pytest.mark.parametrize("show", [dialogs.info, dialogs.error, dialogs.confirm])
+def test_messages_show_the_text_as_it_is(qtbot, monkeypatch, show):
+    marked, seen = "Ana <b>negrito</b> & fim", []
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: seen.append(box))
+    for name in ("information", "warning"):
+        monkeypatch.setattr(QMessageBox, name, lambda *a: pytest.fail("adivinharia o formato"))
+    show(None, "Título", marked)
+    assert seen[0].text() == marked and seen[0].textFormat() == Qt.TextFormat.PlainText

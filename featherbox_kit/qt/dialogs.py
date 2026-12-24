@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QStandardPaths
+from PySide6.QtCore import QStandardPaths, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit, QMessageBox, QWidget
 
@@ -48,8 +48,18 @@ def ask_password(parent: QWidget | None, title: str, text: str) -> str:
     return value if accepted else ""
 
 
+def message_box(
+    icon: QMessageBox.Icon, title: str, text: str, parent: QWidget | None
+) -> QMessageBox:
+    """Caixa de mensagem que mostra ``text`` como é: o Qt adivinharia se ele é HTML."""
+    box = QMessageBox(icon, title, "", parent=parent)
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    box.setText(text)
+    return box
+
+
 def confirm(parent: QWidget | None, title: str, text: str, action: str = "Confirmar") -> bool:
-    box = QMessageBox(QMessageBox.Icon.Question, title, text, parent=parent)
+    box = message_box(QMessageBox.Icon.Question, title, text, parent)
     accept = box.addButton(action, QMessageBox.ButtonRole.AcceptRole)
     box.setDefaultButton(box.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole))
     box.exec()
@@ -73,7 +83,7 @@ def offer_to_save(
     if not can_cancel and QGuiApplication.instance().isSavingSession():
         return DROPPED
     while True:
-        box = QMessageBox(QMessageBox.Icon.Warning, title, text, parent=parent)
+        box = message_box(QMessageBox.Icon.Warning, title, text, parent)
         save = box.addButton("Salvar", QMessageBox.ButtonRole.AcceptRole)
         drop = box.addButton("Descartar", QMessageBox.ButtonRole.DestructiveRole)
         box.setDefaultButton(save)
@@ -105,8 +115,8 @@ def save_content(parent: QWidget | None, name: str, content: str | bytes) -> Pat
 
 
 def info(parent: QWidget | None, title: str, text: str) -> None:
-    QMessageBox.information(parent, title, text)
+    message_box(QMessageBox.Icon.Information, title, text, parent).exec()
 
 
 def error(parent: QWidget | None, title: str, text: str) -> None:
-    QMessageBox.warning(parent, title, text)
+    message_box(QMessageBox.Icon.Warning, title, text, parent).exec()
