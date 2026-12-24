@@ -1,15 +1,16 @@
 import io
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from featherbox_kit.ai import Usage
+from featherbox_kit.ai import ChatResult, Usage
 
 from .. import cli, logic
-from .test_logic import CODE, REPLY, ChatOnly
+from .test_logic import CODE, REPLY, SECRET, Blocks, ChatOnly, long_code
 
 REPORT = logic.render(logic.parse(REPLY, tuple(CODE.split("\n")))) + "\n"
 PACKAGE = cli.__name__.rpartition(".")[0]
@@ -54,7 +55,7 @@ def test_lines_without_explanation_are_reported(source, capsys):
     reply = {"linhas": [{"inicio": 1, "explicacao": "Define x."}]}
     assert cli.main([source], ChatOnly(json.dumps(reply))) == 0
     out, err = capsys.readouterr()
-    assert "(sem explicação)" in out and "2 linha(s) sem explicação" in err
+    assert "(sem explicação)" in out and "2 linhas sem explicação: 3 a 4." in err
 
 
 def test_existing_file_is_refused_before_sending(source, client, tmp_path, capsys):
@@ -99,3 +100,48 @@ def test_help_warns_about_sending(capsys):
     assert stop.value.code == 0
     text = " ".join(capsys.readouterr().out.split())
     assert "enviados à DeepSeek" in text and "DEEPSEEK_API_KEY" in text
+
+
+@pytest.mark.parametrize("extra", [[], ["--pergunta", "O que faz?"]])
+def test_preview_equals_what_is_sent_and_needs_no_key(tmp_path, capsysbinary, extra):
+    file = tmp_path / "longo.py"
+    file.write_text(f'token = "{SECRET}"\n' + long_code(), encoding="utf-8")
+    assert cli.main([str(file), "--ver-envio", *extra]) == 0
+    out, err = capsysbinary.readouterr()
+    client = Blocks() if not extra else ChatOnly('{"resposta": "Nada.", "linhas": [1]}')
+    assert cli.main([str(file), *extra], client) == 0
+    sent = client.sent if not extra else [client.calls[0][0]]
+    texts = [messages[1]["content"] for messages in sent]
+    if len(texts) > 1:
+        texts = [f"--- Pedido {n} de {len(texts)} ---\n{t}" for n, t in enumerate(texts, 1)]
+
+    def fixed(text):  # os códigos dos marcadores são sorteados a cada execução
+        return re.sub(r"-[0-9a-f]{4,16}(?=[->])", "-0", text)
+
+    assert fixed(out.decode()) == fixed("\n\n".join(texts)) and SECRET.encode() not in out
+    notice = err.decode()
+    assert "nada foi enviado" in notice and "Mascarados: CHAVE 1." in notice
+
+
+def test_failed_block_is_an_error_but_keeps_the_rest(tmp_path, capsys):
+    file = tmp_path / "longo.py"
+    file.write_text(long_code(), encoding="utf-8")
+    client = Blocks({2: ChatResult("{}", "m", "length", Usage(1, 1, 2))})
+    assert cli.main([str(file)], client) == 1
+    out, err = capsys.readouterr()
+    assert "nota 420" in out and "Pedido 2 de 3" in err
+    assert "Linhas 151 a 300 sem resposta" in err and "explicação incompleta" in err
+
+
+def test_question_only(source, capsys):
+    client = ChatOnly('{"resposta": "Imprime.", "linhas": [4, 99]}', Usage(10, 5, 15))
+    assert cli.main([source, "--pergunta", "O que faz?", "--uso"], client) == 0
+    out, err = capsys.readouterr()
+    assert len(client.calls) == 1 and "Imprime." in out and "4 |     print(x)" in out
+    assert "LINHA A LINHA" not in out and "não existem: 99" in err
+    assert "código inteiro (4 linhas" in err and "total 15" in err
+
+
+def test_empty_question_sends_nothing(source, client, capsys):
+    assert cli.main([source, "--pergunta", " "], client) == 1
+    assert "Escreva a pergunta" in capsys.readouterr().err and not client.calls
