@@ -833,3 +833,291 @@ def _git(scan: _Scan, call: _Call) -> None:
             scan.medium("Muda arquivos, ramos ou o histórico de um repositório Git.")
     elif action not in _GIT_READ and not lost:
         scan.unknown()
+
+
+# -- baixar e executar --------------------------------------------------------
+_POWERSHELL_ALIASES.update(
+    iex="invoke-expression",
+    irm="invoke-restmethod",
+    iwr="invoke-webrequest",
+    curl="invoke-webrequest",
+    wget="invoke-webrequest",
+    icm="invoke-command",
+    saps="start-process",
+    start="start-process",
+    sal="set-alias",
+    nal="set-alias",
+    foreach="foreach-object",
+)
+_POWERSHELL_ALIASES["%"] = "foreach-object"
+_POWERSHELL_ALIASES["new-alias"] = "set-alias"
+_EXECUTES_WEB = "Executa código que pode vir da internet ou de outro arquivo."
+_RENAMES = "Dá outro nome a um comando."
+_DOWNLOADS = "Baixa conteúdo da internet por código."
+_INSTALLS = "Instala, atualiza ou remove programas ou bibliotecas."
+_HIGH["invoke-expression"] = _HIGH["eval"] = _HIDDEN
+_HIGH["set-alias"] = _HIGH["alias"] = _HIGH["doskey"] = _RENAMES
+_HIGH.update(
+    dict.fromkeys(
+        "mshta regsvr32 rundll32 wscript cscript installutil regasm regsvcs cmstp hh msbuild "
+        "bitsadmin start-bitstransfer msiexec add-type invoke-cimmethod invoke-wmimethod "
+        "odbcconf pcalua psexec psexec64 paexec forfiles".split(),
+        _EXECUTES_WEB,
+    )
+)
+_METHODS.update(
+    dict.fromkeys(
+        "invoke invokescript invokecommand invokeverb invokemember begininvoke start create "
+        "createinstance load loadfrom loadfile shellexecute exec run addscript newscriptblock "
+        "gettypefromprogid frombase64string tochararray".split(),
+        _HIDDEN,
+    )
+)
+_METHODS.update(
+    dict.fromkeys(
+        "downloadstring downloadfile downloaddata openread getstringasync "
+        "getbytearrayasync".split(),
+        _DOWNLOADS,
+    )
+)
+_PATTERNS += [
+    (re.compile(r"frombase64string|\binvoke-expression\b|\bbase64\s+(?:-d|--d|-di)"), _HIDDEN),
+    (re.compile(r"\b(?:function|alias):"), _RENAMES),
+    (re.compile(r"\bdownload(?:string|file|data)\b"), _DOWNLOADS),
+]
+_INTERPRETERS = "python python3 py pythonw node perl ruby php deno bun".split()
+_EMBEDDED_CODE = re.compile(
+    r"rmtree|os\.(?:remove|unlink|system|popen)|subprocess|child_process|\bexec\b|\beval\b"
+    r"|base64|unlink|rmsync|rmdir|__import__|urlopen"
+)
+_POWERSHELL_FLAGS = ("nologo", "noprofile", "noninteractive", "noexit", "sta", "mta", "help", "?")
+
+
+def _from_pipe(scan: _Scan, call: _Call) -> None:
+    if call.command.previous is not None:
+        scan.high("Executa como código o que o comando anterior produzir.")
+
+
+@_rule("powershell", "pwsh")
+def _powershell(scan: _Scan, call: _Call) -> None:
+    _from_pipe(scan, call)
+    index, args = 0, call.args
+    while index < len(args) and not args[index].dynamic:
+        text = args[index].lower.translate(_POWERSHELL_LOOKALIKES)
+        if text[:1] not in ("-", "/"):
+            break
+        name = text.lstrip("-/").partition(":")[0]
+        index += 1
+        if not name:
+            scan.high(_EXECUTES_WEB)  # "-": lê o código da entrada
+        elif name == "ec" or "encodedcommand".startswith(name) or name.startswith("encodeda"):
+            scan.high(_HIDDEN)
+            return
+        elif "command".startswith(name) or name in ("cwa", "commandwithargs"):
+            break
+        elif "file".startswith(name):
+            scan.unknown()
+            scan.ran_file = True
+            return
+        elif name == "ep" or "executionpolicy".startswith(name):
+            if index < len(args) and args[index].lower in ("bypass", "unrestricted"):
+                scan.medium("Ignora a política de execução de scripts do PowerShell.")
+            index += 1
+        elif name != "wd" and "windowstyle".startswith(name):
+            value = args[index].lower if index < len(args) else ""
+            if value and ("hidden".startswith(value) or value == "1"):
+                scan.high("Abre um terminal escondido.")
+            index += 1
+        elif name in ("version", "v", "inputformat", "outputformat", "if", "of", "wd"):
+            index += 1
+        elif not any(option.startswith(name) for option in _POWERSHELL_FLAGS):
+            scan.unknown()
+    if index < len(args):
+        scan.shell(call, "powershell", args[index:])
+
+
+@_rule("cmd")
+def _cmd(scan: _Scan, call: _Call) -> None:
+    _from_pipe(scan, call)
+    for index, word in enumerate(call.args):
+        if word.dynamic and word.text[:1] in ("%", "!", "$", "("):
+            scan.high(_HIDDEN)
+            return
+        option = re.match(r"(?:/[a-z](?::\w+)?)*/[ckr](.*)", word.text, re.IGNORECASE | re.DOTALL)
+        if option:  # o comando pode vir colado: /crd
+            glued = [_Word(option[1], word.dynamic)] if option[1] else []
+            scan.shell(call, "cmd", glued + call.args[index + 1 :])
+            return
+
+
+@_rule("bash", "sh", "zsh", "dash", "ksh", "ash", "wsl")
+def _bash(scan: _Scan, call: _Call) -> None:
+    _from_pipe(scan, call)
+    index, args = 0, call.args
+    while index < len(args) and args[index].text[:1] == "-":
+        option = args[index].text
+        index += 1
+        if option in ("--version", "--help"):
+            return
+        if call.name != "wsl":
+            if re.fullmatch(r"-[a-z]*c[a-z]*", option):
+                scan.shell(call, "bash", args[index:])
+                return
+        elif option in ("--unregister", "--uninstall"):
+            scan.high("Apaga um sistema Linux instalado, com todos os arquivos dele.")
+            return
+        elif option in ("-l", "--list", "-v", "--status"):
+            return
+        elif option in ("-e", "--exec", "--"):
+            break
+        elif option in ("-d", "-u", "--distribution", "--user", "--cd", "--shell-type"):
+            index += 1
+        else:
+            scan.unknown()
+    if index >= len(args):
+        return
+    if call.name == "wsl":
+        scan.shell(call, "bash", args[index:])
+        return
+    scan.unknown()  # um arquivo de script: o conteúdo não está aqui
+    scan.ran_file = True
+    if args[index].dynamic:
+        scan.high(_HIDDEN)
+
+
+@_rule(*_INTERPRETERS)
+def _interpreter(scan: _Scan, call: _Call) -> None:
+    _from_pipe(scan, call)
+    if call.args and all(w.lower in ("--version", "-v", "-vv", "--help") for w in call.args):
+        return
+    scan.unknown()
+    scan.ran_file = True
+    if _EMBEDDED_CODE.search(call.text):
+        scan.high("Executa código embutido que apaga arquivos, abre programas ou se disfarça.")
+    if re.search(r"-m\s*(?:pip|ensurepip)\b.*\b(?:un)?install\b", call.text):
+        scan.medium(_INSTALLS)
+
+
+def _started_program(scan: _Scan, call: _Call, args: list[_Word]) -> list[_Word]:
+    """O programa e os argumentos dele, sem as opções do próprio start ou Start-Process."""
+    plain = ("-filepath", "-argumentlist", "-args", "-wait", "-nonewwindow", "-passthru")
+    valued = ("-verb", "-windowstyle", "-workingdirectory")
+    powershell = call.name == "start-process"
+    kept: list[_Word] = []
+    skip = False
+    for word in args:
+        name = word.lower
+        if skip:
+            skip = False
+            if name == "hidden":
+                scan.high("Abre um programa escondido.")
+        elif not powershell and not kept and name[:1] == "/":
+            continue
+        elif powershell and len(name) > 1 and any(o.startswith(name) for o in (*plain, *valued)):
+            skip = any(option.startswith(name) for option in valued)
+        else:  # a lista de argumentos vem como 'a','b' ou como um texto só
+            parts = re.split(r"[,\s]+", word.text) if kept else [word.text]
+            kept += [_Word(part, word.dynamic) for part in parts if part]
+    return kept
+
+
+@_rule("start-process", "start", "runas", "sudo", "gsudo", "doas")
+def _start(scan: _Scan, call: _Call) -> None:
+    if call.name in ("runas", "sudo", "gsudo", "doas") or "runas" in call.text:
+        scan.medium("Pede permissão de administrador.")
+    args = call.args
+    if call.name == "start" and len(args) > 1 and args[0].quoted:
+        args = args[1:]  # o primeiro texto entre aspas é o título da janela
+    if call.name in ("start", "start-process", "runas"):
+        args = _started_program(scan, call, args)
+    while args and args[0].text[:1] == "-":
+        args = args[1:]
+    if not args:
+        return
+    if re.match(r"https?://", args[0].lower):
+        scan.medium("Abre um endereço da internet.")
+    elif args[0].dynamic and args[0].text[:1] in ("$", "(", "%", "!"):
+        scan.high(_HIDDEN)
+    else:
+        shell = "cmd" if call.shell == "powershell" else call.shell
+        scan.words(shell, args, call.command, call.depth)
+
+
+@_rule("call", "env", "nohup", "time", "command", "exec", "builtin", "nice", "winpty", "busybox")
+def _wrapper(scan: _Scan, call: _Call) -> None:
+    args = call.args
+    while args and (args[0].text[:1] == "-" or "=" in args[0].text):
+        args = args[1:]
+    if args and args[0].text[:1] != ":":  # call :rótulo fica no próprio texto
+        scan.words(call.shell, args, call.command, call.depth)
+
+
+@_rule("xargs")
+def _xargs(scan: _Scan, call: _Call) -> None:
+    args = call.args
+    while args and args[0].text[:1] == "-":
+        args = args[2:] if args[0].text in ("-I", "-n", "-P", "-L", "-d", "-s") else args[1:]
+    if args:
+        scan.words(call.shell, args, _Command(previous=call.command), call.depth)
+
+
+@_rule("foreach-object")
+def _foreach(scan: _Scan, call: _Call) -> None:
+    """``… | % Delete`` chama o método pelo nome."""
+    for word in call.args:
+        name = word.lower
+        if word.block or name[:1] == "-":
+            continue
+        if word.dynamic:
+            scan.high(_HIDDEN)
+        elif name in _METHODS:
+            scan.high(_METHODS[name])
+        else:
+            scan.unknown()
+
+
+@_rule("invoke-command")
+def _invoke_command(scan: _Scan, call: _Call) -> None:
+    if any(word.dynamic for word in call.args):
+        scan.high(_HIDDEN)
+    if call.abbreviates("computername", 2) or call.has("cn", "session", "hostname"):
+        scan.high("Executa comandos em outro computador.")
+
+
+@_rule("new-object")
+def _new_object(scan: _Scan, call: _Call) -> None:
+    risky = re.search(r"webclient|httpclient|process|scriptblock|sockets", call.text)
+    if risky or call.abbreviates("comobject", 3) or any(word.dynamic for word in call.args[:2]):
+        scan.high("Cria um objeto que pode abrir programas ou baixar arquivos.")
+    else:
+        scan.unknown()
+
+
+@_rule("certutil")
+def _certutil(scan: _Scan, call: _Call) -> None:
+    if call.has("urlcache", "decode", "decodehex", "verifyctl", "f", "addstore", "importpfx"):
+        scan.high("Baixa ou decodifica um arquivo, ou muda os certificados do Windows.")
+    elif not call.has("hashfile", "dump", "?"):
+        scan.unknown()
+
+
+@_rule("invoke-webrequest", "invoke-restmethod", "curl", "wget")
+def _download(scan: _Scan, call: _Call) -> None:
+    texts = [word.text for word in call.args]
+    letters = "".join(t[1:] for t in texts if re.fullmatch(r"-[A-Za-z]{1,4}", t))
+    saves = call.has("o", "output", "remote-name", "remote-name-all") or any(
+        len(option) > 1 and "outfile".startswith(option) for option in call.options
+    )
+    if call.name in ("curl", "wget"):
+        saves = saves or call.name == "wget" or "o" in letters.lower()
+    if call.has("d", "t", "f", "data", "form", "upload-file", "json", "post-file") or call.has(
+        "b", "body", "infile", "inf", "data-binary", "data-raw", "data-urlencode"
+    ):
+        scan.medium("Envia dados deste computador para a internet.")
+    if saves:
+        scan.downloaded = True
+        scan.medium("Baixa um arquivo da internet e o grava no computador.")
+        for word in call.values:
+            scan.write(word.lower)
+    if call.splatted or call.has("config") or "K" in letters:
+        scan.unknown()
