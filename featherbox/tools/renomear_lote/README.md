@@ -159,3 +159,7 @@ O CSV tem as colunas `nome_atual` e `nome_novo`, em UTF-8, separadas por vírgul
 
 Com `--pedir`, a chave vem da variável `DEEPSEEK_API_KEY`. A resposta da IA muda a cada vez; por isso,
 `--pedir` com `--aplicar` mostra a prévia e só renomeia se você digitar `sim`.
+
+Antes de enviar, o comando mostra no terminal as instruções e o texto exatos, já mascarados, e só envia se
+você responder `s`. Sem ninguém no terminal, como num script, nada sai sem `--sim`, que dispensa essa
+prévia e essa pergunta, mas não o `sim` antes de renomear.

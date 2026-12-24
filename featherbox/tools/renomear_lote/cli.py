@@ -14,7 +14,15 @@ from pathlib import Path
 
 from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
-from featherbox_kit.cli_ai import add_ai, add_preview, client_or_env, show_sending, show_usage
+from featherbox_kit.cli_ai import (
+    add_ai,
+    add_confirmation,
+    add_preview,
+    client_or_env,
+    confirm_sending,
+    show_sending,
+    show_usage,
+)
 from featherbox_kit.data import JsonData
 from featherbox_kit.files import same_file
 from featherbox_kit.outgoing import sending
@@ -73,6 +81,7 @@ def _parser() -> argparse.ArgumentParser:
         "sabe o que há dentro deles. Com --aplicar, a prévia aparece e é preciso digitar sim",
     )
     add_preview(parser)
+    add_confirmation(parser)
     add_ai(parser, "com --pedir, os nomes dos arquivos, sem a pasta e sem o conteúdo, e o pedido")
 
     group = parser.add_argument_group("desfazer e recuperar")
@@ -135,8 +144,8 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.so_possivel and not args.desfazer:
         parser.error("--so-possivel só vale com --desfazer")
     asked = args.pedir is not None
-    if (args.ver_envio or args.sem_mascara or args.modelo or args.uso) and not asked:
-        parser.error("--ver-envio, --sem-mascara, --modelo e --uso só valem com --pedir")
+    if (args.ver_envio or args.sem_mascara or args.modelo or args.uso or args.sim) and not asked:
+        parser.error("--ver-envio, --sem-mascara, --modelo, --uso e --sim só valem com --pedir")
     if args.ver_envio and args.aplicar:
         parser.error("--ver-envio só mostra; tire o --aplicar")
     if action:
@@ -302,10 +311,13 @@ def _rename(args: argparse.Namespace, client: AIClient | None) -> int:
         raise RenameError("Nenhum arquivo para renomear.")
     if args.pedir is not None:
         request = suggest.prepare(items, args.pedir, personal=not args.sem_mascara)
+        shown = sending(request.conversations, request.protected)
         if args.ver_envio:
-            show_sending(sending(request.conversations, request.protected))
+            show_sending(shown)
             return 0
-        preview = _ask(items, request, args, client_or_env(client))
+        ready = client_or_env(client)
+        confirm_sending(shown, yes=args.sim)
+        preview = _ask(items, request, args, ready)
     else:
         wanted = _from_csv(args.csv, items) if args.csv else rules.apply_rules(items, _rules(args))
         preview = plan.build(items, wanted, allow_extension=args.permitir_extensao)

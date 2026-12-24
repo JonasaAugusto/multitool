@@ -6,6 +6,8 @@ import sys
 
 import pytest
 
+from featherbox_kit import cli_ai
+
 from .. import apply, cli, journal, plan
 from .test_apply import before_step, born, preview, write
 from .test_suggest import FakeAI, renamed
@@ -270,7 +272,8 @@ def test_runs_as_a_module_without_the_app_or_qt(folder, tmp_path):
 
 
 def ask(ai, *args):
-    return cli.main([str(arg) for arg in args], client=ai)
+    """Como num script, com --sim. A pergunta antes do envio tem um teste próprio, no fim."""
+    return cli.main([*map(str, args), "--sim"], client=ai)
 
 
 def typing(monkeypatch, text):
@@ -343,6 +346,7 @@ def test_the_preview_needs_no_key_and_asking_does(folder, monkeypatch, capsys):
         ("--pedir", "x", "--ver-envio", "--aplicar"),
         ("--prefixo", "y", "--ver-envio"),
         ("--prefixo", "y", "--uso"),
+        ("--prefixo", "y", "--sim"),
     ],
 )
 def test_options_that_do_not_go_together(folder, args):
@@ -350,3 +354,18 @@ def test_options_that_do_not_go_together(folder, args):
     with pytest.raises(SystemExit) as caught:
         run(folder, *args)
     assert caught.value.code == 2
+
+
+@pytest.mark.parametrize("typed,sent", [("s\nsim\n", True), ("\n", False), (None, False)])
+def test_nothing_leaves_without_a_yes(folder, monkeypatch, capsys, typed, sent):
+    """``None``: ninguém no terminal, como num script sem --sim."""
+    write(folder, "ata 529.982.247-25.txt")
+    monkeypatch.setattr(cli_ai, "someone_is_there", lambda: typed is not None)
+    typing(monkeypatch, typed or "s\nsim\n")
+    ai = FakeAI(renamed(lambda name: f"novo {name}"))
+    done = cli.main([str(folder), "--pedir", "x", "--aplicar"], client=ai)
+    out, err = capsys.readouterr()
+    assert done == (0 if sent else 1) and len(ai.received) == sent == bool(out)
+    assert "529.982" not in err.partition("[s/N]")[0] and folder.name not in err
+    assert ("[s/N]" in err) == (typed is not None) and ("nada foi enviado" in err) != sent
+    assert (list(born(folder)) == ["novo ata 529.982.247-25.txt"]) == sent
