@@ -334,3 +334,39 @@ def test_unconfirmed_name_is_never_a_speaker():
     assert "Ana: eu mando" in request.parts[0].messages[-1]["content"]
     raw = item("Mandar", "eu mando o contrato amanhã", 1, "tarefa", responsavel="Ana")
     assert run(FakeAI(lambda *_: reply(raw)), request).items[0].owner == transcript.NO_SPEAKER
+
+
+# -- andamento -----------------------------------------------------------------------
+def test_saved_progress_avoids_paying_again():
+    talk = meeting(2160)
+    request = minutes.prepare(talk)
+    run(
+        FakeAI(
+            lambda n, _: AIConnectionError("Sem rede.") if n == 3 else reply(item("A", quote(1), 1))
+        ),
+        request,
+    )
+    other = minutes.prepare(talk)
+    assert minutes.load(other, minutes.dump(request)) == 2
+    assert other.pending == request.pending
+    assert minutes.assemble(other).items == minutes.assemble(request).items
+    assert minutes.assemble(other).usage == minutes.assemble(request).usage
+
+
+@pytest.mark.parametrize("bad", ["", "[]", "{}", "null", '{"id": 1}', "[" * 100_000])
+def test_bad_progress_file(bad):
+    with pytest.raises(minutes.InputError):
+        minutes.load(minutes.prepare(meeting(3)), bad)
+
+
+def test_progress_of_another_transcript_or_damaged():
+    request = minutes.prepare(meeting(3))
+    run(FakeAI(lambda *_: reply()), request)
+    with pytest.raises(minutes.InputError, match="outra transcrição"):
+        minutes.load(minutes.prepare(meeting(4)), minutes.dump(request))
+    data = json.loads(minutes.dump(request))
+    data["replies"]["1"]["usage"] = ["x"]
+    fresh = minutes.prepare(meeting(3))
+    with pytest.raises(minutes.InputError):
+        minutes.load(fresh, json.dumps(data))
+    assert fresh.replies == {}

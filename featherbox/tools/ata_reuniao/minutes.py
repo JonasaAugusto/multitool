@@ -2,11 +2,14 @@
 
 ``prepare`` monta os pedidos, ``preview`` mostra o que vai sair e ``extract`` envia. Cada resposta
 fica no próprio ``Request`` assim que chega: depois de erro ou cancelamento, ``assemble`` entrega a
-ata parcial, e outro ``extract`` com o mesmo pedido só pede o que falta.
+ata parcial, e outro ``extract`` com o mesmo pedido só pede o que falta. ``dump`` e ``load`` levam
+as respostas a um arquivo e de volta.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field, replace
@@ -25,6 +28,7 @@ CONTEXT_LINES = 5
 CONTEXT_CHARS = 6_000
 MAX_ITEMS = 300  # por parte
 NOT_ASKED = "ainda não foi pedida"
+_FORMAT = 1  # do arquivo de andamento; mude se o pedido mudar
 
 _MARKER = re.compile(r"\[\[[A-Z][A-Z0-9_]*-[^\[\]\s]*\]\]")
 _ROW = re.compile(r"[^\n]*\n|[^\n]+")
@@ -379,3 +383,66 @@ def _join(first: ItemOfMinutes, second: ItemOfMinutes) -> ItemOfMinutes | None:
         due=next(iter(dues.values()), ""),
         warnings=tuple(dict.fromkeys((*first.warnings, *second.warnings))),
     )
+
+
+# -- andamento em arquivo ------------------------------------------------------
+def _fingerprint(request: Request) -> str:
+    lines = [(line.start, line.speaker, line.text) for line in request.transcript.lines]
+    ranges = [(part.first, part.last) for part in request.parts]
+    data = json.dumps([_FORMAT, lines, ranges], ensure_ascii=True)
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def dump(request: Request) -> str:
+    """JSON com as respostas recebidas. Contém o que foi dito na reunião, sem máscara."""
+    replies = {
+        str(number): {
+            "summary": reply.summary,
+            "items": reply.items,
+            "usage": _numbers(reply.usage),
+            "model": reply.model,
+        }
+        for number, reply in request.replies.items()
+    }
+    saved = {"id": _fingerprint(request), "refused": _numbers(request.refused), "replies": replies}
+    return json.dumps(saved, ensure_ascii=False)
+
+
+def load(request: Request, saved: str) -> int:
+    """Devolve ao pedido as respostas de ``dump`` e diz quantas são.
+
+    Só serve para a mesma transcrição, dividida do mesmo jeito. As provas são conferidas de novo.
+    """
+    try:
+        data = json.loads(saved)
+        if data["id"] != _fingerprint(request):
+            raise InputError("O andamento salvo é de outra transcrição, ou ela foi editada depois.")
+        numbers = {part.number for part in request.parts}
+        replies = {
+            int(number): Reply(
+                as_text(reply["summary"]),
+                tuple(list(reply["items"])),
+                _usage(reply["usage"]),
+                as_text(reply["model"]),
+            )
+            for number, reply in data["replies"].items()
+            if int(number) in numbers
+        }
+        refused = _usage(data["refused"])
+    except InputError:
+        raise
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        raise InputError("O arquivo de andamento não pôde ser lido.") from None
+    request.replies.update(replies)
+    request.refused += refused
+    return len(replies)
+
+
+def _numbers(usage: Usage) -> list[int]:
+    return [usage.input_tokens, usage.output_tokens, usage.total_tokens]
+
+
+def _usage(values: Any) -> Usage:
+    if not isinstance(values, list) or len(values) != 3 or any(type(v) is not int for v in values):
+        raise ValueError
+    return Usage(*values)
