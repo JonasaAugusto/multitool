@@ -773,3 +773,36 @@ def test_opening_does_not_import_heavy_libraries():
         [sys.executable, "-c", code], capture_output=True, text=True, timeout=60
     )
     assert result.stdout.strip() == "[]", result.stderr
+
+
+# -- dentro do app -------------------------------------------------------------
+def test_in_the_app_everything_is_kept_encrypted(
+    qtbot, make_services, fake_deepseek, wait, tmp_path
+):
+    fake_deepseek.reply = json.dumps(REPLY)
+    services = make_services(deepseek_base_url=fake_deepseek.url, deepseek_api_key="chave-falsa")
+    page = services.registry.page_class("ata_reuniao")(services.page_context("ata_reuniao"))
+    qtbot.addWidget(page)
+    assert page.saved_card.isHidden()
+    paste(page)
+    page.reviewed.setChecked(True)
+    page.ai.run_button.click()
+    preview = page.ai.preview.toPlainText()
+    wait(page.ai.send_now())
+    [request] = fake_deepseek.requests
+    assert request["model"] == "deepseek-flash" and request["messages"][1]["content"] == preview
+    assert page.view.table.rowCount() == 2 and services.trash.count_pending() == 0
+    page.shutdown()
+    services.shutdown()  # solta o banco para poder ler o arquivo
+    files = [path for path in (tmp_path / "dados").rglob("*") if path.is_file()]
+    assert files
+    for path in files:
+        assert b"Acme" not in path.read_bytes(), path.name
+    again = make_services()
+    other = again.registry.page_class("ata_reuniao")(again.page_context("ata_reuniao"))
+    qtbot.addWidget(other)
+    other.open_button.click()
+    assert other.view.table.rowCount() == 2 and "Acme" in other.review.toPlainText()
+    other.forget_button.click()
+    assert again.db.execute("SELECT count(*) FROM tool_data")[0][0] == 0
+    other.shutdown()
