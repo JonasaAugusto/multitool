@@ -25,7 +25,9 @@ from PySide6.QtWidgets import (
 
 from featherbox_kit.data import JsonData, MemoryData
 from featherbox_kit.files import FileError, same_file
+from featherbox_kit.outgoing import Sending, sending
 from featherbox_kit.qt import dialogs
+from featherbox_kit.qt.ai_panel import AIPanel
 from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
@@ -40,6 +42,15 @@ from . import apply, cloud, names, plan, rules, suggest
 from .journal import Batch, Journal, RenameError
 from .table import Line, NamesTable
 
+PRIVACY = (
+    "“Revisar pedido” mostra o texto exato, e só “Enviar agora” o manda para a DeepSeek, fora "
+    "deste computador. Só vão o pedido e os nomes dos arquivos marcados: nunca o conteúdo, a pasta, "
+    "o tamanho nem a data."
+)
+BLIND = (
+    "A IA só vê os nomes: não sabe o que há dentro de IMG_0001.jpg. Ela só sugere: os nomes "
+    "aparecem na prévia, e nada muda sem o seu clique em Renomear. Para numerar, prefira as regras."
+)
 SYNCED = (
     "Esta pasta parece sincronizada com a nuvem: os nomes novos chegam também aos outros "
     "aparelhos. Não renomeie a mesma pasta em dois computadores ao mesmo tempo."
@@ -156,6 +167,11 @@ class RenamePage(ToolPage):
         self.sources: list[Path] = []  # o que a pessoa escolheu: arquivos e pastas
         self.plan: plan.Plan | None = None  # None enquanto a prévia não foi conferida
         self.busy = ""  # o trabalho em andamento, em palavras
+        self._asking = False  # há um pedido à IA em andamento
+        self._stamp = 0  # muda com a entrada do pedido; um pedido de outra entrada não vale
+        self._request = suggest.Request(())  # o que está na prévia do envio ou em andamento
+        self._remaining: suggest.Request | None = None  # os pedidos que não deram certo
+        self._received: dict[int, suggest.Suggestions] = {}
         self._version = 0  # muda a cada edição; a conferência de outra versão não vale
         self._checking = False
         self._worker = _Worker(self)
@@ -172,6 +188,7 @@ class RenamePage(ToolPage):
             self._build_pending(),
             self._build_files(),
             self._build_rules(),
+            self._build_ai(),
             self._build_preview(),
             self._build_history(),
         ):
@@ -278,12 +295,42 @@ class RenamePage(ToolPage):
         card.body.addWidget(self.rules_status)
         return card
 
+    def _build_ai(self) -> Card:
+        card = Card("Sugestões da IA")
+        self.instruction = QPlainTextEdit()
+        self.instruction.setAccessibleName("Como você quer os nomes")
+        self.instruction.setPlaceholderText(
+            "Ex.: deixe os nomes claros em português, com a data no formato 2026-12-24 no começo"
+        )
+        self.instruction.setTabChangesFocus(True)
+        self.instruction.setFixedHeight(80)
+        self.ai = AIPanel(self.ctx, PRIVACY, "Revisar pedido", maskable=True)
+        self.ai.run_button.clicked.connect(self.review)
+        self.ai.cancel_button.clicked.connect(self._stopped)
+        self.instruction.textChanged.connect(self._withdraw)
+        self.ai.mask_changed.connect(self._withdraw)
+        self.retry_button = button("Refazer o que faltou", icon="refresh")
+        self.retry_button.clicked.connect(self.review_remaining)
+        self.retry_button.hide()
+        card.body.addWidget(self.instruction)
+        card.body.addWidget(muted(BLIND))
+        card.body.addWidget(self.ai)
+        card.body.addLayout(row(self.retry_button))
+        return card
+
+    def apply_params(self, params: dict[str, Any]) -> None:
+        """Só preenche o pedido: escolher arquivos e enviar dependem de clique."""
+        if isinstance(params.get("instrucao"), str):
+            self.instruction.setPlainText(params["instrucao"])
+
     def _build_preview(self) -> Card:
         card = Card("Prévia")
         self.summary = StatusLabel()
         self.table = NamesTable()
         self.names = self.table.names
         self.names.changed.connect(self._changed)
+        self.names.chosen.connect(self._withdraw)
+        self.names.modelReset.connect(self._withdraw)
         self.table.selectionModel().currentChanged.connect(lambda *_: self._show_detail())
         self.only_problems = QCheckBox("Mostrar só os problemas")
         self.only_problems.toggled.connect(self.table.show_only_problems)
@@ -426,6 +473,105 @@ class RenamePage(ToolPage):
     def leave_blocked(self) -> None:
         if not self._locked():
             self.names.use([line for line in self.names.lines if line.blocked], False)
+
+    # --- Sugestões da IA ---
+
+    def _withdraw(self) -> None:
+        """A entrada do pedido mudou: a prévia do envio e o que faltava dela não valem mais."""
+        self._stamp += 1
+        self._remaining = None
+        self.retry_button.hide()
+        self.ai.withdraw()
+
+    def review(self) -> None:
+        """Mostra o que sairia. Só "Enviar agora" envia, e envia as mesmas mensagens."""
+        if self._locked():
+            return
+        self._withdraw()
+        self.ai.status.clear()
+        stamp, instruction = self._stamp, self.instruction.toPlainText()
+        items = [line.item for line in self.names.used()]
+        personal = self.ai.mask_personal
+
+        def work() -> tuple[suggest.Request, Sending]:
+            request = suggest.prepare(items, instruction, personal=personal)
+            return request, sending(request.conversations, request.protected)
+
+        def done(found: tuple[suggest.Request, Sending]) -> None:
+            self._set_busy("")
+            if stamp == self._stamp:
+                self._propose(*found)
+
+        def failed(error: Exception) -> None:
+            self._set_busy("")
+            self.ai.status.show_message(_explain(error), "error")
+
+        self._set_busy("Montando o pedido…")
+        self._worker.submit(work, done, failed)
+
+    def review_remaining(self) -> None:
+        """Refazer também é um envio pago: tem a própria prévia e o próprio clique."""
+        request = self._remaining
+        if request is not None and not self._locked():
+            self._propose(request, sending(request.conversations, request.protected))
+
+    def _propose(self, request: suggest.Request, shown: Sending) -> None:
+        async def ask() -> suggest.Suggestions:
+            self._received = {}
+            self._asking = True
+            self._refresh()
+            return await suggest.suggest(
+                self.ctx.ai,
+                self.ctx.ai_model,
+                request,
+                on_progress=self.ai.show_progress,
+                on_batch=self._received.__setitem__,
+            )
+
+        self._request = request
+        self.ai.propose(shown, ask, self._suggested, self._not_suggested, model=self.ctx.ai_model)
+
+    def _suggested(self, found: suggest.Suggestions) -> None:
+        self._asking = False
+        self.ai.show_usage(found.usage, found.model or self.ctx.ai_model)
+        self._fill(found)
+        self._offer_remaining(found.failed)
+        text = f"Sugestões na prévia: {_files(len(found.names))}. Confira antes de renomear."
+        if found.warnings:
+            self.ai.status.show_message("\n".join((text, *found.warnings)), "warn")
+        else:
+            self.ai.status.show_message(text, "ok")
+
+    def _not_suggested(self, _: Exception) -> None:
+        self._asking = False
+        self._refresh()
+
+    def _stopped(self) -> None:
+        """Cancelar não joga fora os pedidos que já tinham voltado."""
+        if not self._asking:
+            return
+        self._asking = False
+        for found in self._received.values():
+            self._fill(found)
+        if self._received:
+            missing = [i for i in range(len(self._request.batches)) if i not in self._received]
+            self._offer_remaining(missing)
+            self.ai.status.show_message(
+                "Cancelado. As sugestões que já tinham chegado estão na prévia.", "warn"
+            )
+            used = [found.usage for found in self._received.values()]
+            self.ai.show_usage(sum(used[1:], used[0]), self.ctx.ai_model)
+        self._refresh()
+
+    def _fill(self, found: suggest.Suggestions) -> None:
+        """Só preenche a tabela, que confere tudo de novo. Quem ficou sem sugestão não muda."""
+        waiting = dict.fromkeys((*found.missing, *found.notes))
+        self.names.propose({**waiting, **found.names}, found.notes)
+
+    def _offer_remaining(self, failed: Iterable[int]) -> None:
+        failed = set(failed)
+        self._remaining = self._request.only(failed) if failed else None
+        self.retry_button.setVisible(bool(failed))
 
     # --- Conferência ---
 
@@ -688,7 +834,7 @@ class RenamePage(ToolPage):
     # --- Estado da tela ---
 
     def _locked(self) -> bool:
-        return bool(self.busy)
+        return bool(self.busy) or self._asking
 
     def _set_busy(self, what: str) -> None:
         self.busy = what
@@ -709,6 +855,11 @@ class RenamePage(ToolPage):
             self.none_button,
         ):
             widget.setEnabled(free and bool(lines))
+        self.instruction.setEnabled(free)
+        if not self._asking:  # durante o pedido, o botão é do painel
+            closed = self.ai.preview_box.isHidden()
+            self.ai.run_button.setEnabled(free and closed and bool(lines))
+        self.retry_button.setEnabled(free)
         self.leave_button.setEnabled(free and any(line.blocked for line in lines))
         reason = self._why_not()
         self.rename_button.setEnabled(free and not reason)
@@ -742,6 +893,8 @@ class RenamePage(ToolPage):
             return self.busy, "busy"
         if not lines:
             return "Escolha os arquivos para ver a prévia.", ""
+        if self._asking:
+            return "Esperando as sugestões da IA. A lista fica parada até elas chegarem.", "busy"
         if self.plan is None:
             return "Conferindo os nomes…", "busy"
         blocked = sum(found.status == plan.BLOCKED for found in self.plan.rows)
@@ -767,6 +920,7 @@ class RenamePage(ToolPage):
 
     def shutdown(self) -> None:
         """Se estiver renomeando, espera os nomes voltarem ou o lote terminar."""
+        self.ai.shutdown()
         self._unsubscribe()
         self._timer.stop()
         if self._cancel is not None:
@@ -775,3 +929,13 @@ class RenamePage(ToolPage):
         if self._moving is not None and not self._moving.cancelled():
             # Passado o prazo, a thread segue, e o lote já anotado aparece como interrompido.
             futures.wait([self._moving], _CLOSING)
+
+
+if __name__ == "__main__":
+    from featherbox_kit.qt.host import StandaloneContext, run_page
+
+    from .cli import default_history
+
+    # O mesmo arquivo da linha de comando: dá para desfazer lá o que foi feito aqui.
+    context = StandaloneContext("renomear_lote", data=JsonData(default_history()))
+    raise SystemExit(run_page(RenamePage, context, title="Renomear em lote"))
