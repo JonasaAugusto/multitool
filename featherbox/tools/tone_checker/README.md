@@ -9,11 +9,22 @@ mantendo a forma como você escreve. O resultado vai para uma caixa editável.
 - **IA:** DeepSeek, modelo Flash (`ai_model` no `tool.toml`). Requer chave em Configurações ou
   `DEEPSEEK_API_KEY` no `.env`.
 - **Parâmetros pré-configuráveis:** `texto`, `contexto`. Preencher parâmetros nunca envia nada.
-- **Privacidade:** mensagem e contexto só são enviados por clique; as amostras de estilo vão apenas
-  em “Reescrever” e só são guardadas (cifradas, entram no backup) em “Salvar meu estilo”. “Esquecer”
-  apaga. O conteúdo colado é delimitado e tratado como dado, não como instrução (isso reduz, mas não
-  elimina, o risco de injeção de prompt). A resposta é validada e exibida como texto puro.
-- **Limites:** 8.000 caracteres de mensagem e 8.000 de amostras.
+- **Privacidade:** os botões mostram o texto exato que vai sair; só o “Enviar agora” envia. As
+  amostras de estilo vão apenas na reescrita e só são guardadas (cifradas, entram no backup) em
+  “Salvar meu estilo”. “Esquecer” apaga. E-mail, telefone, CPF e outros dados pessoais reconhecidos
+  viram códigos, a menos que você desmarque a caixa; senhas, chaves e tokens reconhecidos, sempre.
+  Nomes e endereços não são reconhecidos. O conteúdo colado é tratado como dado, não como instrução
+  (isso reduz, mas não elimina, o risco de injeção de prompt).
+- **Citação conferida:** o trecho mostrado entre aspas é recortado da sua mensagem. Se a IA citar
+  algo que não está lá, o problema aparece como “Citação não conferida”, sem o trecho.
+- **Reescrita conferida:** a tela mostra o original ao lado do resultado e avisa sobre número,
+  moeda, unidade, data, horário, link, nome, negação e condição ou compromisso (multa, prazo,
+  “se”, “até”…) que saiu, entrou ou mudou, e sobre trecho copiado das amostras.
+- **Limites:** 8.000 caracteres de mensagem, 8.000 de amostras e 500 de contexto; acima disso, o
+  pedido é recusado, nunca cortado. A conferência compara formatos e listas de palavras, não o
+  sentido: “a azul” por “a vermelha” passa sem aviso, e uma negação retirada só pelo tom gera aviso.
+  Nome no começo da frase só é percebido em chamamento (“Ana, …”) ou assinatura. Em contrato,
+  cobrança ou processo, não substitui orientação profissional.
 
 ## Usar em outro projeto
 
@@ -52,17 +63,21 @@ async def main():
     print(logic.TONES[result.tone])
     print(logic.render_analysis(result))
     print(result.text)
+    print(logic.render_alerts(result) or "Nada a conferir.")
     assert result.tone == "agressivo" and result.rewritten
     assert result.text == "Oi! Consegue me mandar o relatório?"
     assert result.usage.total_tokens == 260
+    assert result.issues[0].found and not result.alerts
 
 
 asyncio.run(main())
 ```
 
 Sem `rewrite=True`, a IA só analisa, o estilo não entra no pedido e `result.text` é a mensagem
-original. Entrada vazia ou grande demais levanta `InputError` já em `prepare`, antes de qualquer
-envio. Falha de conexão, de chave ou resposta fora do formato levanta `AIError`. O segundo argumento
+original. `request.sending()` descreve o que sairia, para mostrar antes de enviar, e
+`personal=False` em `prepare` libera os dados pessoais. `result.alerts` traz o que conferir;
+`issue.found` é falso, e `issue.excerpt` vazio, quando a citação não está na mensagem. Entrada vazia ou grande demais levanta `InputError` já em `prepare`, antes de qualquer
+envio. Falha de conexão, de chave ou resposta cortada ou fora do formato levanta `AIError`. O segundo argumento
 de `review` é o nome do modelo; `None` usa o padrão do cliente.
 
 Para usar a DeepSeek, troque `MinhaIA()` pelo cliente que acompanha o kit. A mensagem, o contexto e,
@@ -80,11 +95,13 @@ Pela linha de comando, com a DeepSeek e a chave na variável de ambiente `DEEPSE
 
 ```text
 python -m tone_checker.cli mensagem.txt --contexto "cliente antigo"
+python -m tone_checker.cli mensagem.txt --reescrever --ver-envio
 python -m tone_checker.cli - --reescrever --estilo meus-emails.txt --uso < mensagem.txt
 ```
 
-A saída padrão traz o tom, a análise e, com `--reescrever`, a nova versão; tokens e erros vão para o
-stderr. O estilo é lido do arquivo a cada vez e nunca é guardado. `--saida` grava em arquivo, e um
+A saída padrão traz o tom, a análise e, com `--reescrever`, a nova versão; avisos, tokens e erros vão para
+o stderr. `--ver-envio` mostra o que sairia, sem enviar nem exigir chave, e `--sem-mascara` libera os
+dados pessoais. O estilo é lido do arquivo a cada vez e nunca é guardado. `--saida` grava em arquivo, e um
 existente só é trocado com `--substituir`. `DEEPSEEK_BASE_URL` muda o endereço da API.
 
 A tela, com os requisitos dela instalados, abre com `python -m tone_checker.ui`, e o estilo salvo
