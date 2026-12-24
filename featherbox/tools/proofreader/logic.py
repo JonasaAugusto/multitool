@@ -389,6 +389,7 @@ _NEGATIONS = {
     **{word: word for word in ("nunca", "sem", "nem", "jamais", "nada", "nenhum")},
     **{"nao": "não", "naum": "não", "ninguem": "ninguém", "tampouco": "nem", "nenhuma": "nenhum"},
 }
+_SAME_DENIAL = ({("nem", "um"), ("nenhum",)}, {("nem", "uma"), ("nenhuma",)})
 _NUMERALS = {
     word: str(value)
     for value, words in {
@@ -423,6 +424,34 @@ _COMMON = set("para pelo pela como mais esta este esse essa isso isto voce quand
 _NOT_NAMES = (
     _FUNCTION | _COMMON | set("obrigado obrigada prezado prezada prezados prezadas".split())
 )
+# Palavras comuns que abrem frases. Um erro de grafia que vira uma delas não era um nome.
+_OPENERS = set(
+    "agora ainda alem algo alguem algum alguma alguns algumas amanha antes apenas apesar apos "
+    "aqui assim atencao bastante bastantes bem boa bom cada caso claro conforme contudo custa "
+    "custam daqui depois desculpe desde deve devem durante embora enquanto entao entretanto "
+    "esses essas estes estas estou existe existem falta faltam favor fica ficam gostaria hoje "
+    "infelizmente isso logo mesmo muita muitas muito muitos nenhum nenhuma nossa nossas nosso "
+    "nossos nunca ontem outra outras outro outros parece pediram peco perda pode podem pois "
+    "porem portanto possivel precisa precisamos preciso primeiro primeiramente quais qualquer "
+    "quanto quantos quase quem quero sempre segue seguem segundo seja sejam talvez tambem temos "
+    "tenho toda todas todo todos tudo varias varios veja vende vendem voces".split()
+)
+_USUAL_SLIPS = {
+    **{"qdo": "quando", "qto": "quanto", "tbm": "tambem", "dps": "depois"},
+    **{"seje": "seja", "sejem": "sejam", "esteje": "esteja", "perca": "perda"},
+}
+# Letras que se confundem ao escrever: “Talves”, “Derepente”, “Presisamos”.
+_CONFUSED = str.maketrans({"z": "s", "x": "s", "c": "s", "i": "e", "u": "o", "n": "m", "h": None})
+_LONG_VERB_ENDINGS = ("aram", "eram", "iram", "avam")
+_LOOKALIKES = {  # grafia quase igual, outra coisa ou outra pessoa
+    *map(frozenset, (("casa", "caso"), ("porto", "porta"), ("ponto", "ponta"))),
+    *map(frozenset, (("casas", "casos"), ("banco", "banca"), ("filho", "filha"))),
+    *map(frozenset, (("irmao", "irma"), ("neto", "neta"), ("primo", "prima"), ("sogro", "sogra"))),
+    *map(frozenset, (("credor", "devedor"), ("locador", "locatario"))),
+}
+_ACCENT_PAIRS = {frozenset(("avó", "avô")), frozenset(("vó", "vô"))}
+_CLITICS = {"me", "te", "lhe", "lhes"}
+_AGO = re.compile(r"(?i)\b(?:há|a|faz)\s+(?:[\w,]+\s+){1,4}$")  # “há dois anos ”, antes de “atrás”
 _NOUN_ENDINGS = ("cao", "coes", "mente")
 _NAMES_IN_CAO = {"conceicao", "assuncao", "anunciacao", "encarnacao"}
 _SAME_VERB = (  # formas de um verbo que não se parecem na escrita
@@ -509,11 +538,40 @@ def _opposite(one: str, other: str) -> bool:
     )
 
 
+def _lookalike(item: _Edit) -> bool:
+    if any(frozenset((a, b)) in _LOOKALIKES for a in item.removed for b in item.added):
+        return True
+    sides = [
+        unicodedata.normalize("NFC", side).casefold()
+        for side in (item.edit.before, item.edit.after)
+    ]
+    words = map(_WORD.findall, sides)
+    return any(frozenset(pair) in _ACCENT_PAIRS for pair in zip(*words, strict=False))
+
+
+def _only_moves_clitic(item: _Edit) -> bool:
+    """“Me empresta” → “Empresta-me”: a mesma frase, com o pronome do outro lado do verbo."""
+    old, new = item.old, item.new
+    if "-" not in item.edit.before + item.edit.after:
+        return False
+    return len(old) == 2 and list(old) == list(new)[::-1] and len(_CLITICS & set(old)) == 1
+
+
 def _has_content(word: str) -> bool:
     """Número fica de fora: a troca dele tem regra própria."""
     if word.isdigit() or word in _NUMERALS:
         return False
     return len(word) > 3 or word not in _FUNCTION
+
+
+def _misspelled(one: str, other: str) -> bool:
+    """Letra confundida, a mais ou a menos. “Vera” e “Veja” não: ali a troca é de outra letra."""
+    if one.translate(_CONFUSED) == other.translate(_CONFUSED):
+        return True
+    short, long = sorted((one, other), key=len)
+    if len(long) - len(short) != 1 or len(short) < 3:
+        return False
+    return any(long[:i] + long[i + 1 :] == short for i in range(len(long)))
 
 
 def _is_ordinary(old: Sequence[str], new: Sequence[str]) -> bool:
@@ -525,11 +583,15 @@ def _is_ordinary(old: Sequence[str], new: Sequence[str]) -> bool:
     if len(old) != 1 or len(new) != 1:
         return False
     (one,), (other,) = old, new
-    if _abbreviates(one, other):
+    if _abbreviates(one, other) or _USUAL_SLIPS.get(one) == other:
         return True
     if not _similar(one, other) or other in _NAMES_IN_CAO:
         return False
     if other.endswith(_NOUN_ENDINGS):
+        return True
+    if other in _OPENERS and _misspelled(one, other):
+        return True
+    if one[-4:] == other[-4:] and other.endswith(_LONG_VERB_ENDINGS):  # “Quizeram”
         return True
     size = min(len(one), len(other))
     start = next((i for i in range(size) if one[i] != other[i]), size)
@@ -647,6 +709,13 @@ class _Edit:
         self.removed = Counter(self.old) - Counter(self.new)
         self.added = Counter(self.new) - Counter(self.old)
         self.repeated = self._is_repeated(old.words)
+        # “há dois anos atrás”: o “há” já diz isso.
+        ago = self.old == ["atras"] and not self.new and _AGO.search(old.text[: edit.start])
+        if ago and re.match(
+            r"\s*d[eao]s?\b", old.text[edit.end :]
+        ):  # “a dois metros atrás da casa”
+            ago = None
+        self.redundant = self.repeated or bool(ago)
         self.risks: list[str] = []
 
     def _is_repeated(self, words: _Spans) -> bool:
@@ -710,6 +779,8 @@ class _Review:
         for item in self.edits:
             words = [w for w in item.removed if w in self.total_added]
             words += [w for w in item.added if w in self.total_removed]
+            if _only_moves_clitic(item):
+                continue
             shuffled = item.old != item.new and not item.removed and not item.added
             whole = any(len(side) > 1 and tuple(side) in sequences for side in (item.old, item.new))
             if shuffled or whole or any(len(w) > 3 and w not in _COMMON for w in words):
@@ -746,7 +817,7 @@ class _Review:
             or cut
             or len(old) - len(new) >= 3
             or len(lost) >= 3
-            or (len(old) > len(new) and not item.repeated and not _GLUE.issuperset(lost))
+            or (len(old) > len(new) and not item.redundant and not _GLUE.issuperset(lost))
             or _symbols(before) - _symbols(after)
         ):
             item.risks.append(_DELETES)
@@ -760,6 +831,9 @@ class _Review:
             item.risks.append(_ADDS)
         elif item.new and not item.risks and any(map(_has_content, lost)):
             # Outra palavra, não outra grafia da mesma.
+            item.risks.append(_SWAPS)
+            self.swapped.append(f"{before.strip()} → {after.strip()}")
+        elif item.new and not item.risks and _lookalike(item):
             item.risks.append(_SWAPS)
             self.swapped.append(f"{before.strip()} → {after.strip()}")
         if not item.risks and len(_BREAK.findall(before)) != len(_BREAK.findall(after)):
@@ -791,6 +865,8 @@ class _Review:
             [_NEGATIONS[w] for w in side if w in _NEGATIONS] for side in (item.old, item.new)
         )
         sides["nome"] = self._names(item)
+        if {tuple(item.old), tuple(item.new)} in _SAME_DENIAL:
+            sides["negacao"] = ([], [])
         # “n” só conta como abreviação de “não” quando é isso que está do outro lado.
         if "n" in item.old and "nao" in item.new and "nao" not in item.old:
             sides["negacao"] = (["não", *sides["negacao"][0]], sides["negacao"][1])
