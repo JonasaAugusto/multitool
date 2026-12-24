@@ -128,10 +128,10 @@ def test_csv_in_and_csv_out(csv_file, capsysbinary):
     assert found[0] == ["id", "comentário", "sentimento", "temas"] and len(found) == 121
     assert [row[2] for row in found[1:]] == [label(text) for text in numbered(120)]
     text = err.decode("utf-8")
-    assert "Enviando 3 pedido(s)" in text and "Pedido 2 de 3" in text and "total 45" in text
+    assert "Enviando 2 pedido(s)" in text and "Pedido 2 de 2" in text and "total 30" in text
 
 
-@pytest.mark.parametrize("extra,requests,missing", [([], 2, 100), (["--completar"], 4, 0)])
+@pytest.mark.parametrize("extra,requests,missing", [([], 2, 100), (["--completar"], 3, 0)])
 def test_missing_is_a_warning_and_is_redone_only_if_asked(
     csv_file, capsysbinary, extra, requests, missing
 ):

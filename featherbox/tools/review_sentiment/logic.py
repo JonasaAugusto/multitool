@@ -2,6 +2,7 @@
 
 Caminho: ``prepare`` monta os pedidos exatos, ``preview`` descreve o que sairia e ``analyze`` envia
 essas mesmas mensagens. Se faltar classificação, ``complete`` monta pedidos só com o que faltou.
+Em vários lotes, os temas são somados aqui; ``summarize`` monta o pedido, opcional, do resumo geral.
 """
 
 from __future__ import annotations
@@ -23,7 +24,6 @@ from featherbox_kit.ai import (
     parse_json,
     run_batch,
 )
-from featherbox_kit.ai_cost import estimate_tokens
 from featherbox_kit.outgoing import Outgoing, Sending, protect, sending
 from featherbox_kit.prompts import Isolation, as_text, as_texts
 
@@ -32,8 +32,9 @@ BATCH_REVIEWS = 100
 BATCH_CHARS = 15_000
 SENTIMENTS = ("positivo", "neutro", "negativo")
 UNCLASSIFIED = "sem classificação"
-_THEMES_CHARS = 15_000  # teto do pedido final
-_NAME = 120  # caracteres de cada tema no pedido final
+_THEMES_CHARS = 15_000  # teto do pedido de resumo
+_NAME = 120  # caracteres de cada tema no pedido de resumo
+_NO_SUMMARY = "O resumo geral não foi feito"
 _LISTED = 20  # faltantes citados por extenso no relatório
 
 _SYSTEM = """Você analisa comentários e avaliações em português do Brasil.
@@ -58,11 +59,6 @@ palavras diferentes; nunca junte um tema positivo com um negativo.
 Responda somente com um objeto JSON neste formato, com os números dos temas iguais em cada grupo:
 {{"resumo": "visão geral em poucas frases", "grupos": [[1, 4]]}}"""
 
-LATER = (
-    "(Pedido final. O texto dele ainda não existe: serão só a contagem de positivos, neutros e "
-    "negativos e os nomes dos temas que a IA encontrar, com quantos comentários citam cada um.)"
-)
-
 Messages = list[dict[str, str]]
 
 
@@ -85,7 +81,7 @@ class Report:
     """O resultado, inteiro ou parcial. Os números de comentário começam em 1.
 
     ``usage`` soma tudo o que foi pago, inclusive respostas recusadas e o que veio antes de
-    completar. ``open_summary`` diz que falta o resumo geral de uma análise em vários lotes.
+    completar. ``open_summary`` diz que a análise em vários lotes ainda não tem resumo geral.
     """
 
     reviews: tuple[str, ...]
@@ -121,14 +117,21 @@ class Batch:
 
 
 @dataclass(frozen=True)
+class Closing:
+    """O pedido do resumo geral. ``themes`` segue a numeração dele: lado e tema."""
+
+    messages: Messages
+    themes: tuple[tuple[str, Theme], ...]
+    protected: tuple[Outgoing, ...]
+
+
+@dataclass(frozen=True)
 class Request:
-    """Os pedidos prontos. ``base`` é o relatório que recebe as respostas."""
+    """Os pedidos prontos: lotes ou, sozinho, o resumo geral. ``base`` recebe as respostas."""
 
     base: Report
     batches: tuple[Batch, ...]
-    closing: bool  # haverá o pedido final, que junta os temas
-    personal: bool
-    isolation: Isolation
+    closing: Closing | None = None
 
     @property
     def reviews(self) -> tuple[str, ...]:
@@ -136,7 +139,7 @@ class Request:
 
     @property
     def total(self) -> int:
-        return len(self.batches) + self.closing
+        return len(self.batches) + (self.closing is not None)
 
 
 @dataclass
@@ -219,11 +222,18 @@ def prepare(source: str | Sequence[str], *, personal: bool = True) -> Request:
 
 
 def complete(report: Report, *, personal: bool = True) -> Request:
-    """Só o que falta: comentários sem classificação e, em vários lotes, o resumo geral."""
+    """Só o que falta: os comentários sem classificação."""
     batches = pending(report)
-    if not batches and not report.open_summary:
+    if not batches:
         raise InputError("Não falta nada para completar.")
     return _request(report, batches, personal)
+
+
+def summarize(report: Report, *, personal: bool = True) -> Request:
+    """Resumo geral de uma análise em vários lotes: saem só a contagem e os nomes dos temas."""
+    if not report.open_summary:
+        raise InputError("Esta análise já tem resumo.")
+    return Request(report, (), _closing(report, personal))
 
 
 def _request(base: Report, batches: list[tuple[int, ...]], personal: bool) -> Request:
@@ -240,25 +250,15 @@ def _request(base: Report, batches: list[tuple[int, ...]], personal: bool) -> Re
             {"role": "user", "content": isolation.wrap("reviews", lines)},
         ]
         built.append(Batch(numbers, messages, protected))
-    closing = len(split_batches(base.reviews)) > 1
-    return Request(base, tuple(built), closing, personal, isolation)
+    return Request(base, tuple(built))
 
 
 def preview(request: Request) -> Sending:
-    """O que sairia do computador, feito das mesmas mensagens que ``analyze`` envia.
-
-    O pedido final depende das respostas: antes delas, aparece só descrito (``LATER``), e os tokens
-    contam o maior tamanho que ele pode ter.
-    """
-    requests = [batch.messages for batch in request.batches]
+    """O que sairia do computador, feito das mesmas mensagens que ``analyze`` envia."""
+    if request.closing:
+        return sending([request.closing.messages], request.closing.protected)
     protected = [item for batch in request.batches for item in batch.protected]
-    if not request.closing:
-        return sending(requests, protected)
-    messages, _ = _closing(request.base, request)
-    if not request.batches:
-        return sending([messages], protected)
-    shown = sending([*requests, [messages[0], {"role": "user", "content": LATER}]], protected)
-    return replace(shown, tokens=shown.tokens + estimate_tokens("x" * _THEMES_CHARS))
+    return sending([batch.messages for batch in request.batches], protected)
 
 
 # -- leitura da resposta -------------------------------------------------------
@@ -390,35 +390,38 @@ def _add(base: Report, numbers: tuple[int, ...], reply: _Reply, title: str) -> R
     )
 
 
-def _closing(report: Report, request: Request) -> tuple[Messages, list[tuple[str, Theme]]]:
-    """O pedido final e os temas dele, na ordem dos números; se não couberem, ficam os maiores."""
+def _closing(report: Report, personal: bool) -> Closing:
+    """O pedido de resumo, com os maiores temas primeiro; os que não couberem ficam de fora."""
+    isolation = Isolation()
     sides = [("positivo", theme) for theme in report.positives]
     sides += [("negativo", theme) for theme in report.negatives]
     counts = ", ".join(f"{name}: {count}" for name, count in report.counts.items())
-    lines, themes = [f"Comentários: {counts}"], []
+    lines, themes, protected = [f"Comentários: {counts}"], [], []
     size = len(lines[0])
     for side, theme in sorted(sides, key=lambda item: -len(item[1].ids)):
         # O nome veio da IA e já tem os dados de volta: passa pela máscara outra vez.
-        name = protect(theme.name, personal=request.personal).text[:_NAME]
-        line = f"[{len(themes) + 1}] {side}: {name} ({len(theme.ids)})"
+        # Corta só depois: um dado partido ao meio não seria reconhecido.
+        item = protect(theme.name, personal=personal).parts(_NAME)[0]
+        line = f"[{len(themes) + 1}] {side}: {item.text} ({len(theme.ids)})"
         size += len(line) + 1
         if size > _THEMES_CHARS:
             break
         lines.append(line)
         themes.append((side, theme))
+        protected.append(item)
     messages = [
-        {"role": "system", "content": _CLOSING.format(nonce=request.isolation.nonce)},
-        {"role": "user", "content": request.isolation.wrap("temas", "\n".join(lines))},
+        {"role": "system", "content": _CLOSING.format(nonce=isolation.nonce)},
+        {"role": "user", "content": isolation.wrap("temas", "\n".join(lines))},
     ]
-    return messages, themes
+    return Closing(messages, tuple(themes), tuple(protected))
 
 
-def _close(report: Report, data: Any, themes: list[tuple[str, Theme]]) -> Report:
+def _close(report: Report, data: Any, closing: Closing) -> Report:
     """Aplica o resumo e os grupos. Grupo com número inexistente ou repetido é ignorado."""
     summary = as_text(data.get("resumo")) if isinstance(data, dict) else ""
     if not summary:
-        raise ResponseError("a resposta veio em um formato inesperado.")
-    groups = data.get("grupos")
+        raise ResponseError("A resposta veio em um formato inesperado.")
+    groups, themes = data.get("grupos"), closing.themes
     used: set[int] = set()
     names: dict[tuple[str, str], str] = {}  # lado e tema -> nome do maior tema do grupo
     for group in groups if isinstance(groups, list) else []:
@@ -440,7 +443,7 @@ def _close(report: Report, data: Any, themes: list[tuple[str, Theme]]) -> Report
 
     return replace(
         report,
-        summary=summary,
+        summary=_back(summary, closing.protected),
         positives=side("positivo", report.positives),
         negatives=side("negativo", report.negatives),
         open_summary=False,
@@ -448,21 +451,22 @@ def _close(report: Report, data: Any, themes: list[tuple[str, Theme]]) -> Report
 
 
 # -- envio ---------------------------------------------------------------------
+def _back(text: str, protected: tuple[Outgoing, ...]) -> str:
+    for item in protected:
+        text = item.restore(text)
+    return text
+
+
 def _restore(reply: _Reply, protected: tuple[Outgoing, ...]) -> _Reply:
     """Devolve os dados mascarados aos textos que a IA escreveu."""
-    masked = [item for item in protected if item.counts]
-
-    def back(text: str) -> str:
-        for item in masked:
-            text = item.restore(text)
-        return text
+    masked = tuple(item for item in protected if item.counts)
 
     def themes(items: tuple[Theme, ...]) -> tuple[Theme, ...]:
-        return tuple(Theme(back(item.name), item.ids) for item in items)
+        return tuple(Theme(_back(item.name, masked), item.ids) for item in items)
 
-    reply.summary = back(reply.summary)
+    reply.summary = _back(reply.summary, masked)
     reply.positives, reply.negatives = themes(reply.positives), themes(reply.negatives)
-    reply.suggestions = tuple(back(item) for item in reply.suggestions)
+    reply.suggestions = tuple(_back(item, masked) for item in reply.suggestions)
     return reply
 
 
@@ -481,13 +485,16 @@ async def analyze(
     recebe o relatório depois de cada lote: guarde-o, porque cancelar perde o retorno.
     """
     base = request.base
-    report = replace(base, warnings=(), stopped=False, open_summary=request.closing)
+    many = len(split_batches(base.reviews)) > 1
+    report = replace(base, warnings=(), stopped=False, open_summary=many)
 
     async def ask(messages: Messages, number: int) -> ChatResult:
         if on_progress:
             on_progress(number, request.total)
         return await client.chat(messages, model=model, json_mode=True)
 
+    if request.closing:
+        return await _ask_summary(base, request.closing, ask)
     spent = base.usage
 
     def job(number: int, batch: Batch) -> Callable[[], Awaitable[tuple[_Reply, Usage]]]:
@@ -506,7 +513,7 @@ async def analyze(
     def arrived(index: int, reply: _Reply, usage: Usage) -> None:
         nonlocal report
         numbers = request.batches[index].numbers
-        title = f"Comentários {ranges(numbers)}" if request.closing or base.summary else ""
+        title = f"Comentários {ranges(numbers)}" if many or base.summary else ""
         report = replace(_add(report, numbers, reply, title), usage=spent)
         if on_partial:
             on_partial(report)
@@ -524,20 +531,23 @@ async def analyze(
     )
     if on_partial:
         on_partial(report)
-    if not request.closing or run.errors:
-        return report  # com lote faltando, o resumo geral fica para quando completar
+    return report
 
-    messages, themes = _closing(report, request)
+
+async def _ask_summary(
+    report: Report, closing: Closing, ask: Callable[[Messages, int], Awaitable[ChatResult]]
+) -> Report:
+    """Se falhar, o relatório fica como estava, com aviso, e o pedido pode ser feito de novo."""
+    kept = tuple(text for text in report.warnings if not text.startswith(_NO_SUMMARY))
     usage = Usage()
     try:
-        result = await ask(messages, request.total)
+        result = await ask(closing.messages, 1)
         usage = result.usage
-        report = _close(report, _load(result), themes)
+        report = replace(_close(report, _load(result), closing), warnings=kept)
     except AIError as error:
         usage = usage if usage != Usage() else getattr(error, "usage", usage)
-        text = f"O resumo geral não foi feito: {error} Os temas valem como cada lote os trouxe."
-        report = replace(report, warnings=(*report.warnings, text))
-    return replace(report, usage=spent + usage)
+        report = replace(report, warnings=(*kept, f"{_NO_SUMMARY}: {error}"))
+    return replace(report, usage=report.usage + usage)
 
 
 def _failures(request: Request, errors: dict[int, str], stopped: bool) -> list[str]:

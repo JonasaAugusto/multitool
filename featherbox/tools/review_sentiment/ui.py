@@ -38,8 +38,7 @@ from . import logic, table
 
 PRIVACY = (
     "“Revisar envio” mostra o texto exato, e só “Enviar agora” o manda para a DeepSeek, fora deste "
-    "computador. Do CSV, só sai a coluna escolhida. Com mais de um lote, há um pedido final só "
-    "com os nomes dos temas e as contagens, que dependem das respostas."
+    "computador. Do CSV, só sai a coluna escolhida."
 )
 _EXTENSIONS = ("csv", "tsv")
 _SAMPLE = 5  # linhas da amostra
@@ -146,6 +145,12 @@ class ReviewSentimentPage(ToolPage):
         self.complete_button = button("", icon="refresh")
         self.complete_button.clicked.connect(self.complete)
         self.complete_note = muted("É um novo pedido pago, com prévia. O que já chegou não muda.")
+        self.summary_button = button("Gerar resumo geral com IA", icon="sparkles")
+        self.summary_button.clicked.connect(self.summarize)
+        self.summary_note = muted(
+            "Os temas dos lotes já foram somados neste computador. O resumo é opcional: um novo "
+            "pedido pago, com prévia, só com a contagem e os nomes dos temas."
+        )
         copy = button("Copiar")
         copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.output.toPlainText()))
         self.export_button = button("Gerar CSV", icon="file")
@@ -159,6 +164,8 @@ class ReviewSentimentPage(ToolPage):
             card.body.addWidget(widget)
         card.body.addLayout(row(self.complete_button))
         card.body.addWidget(self.complete_note)
+        card.body.addLayout(row(self.summary_button))
+        card.body.addWidget(self.summary_note)
         card.body.addWidget(self.output)
         card.body.addWidget(muted("Classificação feita por IA: pode conter erros."))
         card.body.addLayout(row(copy, self.export_button, self.save_button))
@@ -305,11 +312,18 @@ class ReviewSentimentPage(ToolPage):
 
     def complete(self) -> asyncio.Task | None:
         """Prévia só com o que falta na análise da tela, mesmo que a entrada já seja outra."""
+        return self._continue(logic.complete)
+
+    def summarize(self) -> asyncio.Task | None:
+        """Prévia do resumo geral da análise da tela."""
+        return self._continue(logic.summarize)
+
+    def _continue(self, build: Callable[..., logic.Request]) -> asyncio.Task | None:
         run = self.current
         if run is None or run.report is None:
             return None
         report = run.report
-        return self._prepare(run, lambda personal: logic.complete(report, personal=personal))
+        return self._prepare(run, lambda personal: build(report, personal=personal))
 
     def _prepare(self, run: _Run, build: Callable[[bool], logic.Request]) -> asyncio.Task | None:
         if self.running is not None:
@@ -334,7 +348,7 @@ class ReviewSentimentPage(ToolPage):
 
         def send() -> Coroutine[Any, Any, logic.Report]:
             self.running = arriving
-            self.complete_button.setEnabled(False)
+            self._enable_more(False)
             # As mensagens são as da prévia: nada é lido da tela nem montado de novo.
             return logic.analyze(
                 self.ctx.ai,
@@ -356,10 +370,14 @@ class ReviewSentimentPage(ToolPage):
         if self.running is not None:
             self._finish(self.running)
 
+    def _enable_more(self, enabled: bool) -> None:
+        self.complete_button.setEnabled(enabled)
+        self.summary_button.setEnabled(enabled)
+
     def _finish(self, run: _Run) -> None:
         """Mostra o que chegou. Sem nada novo, a análise anterior continua na tela."""
         self.running = None
-        self.complete_button.setEnabled(True)
+        self._enable_more(True)
         report = run.report
         if report is None:
             return
@@ -378,16 +396,14 @@ class ReviewSentimentPage(ToolPage):
                 "warn",
             )
             self.complete_button.setText(f"Completar os que faltam ({logic.show_number(missing)})")
-        elif report.open_summary:
-            self.status.show_message("Tudo classificado; falta o resumo geral.", "warn")
-            self.complete_button.setText("Fazer o resumo geral")
         elif report.warnings:
             self.status.show_message("Concluído. Leia os avisos.", "warn")
         else:
             self.status.show_message("Concluído.", "ok")
-        unfinished = bool(missing or report.open_summary)
-        self.complete_button.setVisible(unfinished)
-        self.complete_note.setVisible(unfinished)
+        self.complete_button.setVisible(missing > 0)
+        self.complete_note.setVisible(missing > 0)
+        self.summary_button.setVisible(report.open_summary)
+        self.summary_note.setVisible(report.open_summary)
         self.ai.show_usage(report.usage, self.ctx.ai_model)
         self.result_card.show()
 

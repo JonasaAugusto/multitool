@@ -121,12 +121,12 @@ def test_what_goes_is_exactly_the_preview(loop, make_page, fake_deepseek, masked
     wait(loop, page.review())
     shown, instructions = page.ai.preview.toPlainText(), page.ai.instructions.toPlainText()
     wait(loop, page.ai.send_now())
-    first, second, last = (request["messages"] for request in fake_deepseek.requests)
+    first, second = (request["messages"] for request in fake_deepseek.requests)
     assert shown == (
-        f"--- Pedido 1 de 3 ---\n{first[1]['content']}\n\n"
-        f"--- Pedido 2 de 3 ---\n{second[1]['content']}\n\n--- Pedido 3 de 3 ---\n{logic.LATER}"
+        f"--- Pedido 1 de 2 ---\n{first[1]['content']}\n\n"
+        f"--- Pedido 2 de 2 ---\n{second[1]['content']}"
     )
-    assert instructions == f"{first[0]['content']}\n\n{last[0]['content']}"
+    assert instructions == first[0]["content"]
     assert first[0] == second[0] and [m["role"] for m in first] == ["system", "user"]
     assert ("ana7@exemplo.com" in shown) is not masked
 
@@ -204,7 +204,7 @@ def test_cancelling_keeps_the_partial_and_completing_asks_only_the_rest(loop, lo
     page.close_file()  # a entrada mudou; completar continua valendo para a análise da tela
     send(loop, page, "complete")
     report = page.current.report
-    assert report.labels == tuple(map(label, numbered(230))) and len(again.sent) == 3
+    assert report.labels == tuple(map(label, numbered(230))) and len(again.sent) == 2
     assert "comentário 100\n" not in again.sent[0][1]["content"]
     assert page.complete_button.isHidden() and page.origin.text() == "Arquivo: dados.csv"
 
@@ -228,17 +228,28 @@ def test_unexpected_error_keeps_the_partial(loop, local_page):
     assert "Análise parcial: 20 de 120" in page.status.text()
 
 
-def test_failed_summary_can_be_asked_alone(loop, local_page):
-    page = local_page(Classifier({3: "x"}))
+@pytest.mark.parametrize("masked", [True, False])
+def test_summary_goes_only_after_its_own_preview_and_click(loop, local_page, masked):
+    client = Classifier()
+    page = local_page(client)
+    page.ctx.ai_model = "deepseek-flash"
+    page.ai.mask_box.setChecked(masked)
     page.input.setPlainText("\n".join(numbered(120)))
     send(loop, page)
-    assert page.complete_button.text() == "Fazer o resumo geral"
-    page.ctx._ai = again = Classifier()
-    wait(loop, page.complete())
-    shown = page.ai.preview.toPlainText()
+    assert len(client.sent) == 2 and page.status.text() == "Concluído."
+    assert "Entrega (120 menção(ões))" in page.output.toPlainText()
+    assert page.complete_button.isHidden() and not page.summary_button.isHidden()
+    theme = logic.Theme("Falar com ana@exemplo.com", (3,))
+    report = page.current.report
+    page.current.report = logic.replace(report, positives=(*report.positives, theme))
+    wait(loop, page.summarize())
+    shown, instructions = page.ai.preview.toPlainText(), page.ai.instructions.toPlainText()
+    assert len(client.sent) == 2 and "Custo da entrada: " in page.ai.summary.text()
+    assert ("ana@exemplo.com" in shown) is not masked and "comentário 1" not in shown
     wait(loop, page.ai.send_now())
-    assert [messages[1]["content"] for messages in again.sent] == [shown]
-    assert "Resumo geral." in page.output.toPlainText() and page.status.text() == "Concluído."
+    assert [m["content"] for m in client.sent[2]] == [instructions, shown]
+    assert len(client.sent) == 3 and "Resumo geral." in page.output.toPlainText()
+    assert page.summary_button.isHidden()
 
 
 # -- exportar ------------------------------------------------------------------

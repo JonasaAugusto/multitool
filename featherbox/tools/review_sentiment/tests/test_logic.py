@@ -327,23 +327,40 @@ def test_same_theme_in_two_batches_is_one_with_the_sum():
     assert report.negatives == (logic.Theme("Preço", (1, 101)),)
 
 
-def test_final_request_has_only_names_and_counts_and_was_announced():
+def test_batches_send_nothing_besides_themselves():
     request = logic.prepare(numbered(101))
     shown, client = logic.preview(request), Classifier()
     report = run(client, request)
-    first, second, last = users(client)
-    assert shown.requests == 3 == len(client.sent)
-    assert shown.text == (
-        f"--- Pedido 1 de 3 ---\n{first}\n\n--- Pedido 2 de 3 ---\n{second}\n\n"
-        f"--- Pedido 3 de 3 ---\n{logic.LATER}"
-    )
-    assert shown.instructions == f"{client.sent[0][0]['content']}\n\n{client.sent[2][0]['content']}"
-    assert last.splitlines()[1:-1] == [
+    first, second = users(client)
+    assert shown.requests == len(client.sent) == 2
+    assert shown.text == f"--- Pedido 1 de 2 ---\n{first}\n\n--- Pedido 2 de 2 ---\n{second}"
+    assert report.open_summary and report.positives[0].ids == tuple(range(1, 102))
+    assert "Comentários 1 a 100: Parte." in report.summary
+
+
+@pytest.mark.parametrize("personal", [True, False])
+def test_summary_has_only_names_and_counts_and_equals_the_preview(personal):
+    base = run(Classifier(), logic.prepare(numbered(101)))
+    themes = (*base.positives, logic.Theme("Falar com ana@exemplo.com", (1,)))
+    base = logic.replace(base, positives=themes)
+    request = logic.summarize(base, personal=personal)
+    shown = logic.preview(request)
+    mark = re.search(r"Falar com (.*) \(1\)", shown.text)[1]
+    client = Classifier(closing={"resumo": f"Escreva a {mark}."})
+    report = run(client, request)
+    assert users(client) == [shown.text] and shown.requests == 1
+    assert client.sent[0][0]["content"] == shown.instructions
+    assert shown.text.splitlines()[1:-1] == [
         "Comentários: positivo: 33, neutro: 34, negativo: 34",
         "[1] positivo: Entrega (101)",
+        f"[2] positivo: Falar com {mark} (1)",
     ]
-    assert shown.tokens > sum(len(text) for text in (first, second)) * 0.6 + 9_000
-    assert report.summary == "Resumo geral." and not report.open_summary
+    assert (mark == "ana@exemplo.com") is not personal
+    assert shown.masked == ({"EMAIL": 1} if personal else {})
+    assert report.summary == "Escreva a ana@exemplo.com." and not report.open_summary
+    assert report.labels == base.labels and report.usage == Usage(30, 15, 45)
+    with pytest.raises(logic.InputError, match="já tem resumo"):
+        logic.summarize(report)
 
 
 def themed(positives, negatives):
@@ -371,39 +388,37 @@ def test_only_valid_groups_join_themes(groups, names):
     # Ordem no pedido: 1 Prazo, 2 Defeito, 3 Entrega, 4 Loja.
     client = Classifier({1: batch}, closing={"resumo": "r", "grupos": groups})
     client.bad[2] = json.dumps({"classificacao": {"1": "neutro"}})
-    report = whole(run(client, logic.prepare(numbered(101))))
+    report = run(client, logic.prepare(numbered(101)))
+    report = whole(run(client, logic.summarize(report)))
     assert sorted(theme.name for theme in report.positives) == sorted(names)
     assert [theme.name for theme in report.negatives] == ["Defeito"]
 
 
 @pytest.mark.parametrize("bad", ["x", "{}", AIError("Sem saldo.")])
-def test_failed_final_request_keeps_everything_and_can_be_redone(bad):
-    report = whole(run(Classifier({3: bad}), logic.prepare(numbered(101))))
-    assert not report.missing and report.open_summary
-    assert "resumo geral não foi feito" in report.warnings[0]
-    assert "Comentários 1 a 100: Parte." in report.summary
-
-    request = logic.complete(report)
-    shown, again = logic.preview(request), Classifier()
-    done = run(again, request)
-    assert users(again) == [shown.text] and shown.requests == 1
-    assert again.sent[0][0]["content"] == shown.instructions
-    assert done.summary == "Resumo geral." and done.labels == report.labels
-    assert not done.open_summary
+def test_failed_summary_keeps_everything_and_can_be_redone(bad):
+    base = run(Classifier(), logic.prepare(numbered(101)))
+    report = whole(run(Classifier({1: bad}), logic.summarize(base)))
+    report = whole(run(Classifier({1: bad}), logic.summarize(report)))
+    assert len(report.warnings) == 1 and "resumo geral não foi feito" in report.warnings[0]
+    assert (report.labels, report.summary) == (base.labels, base.summary) and report.open_summary
+    done = run(Classifier(), logic.summarize(report))
+    assert done.summary == "Resumo geral." and done.warnings == ()
 
 
-def test_final_request_waits_for_the_missing_batches():
-    client = Classifier({2: "x"})
-    report = run(client, logic.prepare(numbered(250)))
-    assert len(client.sent) == 3 and report.open_summary
-    request = logic.complete(report)
-    assert request.total == 2
-    assert run(Classifier(), request).summary == "Resumo geral."
+def test_completing_after_the_summary_asks_only_the_missing_and_reopens_it():
+    report = run(Classifier({2: "x"}), logic.prepare(numbered(250)))
+    report = run(Classifier(), logic.summarize(report))
+    client = Classifier()
+    done = whole(run(client, logic.complete(report)))
+    assert len(client.sent) == 1 and not done.missing and done.open_summary
+    assert not run(Classifier(), logic.prepare(numbered(100))).open_summary
 
 
-def test_final_request_masks_and_has_a_ceiling():
-    names = [(f"Falar com ana{n}@exemplo.com " + "x" * 200, 1) for n in range(300)]
+def test_summary_has_a_ceiling():
+    names = [(f"Falar com bia{n}@exemplo.com " + "x" * 200, 1) for n in range(299)]
+    names.append(("x" * 110 + " ana@exemplo.com", 2))  # o corte cairia no meio do e-mail
     client = Classifier({1: themed(names, []), 2: json.dumps({"classificacao": {"1": "neutro"}})})
     report = run(client, logic.prepare(numbered(101)))
-    assert "@exemplo" not in users(client)[2] and len(users(client)[2]) < 15_200
+    text = logic.preview(logic.summarize(report)).text
+    assert "@exem" not in text and " ana" not in text and len(text) < 15_200
     assert len(report.positives) == 300, "os que não couberam continuam no relatório"
