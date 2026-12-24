@@ -22,11 +22,17 @@ def _parser() -> argparse.ArgumentParser:
         epilog="Baixe apenas o que é seu ou o que você tem permissão de usar.",
     )
     parser.add_argument("link", help="endereço do vídeo")
-    parser.add_argument("--audio", action="store_true", help="baixa só o áudio, em MP3")
+    kind = parser.add_mutually_exclusive_group()
+    kind.add_argument("--audio", action="store_true", help="baixa só o áudio, em MP3")
+    kind.add_argument(
+        "--som-original",
+        action="store_true",
+        help="baixa só o som, sem converter (M4A, WebM...), para transcrever ou editar depois; "
+        f"vídeos de até {logic.MAX_SOUND_SECONDS // 3600} horas",
+    )
     parser.add_argument(
         "--qualidade",
         choices=logic.QUALITIES,
-        default="melhor",
         help="resolução máxima do vídeo (padrão: melhor)",
     )
     parser.add_argument(
@@ -63,13 +69,17 @@ def _save(outcome: logic.Outcome, folder: Path) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     cli.setup_streams()
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.som_original and args.qualidade:
+        parser.error("--qualidade vale só para vídeo: não use com --som-original")
+    mode = logic.SOUND if args.som_original else logic.AUDIO if args.audio else logic.VIDEO
 
     def action() -> None:
         logic.parse_url(args.link)
         if not args.saida_pasta.is_dir():
             raise logic.DownloadError(f"A pasta {args.saida_pasta} não existe.")
-        job = logic.Job(args.link, logic.AUDIO if args.audio else logic.VIDEO, args.qualidade)
+        job = logic.Job(args.link, mode, args.qualidade or "melhor")
         with tempfile.TemporaryDirectory(prefix="youtube-", ignore_cleanup_errors=True) as work:
             outcome = _download(job, Path(work))
             path = _save(outcome, args.saida_pasta)

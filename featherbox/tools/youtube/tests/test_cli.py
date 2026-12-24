@@ -51,6 +51,13 @@ def test_quality_reaches_the_client(folder, fake_client):
     assert fake_client.settings["format_sort"][0] == "res:720"
 
 
+def test_original_sound(folder, fake_client, capsys):
+    assert cli.main([URL, "--som-original", "--saida-pasta", str(folder)]) == 0
+    out, err = capsys.readouterr()
+    assert out == f"{folder / 'Título teste.webm'}\n" and "Canal · 1:15" in err
+    assert os.listdir(folder) == ["Título teste.webm"]
+
+
 def test_default_is_the_current_folder(folder, fake_client, monkeypatch):
     monkeypatch.chdir(folder)
     assert cli.main([URL]) == 0
@@ -96,7 +103,16 @@ def test_ctrl_c_leaves_nothing(tmp_path, folder, fake_client, monkeypatch, capsy
     assert os.listdir(temporary) == [] and os.listdir(folder) == []
 
 
-@pytest.mark.parametrize("args", [[], [URL, "--qualidade", "4k"]])
+@pytest.mark.parametrize(
+    "args",
+    [
+        [],
+        [URL, "--qualidade", "4k"],
+        [URL, "--som-original", "--audio"],
+        [URL, "--som-original", "--qualidade", "720"],
+        [URL, "--som-original", "--qualidade", "melhor"],
+    ],
+)
 def test_wrong_usage(args):
     with pytest.raises(SystemExit) as stop:
         cli.main(args)
@@ -107,3 +123,10 @@ def test_real_download_from_a_local_server(folder, local_video, capsys):
     assert cli.main([URL, "--audio", "--saida-pasta", str(folder)]) == 0
     assert (folder / "clipe.mp3").stat().st_size > 1000
     assert "Finalizando" in capsys.readouterr().err
+
+
+def test_real_original_sound(folder, local_video, capsys):
+    assert cli.main([URL, "--som-original", "--saida-pasta", str(folder)]) == 0
+    saved = Path(capsys.readouterr().out.strip())
+    assert saved == folder / "clipe.mp4"
+    assert saved.read_bytes() == (local_video.folder / "clipe.mp4").read_bytes()
