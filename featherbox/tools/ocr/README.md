@@ -6,9 +6,10 @@ próprio computador. Funciona sem internet: os modelos vêm dentro do pacote Pyt
 - **Entrada:** imagens png, jpg, webp, bmp, tiff (várias páginas) ou gif (primeiro quadro), uma ou
   várias, ou uma imagem copiada ("Colar imagem copiada").
 - **Saída (`output_type`):** `texto` (editável e copiável na tela), `arquivo:txt` e `arquivo:json`
-  (trechos com posição e confiança). Vai para a área temporária; use Salvar.
+  (trechos com posição e confiança). Vai para a área temporária; use Salvar. Os campos separados
+  pela IA saem em `arquivo:csv` ou JSON.
 - **Parâmetros pré-configuráveis:** `formato` (`txt`/`json`), `disposicao`
-  (`linhas`/`paragrafos`).
+  (`linhas`/`paragrafos`). Nenhum deles usa IA nem envia nada.
 
 ## Motor e licenças
 
@@ -26,11 +27,40 @@ No executável, o `packaging/featherbox.spec` inclui os dados do pacote `rapidoc
 ## Comportamento
 
 - Roda num processo separado; a memória volta ao sistema ao terminar.
-- Correções feitas na tela entram no `.txt` salvo; o `.json` traz sempre o reconhecimento
-  original. Mudar a disposição refaz o texto e descarta as correções.
+- Correções feitas na tela entram no arquivo salvo. No `.json`, elas vão em `texto_corrigido`, com um
+  aviso, e o reconhecimento original continua inteiro em `documentos`; sem correção, o `.json` é a
+  lista de documentos de sempre.
+- Mudar a disposição, extrair de novo ou usar "Voltar ao texto reconhecido" refaz o texto: se ele foi
+  corrigido, a tela pergunta antes.
 - Imagens deitadas ou de cabeça para baixo são detectadas quando a primeira leitura é duvidosa.
 - Capturas muito altas são lidas em faixas.
 - Imagem colada vira um PNG temporário, apagado ao fim da leitura.
+
+## Melhorar com IA (opcional)
+
+A leitura é sempre local. O cartão "Melhorar com IA" envia **só o texto** à DeepSeek, e só depois da
+prévia, que mostra exatamente o que sai. A imagem nunca sai do computador. Sem chave ou sem internet,
+o resto funciona igual.
+
+- **Máscara:** e-mail, CPF, CNPJ, telefone, CEP, cartão, Pix e senhas reconhecidas viram marcadores e
+  voltam aqui. Nomes, endereços e o nome do arquivo (nos títulos `=== nota.png ===`, quando há mais de
+  um) não são reconhecidos: leia a prévia.
+- **Corrigir erros de leitura:** as mudanças vêm da comparação dos dois textos, não do que a IA diz ter
+  feito. Entram sozinhas as que parecem erro de leitura (acento, "rn" no lugar de "m"). As que mexem em
+  número, data, valor, código, nome, sigla, endereço, negação ou dado mascarado, e as que apagam ou
+  acrescentam palavras, começam **fora do texto**, com "Confira". O texto só muda em "Aplicar ao texto",
+  e "Desfazer" volta atrás.
+- **Separar em campos:** cada valor é procurado, igual, no texto. "Está no texto" não prova que o valor é
+  daquele campo: compare com o trecho. Valor curto ("10") só conta com a linha de onde saiu. Valor que
+  não está no texto aparece como "não encontrado no texto"; campo que não existe fica vazio.
+- **Resposta interrompida** não vale como completa. Texto longo vai em blocos de 12 mil caracteres: o
+  bloco que falhou fica como estava e é listado. Nenhum pedido é refeito sozinho.
+- O texto da imagem é tratado como dado. Uma ordem escrita na imagem ainda pode confundir a IA; por isso
+  a conferência é feita no computador.
+
+Limites: 100 mil caracteres ou 5 mil linhas por vez. Uma palavra comum trocada por outra quase igual
+("filhos" e "filhas") entra na lista sem "Confira". Se o OCR leu um número errado, a IA não tem como
+saber: só a imagem diz. Cancelar no meio perde os blocos já recebidos.
 
 ## Limitações
 
@@ -86,13 +116,49 @@ if __name__ == "__main__":
 - `to_text(documents, "paragrafos")` une as linhas; `to_json` traz posição e confiança.
 - Outra ferramenta que só precise do OCR usa direto `featherbox_kit.ocr.runner.extract`.
 
+`improve` corrige ou separa em campos um texto que você já tem. Aceita qualquer IA com o método `chat`
+de `featherbox_kit.ai.AIClient`; esta é de mentira e não usa rede nem chave:
+
+```python
+import asyncio
+import json
+
+from featherbox_kit.ai import ChatResult
+from ocr import improve
+
+
+class MinhaIA:
+    async def chat(self, messages, *, model=None, json_mode=False, **options):
+        # Resposta ruim de propósito: além de corrigir "rnesa", mudou o valor.
+        return ChatResult(json.dumps({"texto_corrigido": "Uma mesa\nTotal: 1.260,90"}))
+
+
+request = improve.prepare_correction("Uma rnesa\nTotal: 1.250,90")
+print(improve.preview(request).text)  # exatamente o que será enviado
+result = asyncio.run(improve.correct(MinhaIA(), None, request))
+safe = [i for i in range(len(result.edits)) if i not in result.risky]
+assert improve.accept(result, safe) == "Uma mesa\nTotal: 1.250,90"
+assert improve.accept(result, []) == result.before
+```
+
+`improve.prepare_structure(texto, "data, total")` e `improve.structure` devolvem os campos, com `ok` e
+`state` em cada um. `result.warnings` e `result.missing` precisam aparecer para quem usa.
+
 Pela linha de comando:
 
 ```text
 python -m ocr.cli foto.png
 python -m ocr.cli pagina1.png pagina2.png --disposicao paragrafos --saida texto.txt
 python -m ocr.cli recibo.jpg --formato json > recibo.json
+python -m ocr.cli recibo.jpg --corrigir --ver-envio
+python -m ocr.cli recibo.jpg --corrigir --saida recibo.txt
+python -m ocr.cli recibo.jpg --estruturar "data, CNPJ, total" --saida recibo.csv
 ```
+
+`--corrigir` e `--estruturar` enviam o texto à DeepSeek, com a chave da variável `DEEPSEEK_API_KEY`;
+`--ver-envio` só mostra o que sairia. As mudanças que pedem conferência ficam como estavam e são listadas
+no stderr: `--aceitar-numeros` aplica as de números, datas, valores e códigos, e `--aceitar-tudo`, todas.
+Se algum bloco ficar sem resposta, o texto sai mesmo assim, com aviso e código 1.
 
 O andamento e os avisos vão para o stderr. Um arquivo ruim não impede a leitura dos outros; o código
 de saída é 1 se nenhum foi lido. Um destino existente só é trocado com `--substituir`. No PowerShell

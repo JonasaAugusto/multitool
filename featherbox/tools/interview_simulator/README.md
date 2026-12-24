@@ -12,9 +12,13 @@ pergunta por vez, feedback e notas a cada resposta e avaliação final.
 - **Notas:** de 0 a 10 em clareza, conteúdo, exemplos e objetividade, com motivo e o trecho da
   resposta que justifica cada uma. **São opinião da IA: servem para treinar e não preveem
   contratação nem aprovação.**
-- **Privacidade:** tema, contexto e respostas são enviados ao iniciar, responder ou encerrar.
-  E-mail, CPF, telefone e outros dados reconhecidos, além de senhas e chaves, vão mascarados; nomes
-  e endereços não são reconhecidos. A conversa fica só na memória, a não ser que você mande guardar.
+- **Privacidade:** iniciar, responder e encerrar mostram antes o texto exato do envio; nada sai sem o
+  clique em "Enviar agora". Cada envio leva tema, contexto e a conversa até ali. E-mail, CPF, telefone
+  e outros dados reconhecidos, além de senhas e chaves, vão mascarados; nomes e endereços não são
+  reconhecidos. A conversa fica só na memória, a não ser que você mande guardar.
+- **Entrevistas guardadas:** só com "Guardar esta entrevista", que começa desmarcada em cada uma. Se
+  você parar no meio, fica o que já foi respondido, como incompleta. A tela lista, abre como texto e
+  apaga, uma ou todas, com confirmação. Apagar não alcança cópias de segurança já feitas.
 - **Injeção de prompt:** o que você cola e o que a IA já disse vão delimitados, como dado e não como
   instrução. Isso reduz, mas não elimina, o risco: uma resposta que pede nota alta ainda pode render
   uma avaliação generosa. A resposta da IA é validada e exibida como texto puro.
@@ -147,7 +151,11 @@ python -m interview_simulator.cli --apagar-historico --dados entrevistas.json
 - Sem `--modelo`, vale o padrão do cliente (Flash); o app usa o Pro. A tela avulsa também usa o
   padrão. `DEEPSEEK_BASE_URL` muda o endereço da API.
 
-A tela, com os requisitos dela instalados, abre com `python -m interview_simulator.ui`.
+A tela, com os requisitos dela instalados, abre com `python -m interview_simulator.ui`. Aberta assim,
+as entrevistas guardadas somem ao fechar a janela. Para mantê-las, crie a tela com
+`StandaloneContext("interview_simulator", ai=cliente, data=JsonData("entrevistas.json"))`; o arquivo
+não é cifrado. O encerramento precisa chamar `page.shutdown()`, como faz `run_page`: é ali que uma
+entrevista interrompida é guardada.
 
 ## Testes
 

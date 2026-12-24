@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Coroutine, Sequence
 from typing import Any
 
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QResizeEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QHeaderView,
     QLineEdit,
+    QListWidget,
     QPlainTextEdit,
     QTableWidget,
     QTableWidgetItem,
@@ -17,18 +21,31 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from featherbox_kit.data import MemoryData
+from featherbox_kit.files import FileError
 from featherbox_kit.outgoing import sending
 from featherbox_kit.qt import dialogs, theme
 from featherbox_kit.qt.ai_panel import AIPanel
 from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row, subtitle
 
-from . import logic
+from . import history, logic
+
+_log = logging.getLogger(__name__)
 
 PRIVACY = (
     "O tema, o contexto e suas respostas vão à API da DeepSeek, fora deste computador, só depois "
     "de você ver a prévia e clicar em “Enviar agora”. Cada envio leva a conversa inteira até ali. "
-    "A conversa não é guardada."
+    "A conversa só é guardada se você marcar “Guardar esta entrevista”."
 )
+KEEP_NOTE = (
+    "Guarda tema, perguntas, respostas, notas e avaliação; o contexto, não. Se você parar no meio, "
+    "fica o que já foi respondido, como incompleta."
+)
+STORED = (
+    "Ficam junto dos dados desta ferramenta, onde este programa guarda os dele. Se ele fizer "
+    "cópias de segurança, elas vão junto, e apagar aqui não muda as cópias já feitas."
+)
+IN_MEMORY = "Aqui elas ficam só na memória: somem quando a janela fechar."
 WAITING = "Aguardando a DeepSeek…"
 
 
@@ -47,7 +64,7 @@ class _ScoresTable(QTableWidget):
     def __init__(self) -> None:
         super().__init__(len(logic.CRITERIA), 4)
         self.setAccessibleName("Notas por critério")
-        self.setHorizontalHeaderLabels(["Critério", "Nota", "Motivo", "Trecho da sua resposta"])
+        self.setHorizontalHeaderLabels(["Critério", "Nota", "Motivo", "Trecho"])
         self.verticalHeader().hide()
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
@@ -61,7 +78,7 @@ class _ScoresTable(QTableWidget):
         for index, score in enumerate(scores):
             cells = (
                 logic.LABELS[score.criterion],
-                logic.render_value(score),
+                logic.render_value(score).replace(" (", "\n("),
                 score.reason or ("A IA não explicou" if score.value is not None else "—"),
                 _quote(score),
             )
@@ -116,6 +133,115 @@ class ScoresView(QWidget):
         self.show()
 
 
+def _problem(error: Exception) -> str:
+    """O que dizer de uma falha ao ler ou gravar; do erro inesperado, só o tipo vai para o log."""
+    if isinstance(error, FileError | logic.InputError):
+        return str(error)
+    _log.error("Falha nas entrevistas guardadas: %s", type(error).__name__)
+    return "Não foi possível ler ou gravar as entrevistas."
+
+
+class HistoryCard(Card):
+    """Entrevistas guardadas: lista, leitura como texto puro e exclusão definitiva."""
+
+    removed = Signal()
+
+    def __init__(self, ctx: Any) -> None:
+        super().__init__("Entrevistas guardadas")
+        self.ctx = ctx
+        self._saved: list[tuple[str, logic.SavedInterview]] = []
+        self._unreadable = 0
+        self.list = QListWidget()
+        self.list.setAccessibleName("Entrevistas guardadas")
+        self.list.setFixedHeight(130)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.currentRowChanged.connect(self._open)
+        self.viewer = _box("Entrevista selecionada", 260)
+        self.viewer.setReadOnly(True)
+        self.remove_button = button("Apagar esta", "danger")
+        self.remove_button.clicked.connect(self.remove_current)
+        self.clear_button = button("Apagar todas", "danger")
+        self.clear_button.clicked.connect(self.remove_all)
+        self.status = StatusLabel()
+        self.empty = muted("Nenhuma entrevista guardada.")
+        in_memory = type(ctx.data) is MemoryData
+        for widget in (muted(IN_MEMORY if in_memory else STORED), self.empty, self.list):
+            self.body.addWidget(widget)
+        self.body.addWidget(self.viewer)
+        self.body.addLayout(row(self.remove_button, self.clear_button))
+        self.body.addWidget(self.status)
+        self.reload()
+
+    def reload(self) -> None:
+        self.status.clear()
+        try:
+            self._saved = history.saved(self.ctx.data)
+            self._unreadable = history.unreadable(self.ctx.data)
+        except Exception as error:  # um arquivo estragado não pode impedir a entrevista
+            self._saved, self._unreadable = [], 0
+            self.status.show_message(_problem(error), "error")
+        self.list.blockSignals(True)
+        self.list.clear()
+        self.list.addItems([_title(interview) for _, interview in self._saved])
+        self.list.blockSignals(False)
+        self._open(-1)
+        self.list.setVisible(bool(self._saved))
+        self.empty.setVisible(not self._saved and not self._unreadable)
+        self.clear_button.setVisible(bool(self._saved or self._unreadable))
+        if self._unreadable:
+            self.status.show_message(
+                f"Registros que não puderam ser lidos: {self._unreadable}. Continuam guardados; "
+                "“Apagar todas” também os apaga.",
+                "warn",
+            )
+
+    def _open(self, index: int) -> None:
+        shown = 0 <= index < len(self._saved)
+        self.viewer.setPlainText(logic.render_saved(self._saved[index][1]) if shown else "")
+        self.viewer.setVisible(shown)
+        self.remove_button.setVisible(shown)
+
+    def remove_current(self) -> None:
+        index = self.list.currentRow()
+        if not 0 <= index < len(self._saved):
+            return
+        item_id, interview = self._saved[index]
+        self._remove(
+            "Apagar entrevista",
+            f"Apagar em definitivo a entrevista “{_title(interview)}”?",
+            lambda: history.remove(self.ctx.data, item_id),
+            "Entrevista apagada.",
+        )
+
+    def remove_all(self) -> None:
+        count = len(self._saved) + self._unreadable
+        self._remove(
+            "Apagar todas",
+            f"Apagar em definitivo tudo o que está guardado aqui? Entrevistas: {count}.",
+            lambda: history.clear(self.ctx.data),
+            "Todas as entrevistas foram apagadas.",
+        )
+
+    def _remove(self, title: str, question: str, action: Callable[[], Any], done: str) -> None:
+        if not dialogs.confirm(self, title, f"{question} Não dá para desfazer.", "Apagar"):
+            return
+        try:
+            action()
+        except Exception as error:
+            self.status.show_message(_problem(error), "error")
+            return
+        self.ctx.confirm_change()
+        self.reload()
+        if self.status.isHidden():
+            self.status.show_message(done, "ok")
+        self.removed.emit()
+
+
+def _title(interview: logic.SavedInterview) -> str:
+    state = "" if interview.summary else " (incompleta)"
+    return f"{interview.when:%d/%m/%Y %H:%M} · {' '.join(interview.theme.split())}{state}"
+
+
 class InterviewPage(ToolPage):
     """O mesmo painel de IA serve às três ações: iniciar, responder e encerrar.
 
@@ -126,10 +252,16 @@ class InterviewPage(ToolPage):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(ctx, parent)
         self.interview: logic.Interview | None = None  # só depois da primeira pergunta
+        self.summary: logic.Summary | None = None
+        self.saved_id: str | None = None  # a entrevista da tela, se já foi guardada
         self.body.addWidget(self._build_setup())
         self.body.addWidget(self._build_chat())
         self.body.addWidget(self._build_sending())
+        self.history = HistoryCard(ctx)
+        self.history.removed.connect(self._saved_removed)
+        self.body.addWidget(self.history)
         self.body.addStretch(1)
+        self._unsubscribe = ctx.data_restored.subscribe(self.history.reload)
         self._refresh()
 
     def _build_setup(self) -> Card:
@@ -176,6 +308,12 @@ class InterviewPage(ToolPage):
         self.reset_button.clicked.connect(self.new_interview)
         card.body.addWidget(self.ai)
         card.body.addLayout(row(self.finish_button, self.reset_button))
+        self.keep = QCheckBox("Guardar esta entrevista")
+        self.keep.setAccessibleDescription(KEEP_NOTE)
+        self.keep.toggled.connect(self._keep_toggled)
+        self.keep_note = muted(KEEP_NOTE)
+        card.body.addWidget(self.keep)
+        card.body.addWidget(self.keep_note)
         return card
 
     def apply_params(self, params: dict[str, Any]) -> None:
@@ -188,6 +326,9 @@ class InterviewPage(ToolPage):
 
     def shutdown(self) -> None:
         self.ai.shutdown()
+        self._unsubscribe()
+        if problem := self._save():
+            self.ctx.notify("A entrevista não foi guardada", problem)
 
     # -- ações: cada uma só abre a prévia -------------------------------------
     def _start_or_answer(self) -> None:
@@ -258,7 +399,9 @@ class InterviewPage(ToolPage):
         def done(summary: logic.Summary) -> None:
             self._append("Avaliação final", logic.render_summary(summary))
             self.scores.show_result("Notas da entrevista inteira", summary)
+            self.summary = summary
             self.ai.status.show_message("Entrevista encerrada.", "ok")
+            self._save_and_show()
 
         self._propose(request, lambda: interview.finish(self.ctx.ai, self.ctx.ai_model), done)
 
@@ -273,14 +416,53 @@ class InterviewPage(ToolPage):
 
     def reset(self) -> None:
         self.ai.withdraw()
+        if not self._save_and_show():
+            return  # a conversa fica na tela; desmarcar a opção libera o descarte
         self.ai.cancel()  # a resposta de uma conversa descartada é ignorada
-        self.interview = None
+        self.interview = self.summary = self.saved_id = None
+        self.keep.setChecked(False)  # a escolha não passa para a próxima entrevista
         self.transcript.clear()
         self.scores.hide()
         self.answer.clear()
         self.ai.status.clear()
         self.ai.show_usage(None)
         self._refresh()
+
+    # -- guardar --------------------------------------------------------------
+    def _save(self) -> str:
+        """Guarda a entrevista se a opção estiver marcada, uma vez só. Devolve o problema, ou ""."""
+        interview = self.interview
+        if not self.keep.isChecked() or self.saved_id or not interview or not interview.answers:
+            return ""
+        try:
+            record = logic.to_record(interview, self.summary)
+            self.saved_id = history.save(self.ctx.data, record)
+        except Exception as error:
+            return _problem(error)
+        return ""
+
+    def _save_and_show(self) -> bool:
+        before = self.saved_id
+        if problem := self._save():
+            self.ai.status.show_message(f"A entrevista não foi guardada. {problem}", "error")
+            return False
+        if self.saved_id != before:
+            self.ctx.confirm_change()
+            self.history.reload()
+            self.ai.status.show_message("Entrevista guardada.", "ok")
+        return True
+
+    def _keep_toggled(self) -> None:
+        if self.interview is not None and self.interview.finished:  # marcada depois do fim
+            self._save_and_show()
+            self._refresh()
+
+    def _saved_removed(self) -> None:
+        """Se a apagada é a da tela, a opção volta desmarcada, para ela não ser guardada de novo."""
+        if self.saved_id and self.ctx.data.item(history.COLLECTION, self.saved_id) is None:
+            self.keep.setChecked(False)
+            self.saved_id = None
+            self._refresh()
 
     # -- estado -------------------------------------------------------------
     def _busy(self) -> bool:
@@ -334,13 +516,18 @@ class InterviewPage(ToolPage):
             field.setEnabled(interview is None and not busy)
         self.chat_card.setVisible(interview is not None)
         self.answer.setEnabled(talking)
+        self.answer.setVisible(talking)
         self.answer.setReadOnly(busy)
         self.ai.run_button.setText("Iniciar entrevista" if interview is None else "Enviar resposta")
         self.ai.run_button.setEnabled(not busy and (interview is None or talking))
+        self.ai.run_button.setVisible(interview is None or talking)
         self.ai.mask_box.setVisible(interview is None)  # vale para a entrevista inteira
         self.finish_button.setVisible(interview is not None)
         self.finish_button.setEnabled(talking and not busy and interview.answers > 0)
         self.reset_button.setVisible(interview is not None)
+        self.keep.setVisible(interview is not None)
+        self.keep_note.setVisible(interview is not None)
+        self.keep.setEnabled(self.saved_id is None)
 
 
 if __name__ == "__main__":

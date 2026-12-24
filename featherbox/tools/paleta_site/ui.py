@@ -12,15 +12,18 @@ import time
 from typing import Any
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPixmap
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QGridLayout,
     QHeaderView,
+    QLabel,
     QLineEdit,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QWidget,
 )
 
 from featherbox_kit.net import NetError, parse_url
@@ -34,7 +37,7 @@ from featherbox_kit.qt.widgets import (
     row,
 )
 
-from . import fetch, logic
+from . import fetch, logic, roles
 
 _SWATCH = 18
 _log = logging.getLogger(__name__)
@@ -47,7 +50,41 @@ def swatch(color: str) -> QIcon:
         value.setAlpha(int(color[7:], 16))
     pixmap = QPixmap(_SWATCH, _SWATCH)
     pixmap.fill(value)
+    painter = QPainter(pixmap)
+    painter.setPen(QColor(128, 128, 128))  # sem contorno, o branco some no tema claro
+    painter.drawRect(0, 0, _SWATCH - 1, _SWATCH - 1)
+    painter.end()
     return QIcon(pixmap)
+
+
+class RolesView(QWidget):
+    """Uma linha por papel: amostra, código e motivo. Só texto puro: o motivo vem da página."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(12)
+        grid.setColumnStretch(3, 1)
+        self.rows: dict[str, tuple[QLabel, QLabel, QLabel]] = {}
+        for line, name in enumerate(roles.ROLES):
+            sample, code, reason = QLabel(), QLabel(), muted("")
+            sample.setFixedWidth(_SWATCH)
+            for label in (code, reason):
+                label.setTextFormat(Qt.TextFormat.PlainText)
+                label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            reason.setWordWrap(True)
+            for column, widget in enumerate((sample, QLabel(name.capitalize()), code, reason)):
+                grid.addWidget(widget, line, column)
+            self.rows[name] = (sample, code, reason)
+
+    def show_roles(self, found: tuple[roles.Role, ...]) -> None:
+        self.setVisible(bool(found))
+        for role in found:
+            sample, code, reason = self.rows[role.name]
+            sample.setPixmap(swatch(role.color).pixmap(_SWATCH) if role.color else QPixmap())
+            code.setText(role.color or roles.NOT_FOUND)
+            reason.setText(role.describe())
 
 
 def _table(columns: tuple[str, ...]) -> QTableWidget:
@@ -98,6 +135,8 @@ class PaletaSitePage(ToolPage):
         results = Card("Resultado")
         self.summary = muted("Nada analisado ainda.")
         results.body.addWidget(self.summary)
+        self.roles = RolesView()
+        results.body.addWidget(self.roles)
         self.tabs = QTabWidget()
         self.colors = _table(("Cor", "Usos", "Onde"))
         self.colors.cellDoubleClicked.connect(lambda *_: self.copy_color())
@@ -184,6 +223,7 @@ class PaletaSitePage(ToolPage):
         self.export_status.clear()
         self.export_button.setEnabled(result is not None)
         self.copy_button.setEnabled(bool(result and result.colors))
+        self.roles.show_roles(result.roles if result else ())
         colors = result.colors if result else []
         _fill(
             self.colors,

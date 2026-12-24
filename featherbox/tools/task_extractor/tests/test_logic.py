@@ -48,7 +48,7 @@ def test_rejects_bad_input(text):
 
 @pytest.mark.parametrize(
     "data",
-    [[], {}, {"tarefas": "x"}, {"tarefas": ["x"]}, {"tarefas": [{"titulo": " "}]}],
+    [[], {}, {"tarefas": "x"}, {"tarefas": None}],
 )
 def test_rejects_unexpected_reply(data):
     with pytest.raises(logic.TaskError):
@@ -103,3 +103,54 @@ def test_csv_neutralizes_formulas(start):
     task = logic.Task(f"{start}1", "alta", f"{start}2", f"{start}3", f"{start}4")
     row = logic.export([task], "csv").decode("utf-8-sig").splitlines()[1]
     assert row == f"'{start}1;alta;'{start}2;'{start}3;'{start}4"
+
+
+def titles(count):
+    return {"tarefas": [{"titulo": f"Tarefa {number}"} for number in range(count)]}
+
+
+def test_no_task_is_cut_in_silence():
+    result = logic.parse_extraction(titles(250))
+    assert len(result.tasks) == 250 and result.warnings == ()
+    result = logic.parse_extraction(titles(logic.MAX_TASKS + 7))
+    assert [result.tasks[0].title, result.tasks[-1].title] == ["Tarefa 0", "Tarefa 999"]
+    assert "7 tarefas ficaram de fora" in result.warnings[0]
+
+
+def test_task_with_a_problem_stays_marked_among_the_good_ones():
+    middle = {"titulo": " ", "detalhes": ["enviar o contrato", "duas vias"], "prazo": "2026-01-09"}
+    data = {"tarefas": [{"titulo": "A"}, middle, "solta", None, {"titulo": "B"}]}
+    result = logic.parse_extraction(data)
+    assert [task.title for task in result.tasks] == ["A", "(sem título)", "B"]
+    task = result.tasks[1]
+    assert (task.details, task.due) == ("enviar o contrato; duas vias", "2026-01-09")
+    assert "tarefa sem título" in task.issues and not result.tasks[0].issues
+    assert "2 itens" in result.warnings[0] and "solta" in result.warnings[0]
+
+
+def test_unknown_priority_is_reported():
+    result = logic.parse_extraction({"tarefas": [{"titulo": "A", "prioridade": "urgente"}]})
+    assert result.tasks[0].priority == "média" and "urgente" in result.tasks[0].issues[0]
+
+
+@pytest.mark.parametrize(
+    "due,expected",
+    [
+        ("", ""),
+        ("2026-01-05", ""),
+        ("09/01/2026", ""),
+        ("2026-02-31", "data inexistente"),
+        ("31/02/2026", "data inexistente"),
+        ("2026-00-10", "data inexistente"),
+        ("9999-12-31", "data inexistente"),
+        ("2026-01-04", "prazo no passado"),
+        ("sexta", "prazo a confirmar"),
+        ("2026-01-09 15h", "prazo a confirmar"),
+    ],
+)
+def test_deadline_is_checked(due, expected):
+    today = date(2026, 1, 5)
+    assert logic.check_due(due, today) == expected
+    task = logic.parse_extraction({"tarefas": [{"titulo": "A", "prazo": due}]}, today).tasks[0]
+    assert task.due == due and (expected in task.issues if expected else not task.issues)
+    assert (logic.due_date(due) is None) == (expected not in ("", "prazo no passado") or not due)

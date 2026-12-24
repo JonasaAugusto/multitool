@@ -1,0 +1,350 @@
+"""Cartão "Melhorar com IA" da tela do OCR: prévia do envio, mudanças e campos.
+
+O cartão nunca mexe no texto sozinho: o que o usuário aplica sai pelo sinal ``applied``.
+"""
+
+from __future__ import annotations
+
+import html
+from collections.abc import Callable
+from typing import Any
+
+from PySide6.QtCore import Signal
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QComboBox,
+    QFormLayout,
+    QHeaderView,
+    QLineEdit,
+    QPlainTextEdit,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from featherbox_kit.files import FileError
+from featherbox_kit.qt import theme
+from featherbox_kit.qt.ai_panel import AIPanel
+from featherbox_kit.qt.dialogs import confirm
+from featherbox_kit.qt.edits_view import EditRow, EditsView
+from featherbox_kit.qt.widgets import Card, SaveButton, StatusLabel, button, muted, row
+
+from . import improve
+
+PRIVACY = (
+    "Só o texto desta tela vai à API da DeepSeek, e só depois que você ler a prévia e clicar em "
+    "“Enviar agora”. A imagem não sai deste computador."
+)
+
+
+class SaveOnDemand(SaveButton):
+    """Prepara o arquivo só na hora de salvar."""
+
+    def __init__(self, ctx: Any, prepare: Callable[[], None], text: str = "Salvar") -> None:
+        self._prepare = prepare
+        super().__init__(ctx, text)
+
+    def save(self):
+        self._prepare()
+        return super().save()
+
+    def discard_pending(self) -> None:
+        """Apaga o arquivo preparado que não foi salvo."""
+        previous = self.artifact
+        if previous is None:
+            return
+        try:
+            if self.ctx.files.get(previous.id).is_pending:
+                self.ctx.files.discard(previous.id)
+        except FileError:
+            pass  # já removido pela Lixeira
+        self.set_artifact(None)
+
+
+class ImproveCard(Card):
+    applied = Signal(str)  # o texto que deve ocupar a caixa
+
+    def __init__(self, ctx: Any, text: QPlainTextEdit, stem: Callable[[], str]) -> None:
+        super().__init__("Melhorar com IA (opcional)")
+        self.ctx = ctx
+        self.text = text
+        self._stem = stem
+        self.structured: improve.Structured | None = None
+        self.correction: improve.Correction | None = None
+        self._expected = ""  # o que a caixa tinha quando a lista valia para ela
+        self._undo: str | None = None
+
+        self.toggle = button("")
+        self.toggle.clicked.connect(lambda: self.expand(self.content.isHidden()))
+        self.body.addLayout(row(self.toggle))
+        self.content = QWidget()
+        layout = QVBoxLayout(self.content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        self.mode = QComboBox()
+        self.mode.addItem("Corrigir erros de leitura", "corrigir")
+        self.mode.addItem("Separar em campos", "campos")
+        self.wanted = QLineEdit()
+        self.wanted.setPlaceholderText("Data, CNPJ, total… (vazio: a IA escolhe)")
+        self.form = QFormLayout()
+        self.form.addRow("O que fazer", self.mode)
+        self.form.addRow("Campos", self.wanted)
+        layout.addLayout(self.form)
+        self.ai = AIPanel(ctx, PRIVACY, "Ver o que será enviado", maskable=True)
+        self.ai.run_button.clicked.connect(self.propose)
+        layout.addWidget(self.ai)
+        self.mode.currentIndexChanged.connect(self._mode_changed)
+        self.wanted.textChanged.connect(self.ai.withdraw)
+        text.textChanged.connect(self.ai.withdraw)
+        self.status = StatusLabel()
+        self.warnings = StatusLabel()
+        layout.addWidget(self.status)
+        layout.addWidget(self.warnings)
+        layout.addWidget(self._build_edits())
+        layout.addWidget(self._build_fields())
+        self.body.addWidget(self.content)
+        self.form.setRowVisible(self.wanted, False)
+        self.expand(False)
+        self.clear()
+
+    def _build_edits(self) -> QWidget:
+        self.edits_box = QWidget()
+        layout = QVBoxLayout(self.edits_box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        layout.addWidget(
+            muted(
+                "O texto só muda quando você clicar em “Aplicar ao texto”, e só com as aceitas. "
+                "Compare com a imagem as que pedem “Confira”."
+            )
+        )
+        self.edits = EditsView(decide=True)
+        # Aceitar de uma vez as de conferir pede uma confirmação.
+        self.edits.risky_button.clicked.disconnect(self.edits.accept_risky)
+        self.edits.risky_button.clicked.connect(self.accept_risky)
+        self.edits.changed.connect(self._show_status)
+        layout.addWidget(self.edits)
+        self.apply_button = button("Aplicar ao texto", "primary")
+        self.apply_button.clicked.connect(self.apply)
+        self.undo_button = button("Desfazer")
+        self.undo_button.clicked.connect(self.undo)
+        layout.addLayout(row(self.apply_button, self.undo_button))
+        return self.edits_box
+
+    def _build_fields(self) -> QWidget:
+        self.fields_box = QWidget()
+        layout = QVBoxLayout(self.fields_box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        layout.addWidget(
+            muted(
+                "“Está no texto” quer dizer que o valor foi lido na imagem, não que a IA o pôs no "
+                "campo certo: compare com o trecho."
+            )
+        )
+        self.table = QTableWidget(0, 4)
+        self.table.setAccessibleName("Campos")
+        self.table.setHorizontalHeaderLabels(["Campo", "Valor", "Situação", "Trecho"])
+        self.table.verticalHeader().hide()
+        self.table.setTabKeyNavigation(False)
+        self.table.setMinimumHeight(200)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        # Linhas altas o bastante: em tela estreita, a situação não pode ficar cortada.
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        layout.addWidget(self.table)
+        self.fields_format = QComboBox()
+        self.fields_format.setAccessibleName("Formato dos campos")
+        self.fields_format.addItem("Planilha (.csv)", "csv")
+        self.fields_format.addItem("JSON (.json)", "json")
+        self.save_fields = SaveOnDemand(self.ctx, self._prepare_fields, "Salvar campos")
+        self.save_fields.saved.connect(
+            lambda path: self.status.show_message(f"Salvo em {path}", "ok")
+        )
+        layout.addLayout(row(self.fields_format, self.save_fields))
+        return self.fields_box
+
+    def expand(self, visible: bool) -> None:
+        self.content.setVisible(visible)
+        self.toggle.setText("Ocultar" if visible else "Mostrar opções")
+
+    def _mode_changed(self) -> None:
+        self.ai.withdraw()
+        self.form.setRowVisible(self.wanted, self.mode.currentData() == "campos")
+
+    def reset(self) -> None:
+        """O texto vai ser trocado por outra leitura: nada do anterior vale mais."""
+        self.ai.withdraw()
+        self.ai.cancel()
+        self.clear()
+
+    def clear(self) -> None:
+        self.correction = None
+        self.structured = None
+        self._undo = None
+        self.undo_button.setEnabled(False)
+        self.status.clear()
+        self.warnings.clear()
+        self.edits.set_rows(())
+        self.edits_box.hide()
+        self.table.setRowCount(0)
+        self.fields_box.hide()
+        # O arquivo de campos que não foi salvo continua na Lixeira.
+        self.save_fields.set_artifact(None)
+
+    def shutdown(self) -> None:
+        self.ai.shutdown()
+
+    # -- envio -----------------------------------------------------------------
+    def propose(self) -> None:
+        """Mostra o que sairia. Quem envia é o “Enviar agora” do painel."""
+        if not self.ai.run_button.isEnabled():
+            return
+        text, personal = self.text.toPlainText(), self.ai.mask_personal
+        fields = self.mode.currentData() == "campos"
+        try:
+            if fields:
+                request = improve.prepare_structure(text, self.wanted.text(), personal=personal)
+            else:
+                request = improve.prepare_correction(text, personal=personal)
+        except improve.InputError as error:
+            self.ai.status.show_message(str(error), "error")
+            return
+        if fields:
+            self.ai.propose(
+                improve.preview(request),
+                lambda: improve.structure(self.ctx.ai, self.ctx.ai_model, request),
+                self._show_fields,
+                model=self.ctx.ai_model,
+            )
+            return
+        self.ai.propose(
+            improve.preview(request),
+            lambda: improve.correct(
+                self.ctx.ai, self.ctx.ai_model, request, on_progress=self.ai.show_progress
+            ),
+            self._show_correction,
+            model=self.ctx.ai_model,
+        )
+
+    # -- correção --------------------------------------------------------------
+    def _show_correction(self, result: improve.Correction) -> None:
+        self.clear()
+        self.correction, self._expected = result, result.before
+        self.edits.set_rows(
+            [
+                EditRow(e.before, e.after, result.reasons.get(i, ""), risky=i in result.risky)
+                for i, e in enumerate(result.edits)
+            ]
+        )
+        self.edits_box.setVisible(bool(result.edits))
+        self.warnings.show_message("\n".join(result.warnings), "warn")
+        self.ai.show_usage(result.usage, result.model or self.ctx.ai_model)
+        self._show_status()
+
+    def _show_status(self) -> None:
+        result = self.correction
+        if result is None:
+            return
+        if result.missing:
+            count = len(result.missing)
+            what = "1 bloco ficou" if count == 1 else f"{count} blocos ficaram"
+            self.status.show_message(f"Correção incompleta: {what} sem corrigir.", "warn")
+        elif not result.edits:
+            self.status.show_message("A IA não mudou nada no texto.", "ok")
+        elif waiting := len(self.edits.pending()):
+            self.status.show_message(f"Confira com a imagem. Por decidir: {waiting}.", "warn")
+        else:
+            self.status.show_message("Mudanças prontas para aplicar.", "ok")
+
+    def accept_risky(self) -> None:
+        count = len(self.correction.risky) if self.correction else 0
+        what = "1 mudança" if count == 1 else f"{count} mudanças"
+        message = f"{what} em número, nome ou sentido. Você já comparou com a imagem?"
+        if count and confirm(self, "Aceitar as de conferir?", message, "Aceitar"):
+            self.edits.accept_risky()
+
+    def apply(self) -> None:
+        if self.correction is None:
+            return
+        current = self.text.toPlainText()
+        if current != self._expected and not confirm(
+            self,
+            "Trocar o texto editado?",
+            "Você editou o texto depois que a IA o recebeu. Aplicar as mudanças apaga essas "
+            "edições; “Desfazer” as traz de volta.",
+            "Aplicar",
+        ):
+            return
+        accepted = self.edits.accepted()
+        self.applied.emit(improve.accept(self.correction, accepted))
+        self._undo, self._expected = current, self.text.toPlainText()
+        self.undo_button.setEnabled(True)
+        left = len(self.edits.pending())
+        message = f"Mudanças no texto: {len(accepted)} de {len(self.correction.edits)}."
+        if left:
+            message += f" Por decidir, fora do texto: {left}."
+        incomplete = bool(left or self.correction.missing)
+        self.status.show_message(message, "warn" if incomplete else "ok")
+
+    def undo(self) -> None:
+        """Volta ao texto de antes de aplicar, inclusive com as edições à mão."""
+        if self._undo is None:
+            return
+        if self.text.toPlainText() != self._expected and not confirm(
+            self,
+            "Desfazer?",
+            "Você editou o texto depois de aplicar. Desfazer apaga essas edições.",
+            "Desfazer",
+        ):
+            return
+        self.applied.emit(self._undo)
+        self._undo, self._expected = None, self.text.toPlainText()
+        self.undo_button.setEnabled(False)
+        self.status.show_message("O texto voltou a ser o de antes de aplicar.")
+
+    # -- campos ----------------------------------------------------------------
+    def _show_fields(self, result: improve.Structured) -> None:
+        self.clear()
+        self.structured = result
+        warn = QColor(theme.current().warn)
+        self.table.setRowCount(len(result.fields))
+        for index, field in enumerate(result.fields):
+            state = ": ".join(filter(None, (field.state, field.note)))
+            state = state[:1].upper() + state[1:]
+            for column, text in enumerate((field.name, field.value, state, field.quote)):
+                item = QTableWidgetItem(text)
+                # O Qt adivinha se a dica é HTML: escapar garante que o texto apareça como é.
+                item.setToolTip(f"<p>{html.escape(text)}</p>" if text else "")
+                if column == 2 and not field.ok:
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                    item.setForeground(warn)
+                self.table.setItem(index, column, item)
+        self.fields_box.show()
+        self.save_fields.setEnabled(True)
+        self.warnings.show_message("\n".join(result.warnings), "warn")
+        self.ai.show_usage(result.usage, result.model or self.ctx.ai_model)
+        found = sum(field.ok for field in result.fields)
+        complete = found == len(result.fields)
+        self.status.show_message(
+            f"Campos com valor que está no texto: {found} de {len(result.fields)}.",
+            "ok" if complete else "warn",
+        )
+
+    def _prepare_fields(self) -> None:
+        if self.structured is None:
+            return
+        self.save_fields.discard_pending()
+        fmt = self.fields_format.currentData()
+        if fmt == "csv":
+            content = improve.structured_to_csv(self.structured).encode("utf-8-sig")
+        else:
+            content = improve.structured_to_json(self.structured).encode("utf-8")
+        self.save_fields.set_artifact(
+            self.ctx.files.create(f"{self._stem()}-campos.{fmt}", content)
+        )

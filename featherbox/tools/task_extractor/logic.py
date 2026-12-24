@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import secrets
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -14,11 +15,14 @@ from typing import Any
 from featherbox_kit.ai import AIClient, Usage, parse_json
 
 MAX_TEXT_CHARS = 30_000
-MAX_TASKS = 200
+MAX_TASKS = 1000
+NO_TITLE = "(sem título)"
 PRIORITIES = ("alta", "média", "baixa")
 FORMATS = {"md": "Markdown", "csv": "CSV", "json": "JSON"}
 _WEEKDAYS = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira")
 _WEEKDAYS += ("sábado", "domingo")
+_ISO_DATE = re.compile(r"([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})")
+_BR_DATE = re.compile(r"([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})")
 
 _SYSTEM = """Você extrai tarefas de mensagens, e-mails e anotações, em português do Brasil.
 
@@ -50,6 +54,7 @@ class Task:
     due: str = ""
     owner: str = ""
     details: str = ""
+    issues: tuple[str, ...] = ()  # o que conferir, em português
 
 
 @dataclass(frozen=True)
@@ -57,6 +62,7 @@ class Extraction:
     tasks: list[Task] = field(default_factory=list)
     questions: list[str] = field(default_factory=list)
     usage: Usage = Usage()
+    warnings: tuple[str, ...] = ()
 
 
 def build_messages(text: str, today: date | None = None) -> list[dict[str, str]]:
@@ -74,6 +80,10 @@ def build_messages(text: str, today: date | None = None) -> list[dict[str, str]]
 
 
 def _clean(value: Any) -> str:
+    if isinstance(value, list):
+        return "; ".join(filter(None, map(_clean, value)))
+    if isinstance(value, dict):
+        value = json.dumps(value, ensure_ascii=False)
     if not isinstance(value, str | int | float) or isinstance(value, bool):
         return ""
     text = str(value).encode("utf-8", "replace").decode("utf-8")
@@ -88,25 +98,83 @@ def normalize_priority(value: Any) -> str:
     return text if text in PRIORITIES else "média"
 
 
-def parse_extraction(data: Any) -> Extraction:
+def _date_parts(text: str) -> tuple[int, int, int] | None:
+    text = text.strip()
+    if match := _ISO_DATE.fullmatch(text):
+        year, month, day = match.groups()
+    elif match := _BR_DATE.fullmatch(text):
+        day, month, year = match.groups()
+    else:
+        return None
+    return int(year), int(month), int(day)
+
+
+def due_date(text: str) -> date | None:
+    """AAAA-MM-DD ou DD/MM/AAAA que exista, de 1900 a 2199. Qualquer outra coisa não é data."""
+    parts = _date_parts(text)
+    if parts is None or not 1900 <= parts[0] <= 2199:
+        return None
+    try:
+        return date(*parts)
+    except ValueError:
+        return None
+
+
+def check_due(text: str, today: date) -> str:
+    """O problema do prazo, em português; "" se está certo ou vazio."""
+    if not text.strip():
+        return ""
+    due = due_date(text)
+    if due is None:
+        return "data inexistente" if _date_parts(text) else "prazo a confirmar"
+    return "prazo no passado" if due < today else ""
+
+
+def _read_task(item: dict[str, Any], today: date) -> Task:
+    """Lê o que a IA mandou; o que veio errado fica na tarefa, com o problema em palavras."""
+    issues = []
+    title, priority = _clean(item.get("titulo")), _clean(item.get("prioridade"))
+    if not title:
+        issues.append("tarefa sem título")
+    if priority and priority.lower() not in (*PRIORITIES, "media"):
+        issues.append(f"prioridade “{priority}” não reconhecida")
+    due = _clean(item.get("prazo"))
+    if issue := check_due(due, today):
+        issues.append(issue)
+    return Task(
+        title or NO_TITLE,
+        normalize_priority(priority),
+        due,
+        _clean(item.get("responsavel")),
+        _clean(item.get("detalhes")),
+        issues=tuple(issues),
+    )
+
+
+def _counted(count: int, one: str, many: str) -> str:
+    return f"1 {one}" if count == 1 else f"{count} {many}"
+
+
+def parse_extraction(data: Any, today: date | None = None) -> Extraction:
+    """Nenhuma tarefa some calada: a que tem problema fica marcada, e a que não coube é contada."""
     if not isinstance(data, dict) or not isinstance(data.get("tarefas"), list):
         raise TaskError("A resposta da IA não veio no formato esperado. Tente de novo.")
-    tasks = []
-    for item in data["tarefas"][:MAX_TASKS]:
-        if not isinstance(item, dict) or not _clean(item.get("titulo")):
-            raise TaskError("A IA devolveu uma tarefa em formato inválido. Tente de novo.")
-        tasks.append(
-            Task(
-                _clean(item["titulo"]),
-                normalize_priority(item.get("prioridade")),
-                _clean(item.get("prazo")),
-                _clean(item.get("responsavel")),
-                _clean(item.get("detalhes")),
-            )
+    today = today or date.today()
+    items = data["tarefas"]
+    tasks = [_read_task(item, today) for item in items if isinstance(item, dict)]
+    warnings = []
+    if unread := [_clean(item)[:80] for item in items if not isinstance(item, dict)]:
+        count = _counted(len(unread), "item da resposta veio", "itens da resposta vieram")
+        shown = "; ".join(filter(None, unread[:5]))
+        warnings.append(
+            f"{count} fora do formato, sem entrar na lista" + (f": {shown}" if shown else ".")
         )
+    if len(tasks) > MAX_TASKS:
+        count = _counted(len(tasks) - MAX_TASKS, "tarefa ficou", "tarefas ficaram")
+        warnings.append(f"A lista mostra as {MAX_TASKS} primeiras; {count} de fora.")
     raw = data.get("duvidas")
-    questions = [q for q in map(_clean, raw if isinstance(raw, list) else []) if q]
-    return Extraction(tasks, questions)
+    questions = [q for q in map(_clean, raw if isinstance(raw, list) else [raw]) if q]
+    return Extraction(tasks[:MAX_TASKS], questions, warnings=tuple(warnings))
 
 
 def to_markdown(tasks: Sequence[Task]) -> str:
@@ -142,6 +210,7 @@ def to_csv(tasks: Sequence[Task]) -> str:
 def to_json(tasks: Sequence[Task]) -> str:
     names = {"title": "titulo", "priority": "prioridade", "due": "prazo"}
     names |= {"owner": "responsavel", "details": "detalhes"}
+    names["issues"] = "problemas"
     items = [{names[key]: value for key, value in asdict(task).items()} for task in tasks]
     return json.dumps({"tarefas": items}, ensure_ascii=False, indent=2)
 

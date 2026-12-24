@@ -16,8 +16,8 @@ from . import fetch, logic
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Extrai cores, fontes e variáveis de cor do HTML e do CSS, sem executar "
-        "JavaScript.",
+        description="Extrai cores, fontes e variáveis de cor do HTML e do CSS, com o papel das "
+        "cores (fundo, texto e destaque), sem executar JavaScript.",
         epilog="Com um endereço, este computador acessa o site e as folhas de estilo que ele "
         "referencia; endereços locais ou privados são recusados. Com --arquivo, nada usa a rede.",
     )

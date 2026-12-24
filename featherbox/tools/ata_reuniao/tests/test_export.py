@@ -1,8 +1,9 @@
 """A ata em Markdown e em texto."""
 
+import dataclasses
 import re
 
-from .. import export, minutes, transcript, verify
+from .. import edits, export, minutes, transcript, verify
 
 TALK = """[00:00:05 | Ana] Fica decidido, vamos fechar com a Acme.
 [00:12:05 | Bia] O João manda o contrato até sexta.
@@ -86,3 +87,30 @@ def test_without_time_or_confirmed_speaker():
     )
     text = export.to_text(made, read)
     assert "[sem horário, fala 1] Fechar" in text and "Trecho: “vamos" in text
+
+
+def test_what_the_user_changed_is_marked_and_the_quote_stays():
+    done, read = build(RAWS)
+    pairs = edits.keyed(done.items)
+    changes = {
+        pairs[1][0]: edits.Edit("Mandar o contrato assinado", "Marta", "dia 12"),
+        pairs[2][0]: edits.Edit("Rever o preço", "Bia", "logo"),
+    }
+    done = dataclasses.replace(done, items=edits.kept(done.items, changes))
+    for render in (export.to_markdown, export.to_text):
+        text = render(done, read)
+        assert "Mandar o contrato assinado" in text and "Prazo: dia 12" in text
+        assert text.count("Atenção: editado por você") == 2 and "como foi dito" not in text
+        assert "“O João manda o contrato até sexta”" in text
+        assert "Responsável: Bia" in text and "Prazo: logo" in text
+
+
+def test_single_summary_is_plain_text_and_says_when_it_is_old():
+    done, read = build(RAWS)
+    old = edits.Overview("- Um *dois*\n\n1. Três", ("número que não está nos itens: 3",), True)
+    text = export.to_markdown(done, read, old)
+    part = section(text, "Resumo único, escrito pela IA, sem prova")
+    assert "\n\\- Um \\*dois\\*\n" in part and "\n1\\. Três\n" in part
+    assert "Atenção: número que não está nos itens: 3" in part and export.STALE in part
+    assert "Resumo único" not in export.to_markdown(done, read)
+    assert "\n- Um *dois*\n" in export.to_text(done, read, old)

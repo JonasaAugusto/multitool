@@ -2,11 +2,34 @@
 
 import asyncio
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 
 from featherbox_kit.net import NetError
 
 from .. import fetch, logic
+
+
+def test_roles(qtbot, tool_context):
+    ctx = tool_context("paleta_site")
+    widget = ctx.app.registry.page_class("paleta_site")(ctx)
+    qtbot.addWidget(widget)
+    assert widget.roles.isHidden()
+    widget._show(logic.analyze(["body{background:#fff} :root{--primary:#06c}"]))
+    assert not widget.roles.isHidden()
+    shown = {
+        name: (code.text(), reason.text(), sample.pixmap().isNull())
+        for name, (sample, code, reason) in widget.roles.rows.items()
+    }
+    assert shown == {
+        "fundo": ("#ffffff", "fundo de body", False),
+        "texto": ("não identificado", "sem indício suficiente no CSS", True),
+        "destaque": ("#0066cc", "provável: variável --primary", False),
+    }
+    for _, code, reason in widget.roles.rows.values():
+        assert code.textFormat() == reason.textFormat() == Qt.TextFormat.PlainText
+    widget._show(None)
+    assert widget.roles.isHidden()
 
 
 def test_page(qtbot, tool_context, monkeypatch):

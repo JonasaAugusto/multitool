@@ -17,8 +17,27 @@ quando você pede.
 
 **Para fazer a ata, a transcrição sai do computador:** ela é enviada à DeepSeek, só quando você manda.
 E-mails, CPFs, telefones, senhas e outros formatos reconhecidos vão como marcadores e voltam na ata;
-nomes, endereços por extenso e o assunto da conversa vão como estão. Veja antes o texto exato com
-`--ver-envio`.
+nomes, endereços por extenso e o assunto da conversa vão como estão. A tela mostra o texto exato
+antes, e só o botão "Enviar agora" envia; na linha de comando, use `--ver-envio`.
+
+O **resumo único** é outro pedido, com prévia própria, só com os itens que têm trecho.
+
+## Na tela
+
+1. Escolha a gravação ou a transcrição, ou cole o texto. Só a gravação precisa do modelo.
+2. Revise o texto. Sem marcar "Revisei a transcrição", nada pode ser enviado; editar desmarca. Se o
+   texto sugere nomes ("Ana: ..."), eles só valem como autores depois que você confirma.
+3. "Fazer a ata" mostra o que vai sair. Se uma parte falhar, há um botão só para ela.
+4. Escolha um item para ver a fala, o horário e o trecho destacado. Você pode corrigir texto,
+   responsável e prazo, ou excluir o item. O corrigido leva "editado por você" e mantém o trecho.
+5. Copie ou salve em Markdown ou texto.
+
+**O que fica guardado:** a transcrição (a cada 15 segundos, enquanto é feita), a sua revisão, as
+respostas pagas e as correções vão para `ctx.data`, sem máscara, para uma queda não custar o trabalho.
+No Featherbox esse lugar é cifrado e entra no backup. Fora dele, o padrão é a memória, que se perde
+ao fechar, e a tela diz isso; `JsonData` grava em arquivo, sem cifra. Só uma reunião fica guardada: ao
+abrir a tela ela é oferecida, e "Apagar esta reunião" a remove. Depois de uma queda, a transcrição volta
+marcada como incompleta: ela não continua do ponto em que parou.
 
 ## Antes de gravar
 
@@ -47,8 +66,8 @@ gravação.
   além do que o modelo ocupa. Acima de 4 horas, divida a gravação.
 - É demorado, principalmente sem GPU.
 - Se a transcrição for cancelada ou falhar no meio, o que já saiu é entregue, com o aviso de até que
-  minuto foi. Não há retomada: transcrever de novo recomeça do início. Se o próprio programa for
-  encerrado à força, ou o computador desligar, o que ainda não foi salvo se perde.
+  minuto foi. Não há retomada: transcrever de novo recomeça do início. Pela linha de comando, se o
+  programa for encerrado à força, ou o computador desligar, o que ainda não foi salvo se perde.
 
 ## O que a ata garante, e o que não
 
@@ -65,8 +84,8 @@ gravação.
 - Uma fala que tente dar ordens à IA vai isolada como dado. Isso reduz o risco, não o elimina.
 - Reunião longa vai em partes de até 30.000 caracteres. Se uma falha, a ata começa com "ATA
   INCOMPLETA" e o intervalo que falta.
-- Se a própria transcrição parou no meio, o texto salvo não guarda esse aviso: a ata cobre só o que
-  foi transcrito. O comando avisa e sai com o código 1 na hora de transcrever.
+- Se a própria transcrição parou no meio, o texto salvo começa com "# Aviso: Transcrição incompleta",
+  e a ata feita dele repete o aviso. Não apague essa linha: sem ela, a ata parece inteira.
 
 ## Usar em outro projeto
 
@@ -99,6 +118,9 @@ assert result.complete and result.items[0].proven and result.items[0].owner == "
 `extract` guarda cada resposta em `request`. Depois de erro ou cancelamento, `minutes.assemble(request)`
 monta a ata parcial, e chamar `extract` de novo com o mesmo `request` só pede o que falta.
 `minutes.dump` e `minutes.load` levam as respostas a um arquivo e de volta.
+
+`edits` guarda as correções do usuário à parte da resposta da IA, `overview` escreve o resumo único,
+e `saved.Drafts(data)` guarda e recupera a reunião em qualquer `featherbox_kit.data.DataStore`.
 
 A leitura e a edição não usam rede, modelo nem Qt:
 
@@ -152,6 +174,8 @@ falha, transcrição ou ata incompleta (o que foi feito é gravado), 2 uso errad
 que já estava pronto.
 
 ## Testes
+
+As licenças do modelo e do motor estão em `LICENCAS.md`.
 
 `pytest featherbox/tools/ata_reuniao` não usa o modelo nem a internet. O modelo e a IA são de mentira; os
 testes que leem áudio geram o arquivo na hora e são pulados sem o ffmpeg.

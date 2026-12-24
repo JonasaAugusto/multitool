@@ -1,4 +1,7 @@
+import csv
+import io
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -8,6 +11,7 @@ import pytest
 from featherbox_kit.ocr.layout import Item
 
 from .. import cli, logic
+from .test_improve import CPF, FakeAI, item, swap
 from .test_logic import PHRASE, draw
 
 ROOT = Path(__file__).parents[cli.__name__.count(".") + 1]
@@ -131,4 +135,131 @@ def test_existing_output_is_refused_before_reading(image, reader, tmp_path, caps
 def test_wrong_usage(args):
     with pytest.raises(SystemExit) as stop:
         cli.main(args)
+    assert stop.value.code == 2
+
+
+# -- IA ------------------------------------------------------------------------
+TEXT = f"Pagarnento da rnesa\nTotal 1.250,90\nPara Arnanda\nCPF {CPF}\n"
+WRONG = (
+    ("Pagarnento", "Pagamento"),
+    ("rnesa", "mesa"),
+    ("1.250,90", "1.260,90"),
+    ("Arnanda", "Amanda"),
+)
+
+
+@pytest.fixture
+def receipt(image, monkeypatch):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DEEPSEEK_BASE_URL", raising=False)
+    items = [Item(t, 0.99, 0, n * 20, 90, n * 20 + 12) for n, t in enumerate(TEXT.splitlines())]
+    reads = []
+
+    def extract(sources, *, auto_rotate, on_status):
+        reads.append(sources)
+        return [logic.Document(s.name, [logic.Page(items)]) for s in sources]
+
+    monkeypatch.setattr(logic, "extract", extract)
+    return str(image), reads
+
+
+def outputs(capsysbinary):
+    return [part.decode("utf-8") for part in capsysbinary.readouterr()]
+
+
+def test_correct_keeps_numbers_and_names_and_lists_them(receipt, capsysbinary):
+    path, _ = receipt
+    assert cli.main([path, "--corrigir", "--uso"], FakeAI(swap(*WRONG))) == 0
+    out, err = outputs(capsysbinary)
+    assert out == TEXT.replace("Pagarnento", "Pagamento").replace("rnesa", "mesa")
+    assert "“1.250,90” → “1.260,90”: muda número" in err
+    assert "“Arnanda” → “Amanda”: muda nome" in err
+    assert "aplicadas: 2 de 4" in err and "total 15" in err
+
+
+def test_accepting_numbers_or_everything(receipt, capsysbinary):
+    path, _ = receipt
+    assert cli.main([path, "--corrigir", "--aceitar-numeros"], FakeAI(swap(*WRONG))) == 0
+    out, err = outputs(capsysbinary)
+    assert "1.260,90" in out and "Arnanda" in out and "1.250,90" not in err
+    assert cli.main([path, "--corrigir", "--aceitar-tudo"], FakeAI(swap(*WRONG))) == 0
+    out, err = outputs(capsysbinary)
+    assert "Amanda" in out and "ficou como estava" not in err
+
+
+def test_corrected_json_has_the_original(receipt, capsysbinary):
+    path, _ = receipt
+    assert cli.main([path, "--corrigir", "--formato", "json"], FakeAI(swap(*WRONG))) == 0
+    data = json.loads(outputs(capsysbinary)[0])
+    assert "mesa" in data["texto_corrigido"]
+    assert data["documentos"][0]["paginas"][0]["texto"] == TEXT.strip()
+
+
+def test_preview_needs_no_key_and_shows_what_would_be_sent(receipt, capsysbinary):
+    path, _ = receipt
+    for option in ("--corrigir", "--estruturar"):
+        refuse = FakeAI(AssertionError("não era para enviar"))
+        assert cli.main([path, option, "--ver-envio"], refuse) == 0
+        shown, err = outputs(capsysbinary)
+        assert "nada foi enviado" in err and CPF not in shown and not refuse.calls
+        reply = swap() if option == "--corrigir" else {"campos": [item("Total", "1.250,90")]}
+        client = FakeAI(reply)
+        assert cli.main([path, option], client) == 0
+        outputs(capsysbinary)
+        sent = client.calls[0][0][1]["content"]
+        # Os códigos são sorteados a cada pedido; o resto é igual.
+        random_codes = re.compile(r"(?<=-)[0-9a-f]{16}(?=>)|(?<=CPF-)[0-9a-f]+(?=-)")
+        assert random_codes.sub("*", shown) == random_codes.sub("*", sent)
+    assert cli.main([path, "--corrigir", "--ver-envio"]) == 0
+
+
+def test_structure_in_json_and_csv(receipt, tmp_path, capsysbinary):
+    path, _ = receipt
+    fields = {"campos": [item("total", "1.250,90", "Total 1.250,90"), item("CNPJ", "11")]}
+    assert cli.main([path, "--estruturar", "total, CNPJ"], FakeAI(fields)) == 0
+    out, err = outputs(capsysbinary)
+    states = [field["situacao"] for field in json.loads(out)["campos"]]
+    assert states == ["está no texto", "não encontrado no texto"]
+    assert "Aviso: Valores que não foram encontrados no texto: 1" in err
+    target = tmp_path / "campos.csv"
+    assert cli.main([path, "--estruturar", "--saida", str(target)], FakeAI(fields)) == 0
+    rows = list(csv.reader(io.StringIO(target.read_text("utf-8-sig")), delimiter=";"))
+    assert rows[1][:3] == ["total", "1.250,90", "está no texto"]
+
+
+def test_without_a_key_it_fails_before_reading(receipt, capsysbinary):
+    path, reads = receipt
+    assert cli.main([path, "--corrigir"]) == 1
+    out, err = outputs(capsysbinary)
+    assert out == "" and "DEEPSEEK_API_KEY" in err and reads == []
+    assert cli.main([path]) == 0  # sem IA, continua igual
+    assert outputs(capsysbinary) == [TEXT, ""]
+
+
+def test_interrupted_reply_is_a_failure(receipt, monkeypatch, tmp_path, capsysbinary):
+    path, _ = receipt
+    target = tmp_path / "novo.txt"
+    args = [path, "--corrigir", "--saida", str(target)]
+    assert cli.main(args, FakeAI(swap(*WRONG), reason="length")) == 1
+    assert "cortada" in outputs(capsysbinary)[1] and not target.exists()
+    monkeypatch.setattr(logic, "to_text", lambda *a: "a rnesa azul\n" * 1500)
+    assert cli.main(args, FakeAI(swap(("rnesa", "mesa")), {"outro": 1})) == 1
+    assert "incompleta" in outputs(capsysbinary)[1]
+    assert "a mesa azul" in target.read_text("utf-8")  # o que foi pago não se perde
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--corrigir", "--estruturar"],
+        ["--formato", "csv"],
+        ["--estruturar", "--formato", "txt"],
+        ["--aceitar-numeros"],
+        ["--ver-envio"],
+        ["--sem-mascara"],
+    ],
+)
+def test_ai_options_that_do_not_fit(args):
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["a.png", *args])
     assert stop.value.code == 2

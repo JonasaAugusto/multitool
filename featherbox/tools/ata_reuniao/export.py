@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
+from .edits import Overview, is_edited
 from .minutes import Minutes
 from .transcript import NO_SPEAKER, NO_TIME, Transcript
 from .verify import DECISION, PENDING, TASK, UNCHECKED, ItemOfMinutes
@@ -21,16 +22,19 @@ NOTICE = (
     "de usar."
 )
 
+STALE = "os itens da ata mudaram depois que este resumo foi escrito"
+
 _SPECIAL = re.compile(r"([\\`*_{}\[\]<>#|~!$])")
+_LIST = re.compile(r"^(\d*)([-+=.)])")
 _LINK = re.compile(r":(?=//)|(?<=\bwww)\.", re.IGNORECASE)
 
 
-def to_markdown(minutes: Minutes, transcript: Transcript) -> str:
-    return _render(minutes, transcript, _escape, markdown=True)
+def to_markdown(minutes: Minutes, transcript: Transcript, overview: Overview | None = None) -> str:
+    return _render(minutes, transcript, overview, _escape, markdown=True)
 
 
-def to_text(minutes: Minutes, transcript: Transcript) -> str:
-    return _render(minutes, transcript, _one_line, markdown=False)
+def to_text(minutes: Minutes, transcript: Transcript, overview: Overview | None = None) -> str:
+    return _render(minutes, transcript, overview, _one_line, markdown=False)
 
 
 def _one_line(text: str) -> str:
@@ -43,7 +47,12 @@ def _escape(text: str) -> str:
 
 
 def _render(
-    minutes: Minutes, transcript: Transcript, plain: Callable[[str], str], *, markdown: bool
+    minutes: Minutes,
+    transcript: Transcript,
+    overview: Overview | None,
+    plain: Callable[[str], str],
+    *,
+    markdown: bool,
 ) -> str:
     def title(text: str) -> str:
         return f"## {text}" if markdown else text.upper()
@@ -61,6 +70,15 @@ def _render(
     lines += [NOTICE, ""]
     if notes := (*transcript.warnings, *minutes.warnings):
         lines += [title("Avisos"), "", *(f"- {plain(note)}" for note in notes), ""]
+
+    if overview is not None:
+        lines += [title("Resumo único, escrito pela IA, sem prova"), ""]
+        for paragraph in filter(str.strip, overview.text.splitlines()):
+            text = plain(paragraph)
+            # Num começo de linha, "- " e "1. " virariam lista.
+            lines += [_LIST.sub(r"\1\\\2", text) if markdown else text, ""]
+        notes = (*overview.warnings, *((STALE,) if overview.stale else ()))
+        lines += [*(f"- Atenção: {plain(note)}" for note in notes), *([""] if notes else [])]
 
     lines += [title("Resumo por parte"), ""]
     for part in minutes.summaries:
@@ -93,6 +111,10 @@ def _item(item: ItemOfMinutes, transcript: Transcript, plain: Callable[[str], st
     proof = item.proof
     if not item.proven:
         lines = [f"- {plain(f'[{UNCHECKED}]')} ({KIND_NAMES[item.kind]}) {plain(item.text)}"]
+        if item.owner != NO_SPEAKER:  # só o usuário preenche: sem prova, o da IA é recusado
+            lines.append(f"  - Responsável: {plain(item.owner)}")
+        if item.due:
+            lines.append(f"  - Prazo: {plain(item.due)}")
         lines.append(f"  - Trecho alegado pela IA: “{plain(proof.quote)}”")
     else:
         when = f"{NO_TIME}, fala {proof.line}" if proof.when == NO_TIME else proof.when
@@ -100,7 +122,8 @@ def _item(item: ItemOfMinutes, transcript: Transcript, plain: Callable[[str], st
         if item.kind == TASK or item.owner != NO_SPEAKER:
             lines.append(f"  - Responsável: {plain(item.owner)}")
         if item.due:
-            lines.append(f"  - Prazo, como foi dito: {plain(item.due)}")
+            said = "" if is_edited(item) else ", como foi dito"
+            lines.append(f"  - Prazo{said}: {plain(item.due)}")
         lines.append(f"  - Trecho{_speakers(item, transcript, plain)}: “{plain(proof.quote)}”")
     return lines + [f"  - Atenção: {plain(note)}" for note in item.warnings]
 

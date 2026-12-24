@@ -1,7 +1,7 @@
 # Paleta de um site (`paleta_site`)
 
 Extrai cores, fontes e variáveis de cor do HTML e do CSS de uma página pública, como referência de
-design.
+design, e mostra qual cor é o fundo, o texto e o destaque.
 
 - **Dependências:** `httpx` (BSD), em `requirements.txt`.
 - **Entrada:** um endereço `http(s)`.
@@ -18,6 +18,27 @@ da área pintada na tela, e inclui regras que a página talvez não use.
 
 Não são vistos: estilos criados por JavaScript, cores dentro de imagens/SVG, `lab()`, `lch()`,
 `color()` e `color-mix()`.
+
+## Papel das cores
+
+Fundo, texto e destaque saem de uma regra local, sem IA, e só apontam para cores extraídas da
+página. Os indícios, em ordem:
+
+1. fundo e texto: `body`, depois `html` ou `:root`;
+2. variáveis da página inteira com nome de papel (`--bg`, `--text`, `--primary`…);
+3. destaque: cor dos links, fundo dos botões e `accent-color`;
+4. contagem: só quando uma cor aparece ao menos duas vezes, sem empate, e soma um terço dos usos.
+
+O destaque precisa ser uma cor viva e diferente do fundo e do texto. Sai como **provável** o que vem
+só do nome de uma variável ou da contagem, e também quando os indícios divergem. Sem indício
+suficiente, o papel aparece como **não identificado**: nenhuma cor padrão do navegador é presumida.
+
+Ficam fora dos indícios as regras que não valem sempre (tema escuro, largura de tela, impressão,
+animação, `body.classe`) e os degradês. Classes utilitárias, como `<body class="bg-white">`, não são
+ligadas ao elemento; nesses sites o papel costuma ficar provável ou não identificado.
+
+No JSON, os papéis ficam em `roles` (`name`, `color`, `reason`, `sure`). No CSS, em `--papel-fundo`,
+`--papel-texto` e `--papel-destaque`, só os identificados.
 
 ## Segurança
 
@@ -48,6 +69,9 @@ paleta = logic.analyze_html(pagina)
 assert paleta.colors[0].value == "#3366ff"
 assert paleta.fonts[0].name == "Inter" and paleta.fonts[0].google
 assert paleta.variables == [("--marca", "#3366ff")]
+fundo, texto, destaque = paleta.roles
+assert fundo.color == ""  # a página não diz a cor de fundo
+assert destaque.color == "#3366ff" and not destaque.sure  # provável: variável --marca
 print(logic.to_css(paleta).decode())
 print(paleta.warnings)  # a folha do Google não foi baixada
 ```
@@ -89,4 +113,4 @@ A tela, com os requisitos dela instalados, abre com `python -m paleta_site.ui`.
 .venv\Scripts\python.exe -m pytest featherbox/tools/paleta_site
 ```
 
-DNS e HTTP são simulados; nenhum teste usa a rede.
+DNS e HTTP são simulados, ou o HTTP vem de um servidor local; nenhum teste usa a internet.

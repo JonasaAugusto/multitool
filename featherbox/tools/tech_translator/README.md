@@ -1,16 +1,55 @@
 # Tradutor técnico PT↔EN (`tech_translator`)
 
-Traduz entre português e inglês mantendo o contexto técnico: código, comandos, identificadores e
-termos consagrados (deploy, commit, cache) não são traduzidos.
+Traduz entre português e inglês sem enviar nem mudar o que é técnico: código, links, caminhos e
+variáveis viram marcadores antes do envio e voltam idênticos. O que não voltar é avisado.
 
-- **IA:** DeepSeek Flash. O texto só é enviado ao clicar em **Traduzir** e sai do computador. É
-  tratado como dado: ordens escritas nele são traduzidas, não obedecidas (isso reduz, mas não
-  elimina, o risco de injeção de prompt).
-- **Entrada:** texto (até 30.000 caracteres), sentido (`auto`, `pt-en`, `en-pt`) e contexto ou
-  glossário opcional.
-- **Saída (`output_type`):** `texto` (editável, com botão Copiar). Nada é gravado em disco.
+- **IA:** DeepSeek Flash. **Revisar envio** mostra o texto exato; só **Enviar agora** o manda para
+  fora do computador. O texto é tratado como dado: ordens escritas nele são traduzidas, não
+  obedecidas (isso reduz, mas não elimina, o risco de injeção de prompt).
+- **Entrada:** texto (até 200.000 caracteres), sentido (`auto`, `pt-en`, `en-pt`), contexto e
+  glossário opcionais. Com `auto`, o idioma é reconhecido neste computador, pelo primeiro bloco.
+- **Saída (`output_type`):** `texto` (editável, com botão Copiar). A tradução não é gravada em disco.
 - **Dependências:** nenhuma na lógica; o cliente da DeepSeek, que vem no kit, usa `httpx` (BSD).
 - **Parâmetros pré-configuráveis:** `texto`, `direcao` (só preenchem a tela).
+
+## O que é protegido
+
+Blocos entre cercas (``` ou ~~~), código entre crases, links, e-mails, caminhos do Windows e do Linux,
+arquivos com extensão conhecida, `{nome}`, `${VAR}`, `$VAR`, `%VAR%`, `%s`, `{{ x }}`, `--opcao`,
+`snake_case`, `camelCase`, `NomeDeClasse`, `funcao()` e tags HTML. Senhas, chaves e tokens
+reconhecidos são sempre mascarados; CPF, telefone e outros dados pessoais também, a não ser que você
+desmarque a caixa. Nomes de pessoas e endereços não são reconhecidos: leia a prévia.
+
+Depois da resposta, a ferramenta confere e avisa:
+
+- trecho protegido que sumiu ou se repetiu, e marcador inventado pela IA, que é retirado;
+- número que não voltou escrito igual (1.000 e 1,000 são diferentes);
+- parágrafos ou itens de lista a menos, parágrafos a mais, tamanho estranho e texto que parece ter
+  voltado sem tradução;
+- termo do glossário que aparece menos vezes na tradução do que no original.
+
+**Traduzir comentários do código** vem desligado: o padrão é o código intacto. Ligado, só o texto dos
+comentários de `#`, `//`, `--` e `/* */` dos blocos entre cercas é enviado. Se a resposta mudar
+qualquer outra parte do código, o trecho inteiro fica no original, com aviso.
+
+O que não é percebido: código sem cercas nem crases, nome de uma palavra só (`total`), dois trechos ou
+números que trocaram de lugar entre si, e frase traduzida com o sentido errado. O texto de atributos
+de HTML (`title="..."`) não é traduzido.
+
+## Textos longos
+
+O texto é dividido em blocos de até 8.000 caracteres, sem cortar código, e vai um pedido por bloco; a
+prévia diz quantos são. Cada pedido leva também o fim do bloco anterior, para dar continuidade. Um
+bloco que falhou ou foi interrompido fica no original, entre `[não traduzido]` e `[fim do trecho não
+traduzido]`. **Refazer o que faltou** envia só esses; o que já chegou não é pago de novo. Isso vale
+enquanto a tela está aberta: a tradução em andamento não é guardada.
+
+## Glossário
+
+Um termo por linha, português antes do igual: `fila = queue`. Vale nos dois sentidos, até 500 termos.
+Só vão no pedido os termos que aparecem no bloco. A conferência conhece singular e plural comuns; verbo
+conjugado ou pronome no lugar do termo dá alarme falso. No Featherbox, o glossário salvo fica cifrado
+com os dados da ferramenta. Fora dele, some ao fechar, ou fica no arquivo de `--dados`, **sem cifrar**.
 
 ## Exemplo
 
@@ -27,65 +66,78 @@ A lógica não usa Qt e aceita qualquer IA: basta um objeto com o método `chat`
 import asyncio
 
 from featherbox_kit.ai import AIError, ChatResult, Usage
-from tech_translator import logic
+from tech_translator import glossary, logic
 
 
 class MinhaIA:
     async def chat(self, messages, *, model=None, json_mode=False, **options):
-        # Troque por uma chamada à sua IA. A resposta é só o texto traduzido.
-        reply = "Roll back the deploy before opening the pull request."
-        return ChatResult(reply, usage=Usage(300, 80, 380))
+        # Troque por uma chamada à sua IA. A resposta é só o texto traduzido, com os marcadores.
+        request = messages[-1]["content"]
+        mark = request[request.index("[[CODIGO-") :].split("]]")[0] + "]]"
+        return ChatResult(f"The queue is full. Run {mark}.", usage=Usage(300, 80, 380))
 
 
 async def main():
-    messages = logic.build_messages(
-        "Faz o rollback do deploy antes de abrir o pull request.", "pt-en", "fila = queue"
-    )
+    terms = glossary.parse_lines("fila = queue")
+    job = logic.prepare("A fila está cheia. Rode `limpar --tudo`.", "pt-en", terms=terms)
+    print(logic.preview(job).text)  # o texto exato que sairia
+    received = {}  # o que chegou; para retomar, passe-o de novo a translate
     try:
-        result = await logic.translate(MinhaIA(), None, messages)
+        result = await logic.translate(
+            MinhaIA(),
+            None,
+            job,
+            received,
+            on_block=lambda i, block, usage: received.update({i: block}),
+        )
     except (logic.TranslationError, AIError) as error:
         print("A tradução falhou:", error)
         return
     print(result.text)
-    assert result.text.startswith("Roll back") and not result.truncated
-    print("Tokens:", result.usage.total_tokens)
-    assert result.usage.total_tokens == 380
+    assert result.text == "The queue is full. Run `limpar --tudo`."
+    assert not result.warnings and not result.truncated and result.usage.total_tokens == 380
 
 
 asyncio.run(main())
 ```
 
-Os sentidos estão em `logic.DIRECTIONS`; o contexto é opcional e é cortado em 1.000 caracteres.
-`result.truncated` indica que a IA parou no meio e a tradução está incompleta.
+`prepare` protege, divide e monta as mensagens sem enviar; `preview` e `translate` usam as mesmas.
+Entrada vazia, grande demais ou só com código levanta `TranslationError` ali, antes de qualquer envio.
+As opções são `terms`, `comments` (traduzir comentários) e `personal` (mascarar dados pessoais).
 
-O segundo argumento de `translate` é o nome do modelo; `None` usa o padrão do cliente. Entrada vazia
-ou grande demais levanta `TranslationError` já em `build_messages`, antes de qualquer envio. Uma
-resposta vazia também levanta `TranslationError`; falha de conexão, de chave ou do serviço levanta
-`AIError`.
+Em `translate`, o segundo argumento é o nome do modelo; `None` usa o padrão do cliente. `result.warnings`
+traz o que a conferência achou. `result.truncated` diz que falta algum bloco: ele tem `text` igual a
+`None` em `result.blocks` e está no original em `result.text`. Se nenhum bloco deu certo, `translate`
+levanta `AIError`, com a mensagem do primeiro erro. `glossary.load` e `glossary.store` guardam os termos em
+qualquer `featherbox_kit.data.DataStore`.
 
 Para usar a DeepSeek, troque `MinhaIA()` pelo cliente que acompanha o kit. O texto e o contexto saem
-do computador:
+do computador, já com os marcadores:
 
 ```text
 import os
 from featherbox_kit.deepseek import DeepSeekClient
 
 client = DeepSeekClient(lambda: os.environ.get("DEEPSEEK_API_KEY", ""))
-result = await logic.translate(client, None, messages)
+result = await logic.translate(client, None, job)
 ```
 
 Pela linha de comando, com a DeepSeek e a chave na variável de ambiente `DEEPSEEK_API_KEY`:
 
 ```text
 python -m tech_translator.cli LEIAME.md --direcao pt-en --saida README.md
-python -m tech_translator.cli - --contexto "fila = queue" --uso < texto.txt
+python -m tech_translator.cli LEIAME.md --ver-envio
+python -m tech_translator.cli - --glossario termos.txt --traduzir-comentarios --uso < texto.txt
 ```
 
-A saída padrão traz só a tradução; avisos, tokens e erros vão para o stderr. Se a resposta vier
-cortada, o texto parcial é entregue com um aviso. `--modelo` troca o modelo. Um arquivo existente só
-é trocado com `--substituir`. `DEEPSEEK_BASE_URL` muda o endereço da API.
+A saída padrão traz só a tradução; avisos, tokens e erros vão para o stderr. `--ver-envio` mostra o que
+sairia e termina, sem chave e sem enviar. Se faltar algum bloco, o texto parcial é entregue e o código de
+saída é 1; rodar de novo refaz tudo, porque a linha de comando não guarda o que já veio. `--sem-mascara`
+libera os dados pessoais, menos o e-mail, protegido como um link. `--modelo` troca o modelo. Um arquivo
+existente só é trocado com `--substituir`. `DEEPSEEK_BASE_URL` muda o endereço da API.
 
-A tela, com os requisitos dela instalados, abre com `python -m tech_translator.ui`.
+A tela, com os requisitos dela instalados, abre com `python -m tech_translator.ui`. Para guardar o
+glossário, use `python -m tech_translator.ui --dados termos.json`: **esse arquivo não é cifrado**.
 
 ## Testes
 

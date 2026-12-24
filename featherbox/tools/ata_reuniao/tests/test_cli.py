@@ -127,7 +127,9 @@ def test_incomplete_is_saved_and_fails(
     use(monkeypatch, fakes.fails_after_forty)
     target = tmp_path / "parcial.txt"
     assert cli.main([machine, ONLY, "--saida", str(target)]) == 1
-    assert len(target.read_text("utf-8").splitlines()) == 40
+    rows = target.read_text("utf-8").splitlines()
+    assert rows[0].startswith("# Aviso: Transcrição incompleta: vai só até 00:06:39")
+    assert rows[1] == "" and len(rows) == 42
     assert "Transcrição incompleta: vai só até 00:06:39 de 01:00:00" in capsys.readouterr().err
 
 
@@ -155,8 +157,8 @@ def test_ctrl_c_keeps_what_was_done(machine, monkeypatch, capsys, target):
     assert cli.main([machine, ONLY]) == 1
     out, err = capsys.readouterr()
     assert not fakes.multiprocessing.active_children()
-    assert len(out.splitlines()) == expected
-    assert ("incompleta" in err) is bool(expected)
+    assert out.count("Fala ") == expected
+    assert ("incompleta" in err) is ("incompleta" in out) is bool(expected)
 
 
 def test_without_model_nothing_is_downloaded(machine, without_model, monkeypatch, capsys):
@@ -361,3 +363,15 @@ def test_people_are_only_named_with_confirmation(talk, capsys):
     assert "Responsável: não identificado" in out and "--confirmar-pessoas" in err
     assert cli.main([str(talk), "--formato", "txt", "--confirmar-pessoas"], client) == 0
     assert "Responsável: Ana" in capsys.readouterr().out
+
+
+def test_minutes_of_a_cut_transcript_say_so(tmp_path, capsys):
+    cut_file = tmp_path / "cortada.txt"
+    cut_file.write_text(f"# Aviso: Transcrição incompleta: vai só até 00:12:05.\n\n{TALK}", "utf-8")
+    ai = FakeAI({"resumo": "Contrato.", "itens": []})
+    assert cli.main([str(cut_file)], client=ai) == 0
+    out, err = capsys.readouterr()
+    assert "Transcrição incompleta" in out.replace("\\", "") and "incompleta" in err
+    assert "Transcrição incompleta" not in json.dumps(ai.sent[0], ensure_ascii=False)
+    assert cli.main([str(cut_file), ONLY]) == 0  # e continua no texto entregue
+    assert capsys.readouterr().out.startswith("# Aviso: Transcrição incompleta")

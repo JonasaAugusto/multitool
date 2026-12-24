@@ -1,0 +1,16 @@
+id = "ata_reuniao"
+name = "Ata de reunião"
+description = "Transforme a gravação ou a transcrição de uma reunião em ata, com o horário e o trecho de onde saiu cada decisão."
+category = "Produtividade"
+icon = "text"
+entry = "ui:MinutesPage"
+order = 165
+ai_model = "flash"
+# "transcrever" e "áudio" são da ferramenta de transcrição: repetidos aqui, a busca fica em dúvida.
+keywords = [
+    "ata", "reunião", "decisões", "tarefas", "pendências", "responsável", "prazo", "resumo", "ia",
+]
+output_types = ["texto", "arquivo:md", "arquivo:txt"]
+
+[params]
+idioma = { type = "string", enum = ["pt", "en", "es", "fr", "de", "it", "ja", "zh", "auto"], description = "Idioma falado na gravação (auto detecta)" }

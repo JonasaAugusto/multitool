@@ -4,9 +4,10 @@ import json
 import pytest
 from PySide6.QtWidgets import QLabel
 
+from featherbox_kit.files import FileError
 from featherbox_kit.qt import dialogs, theme
 
-from .. import logic
+from .. import history, logic
 from .test_logic import FINAL, FIRST, NEXT
 from .test_scores import ANSWER, QUOTE, notes
 
@@ -111,10 +112,12 @@ def test_full_conversation_sends_only_what_was_previewed(talk):
     talk.finish()
     assert "Bom começo." in page.transcript.toPlainText()
     assert "Tokens usados" in page.ai.usage.text()
+    assert page.ai.run_button.isHidden() and page.answer.isHidden()  # não há mais o que enviar
     assert not page.ai.run_button.isEnabled() and not page.answer.isEnabled()
     assert not page.finish_button.isEnabled()
     page.reset_button.click()
     assert page.interview is None and page.ai.run_button.isEnabled()
+    assert not page.ai.run_button.isHidden()
     assert page.ai.run_button.text() == "Iniciar entrevista" and page.theme.isEnabled()
 
 
@@ -259,7 +262,7 @@ def test_unverified_score_stands_out_and_the_screen_says_it_was_left_out(talk):
     invented = {"value": 10, "quote": "<b>Ganhei um prêmio</b>"}
     talk.answer(ANSWER, {**NEXT, "notas": notes(clareza=invented, conteudo={"quote": ""})})
     rows = cells(page)
-    assert rows[0][1] == "10 de 10 (não conferida)"
+    assert rows[0][1] == "10 de 10\n(não conferida)"
     assert rows[0][3] == "Não conferido: “<b>Ganhei um prêmio</b>”"
     assert rows[1][3] == "Não conferido: a IA não citou nenhum"
     table, color = page.scores.table, theme.current().warn
@@ -280,3 +283,147 @@ def test_long_reason_is_shown_whole(talk):
     table.resizeRowsToContents()
     assert table.rowHeight(0) > 4 * table.rowHeight(1)
     assert table.viewport().height() >= table.verticalHeader().length()
+
+
+# -- entrevistas guardadas ----------------------------------------------------
+def stored(page):
+    return page.ctx.data.items(history.COLLECTION)
+
+
+def finished(talk, theme="Vaga de suporte", keep=True):
+    talk.start(theme)
+    talk.page.keep.setChecked(keep)
+    talk.answer(ANSWER, {**NEXT, "notas": notes()})
+    talk.finish({**FINAL, "notas": notes()})
+
+
+def listed(page):
+    return [page.history.list.item(row).text() for row in range(page.history.list.count())]
+
+
+def test_nothing_is_kept_unless_asked(talk):
+    page = talk.page
+    page.apply_params({"tema": "Vaga"})
+    assert not page.keep.isChecked() and page.keep.isHidden()
+    finished(talk, keep=False)
+    page.reset()
+    finished(talk, keep=False)
+    page.shutdown()
+    assert stored(page) == [] and not page.history.empty.isHidden()
+
+
+def test_kept_once_and_the_choice_is_not_remembered(talk):
+    page = talk.page
+    finished(talk)
+    assert len(stored(page)) == 1 and not page.keep.isEnabled()
+    assert "guardada" in page.ai.status.text()
+    page.reset()
+    assert len(stored(page)) == 1 and not page.keep.isChecked()
+    talk.start("Outra")
+    assert not page.keep.isChecked() and page.keep.isEnabled()
+    talk.answer()
+    page.shutdown()
+    assert len(stored(page)) == 1
+
+
+def test_can_be_kept_after_the_end(talk):
+    page = talk.page
+    finished(talk, keep=False)
+    page.keep.click()
+    assert len(stored(page)) == 1 and history.saved(page.ctx.data)[0][1].summary
+
+
+@pytest.mark.parametrize("leave", ["shutdown", "reset"])
+def test_interrupted_interview_is_kept_as_incomplete(talk, leave):
+    page = talk.page
+    talk.start()
+    page.keep.setChecked(True)
+    talk.answer(ANSWER)
+    getattr(page, leave)()
+    page.shutdown()
+    ((_, saved),) = history.saved(page.ctx.data)
+    assert saved.summary is None and saved.exchanges[0].answer == ANSWER
+
+
+def test_interview_without_answers_leaves_nothing(talk):
+    talk.start()
+    talk.page.keep.setChecked(True)
+    talk.page.shutdown()
+    assert stored(talk.page) == []
+
+
+def test_list_opens_as_text_and_removes_one(talk, questions):
+    page = talk.page
+    finished(talk, "<b>Primeira</b>")
+    page.reset()
+    finished(talk, "Segunda")
+    card = page.history
+    assert card.viewer.isHidden() and card.remove_button.isHidden()
+    assert [title.split(" · ")[1] for title in listed(page)] == ["Segunda", "<b>Primeira</b>"]
+    card.list.setCurrentRow(1)
+    assert "<b>Primeira</b>" in card.viewer.toPlainText() and ANSWER in card.viewer.toPlainText()
+
+    card.remove_button.click()
+    assert "<b>Primeira</b>" in questions[-1] and len(stored(page)) == 2
+    questions.answer = True
+    card.remove_button.click()
+    assert [item["tema"] for _, item in stored(page)] == ["Segunda"]
+    assert len(listed(page)) == 1 and card.viewer.isHidden() and not card.viewer.toPlainText()
+
+
+def test_remove_all_asks_and_empties_the_storage(talk, questions):
+    page = talk.page
+    page.ctx.data.add(history.COLLECTION, {"versao": 99})
+    page.ctx.data.set("outra", 1)
+    page.history.reload()
+    assert "não puderam ser lidos: 1" in page.history.status.text()
+    finished(talk)
+    page.history.clear_button.click()
+    assert "Entrevistas: 2" in questions[-1] and len(stored(page)) == 2
+    questions.answer = True
+    page.history.clear_button.click()
+    assert stored(page) == [] and listed(page) == [] and page.ctx.data.get("outra") == 1
+    assert page.history.clear_button.isHidden() and not page.history.empty.isHidden()
+    # A que estava na tela foi apagada: fechar não pode trazê-la de volta.
+    assert not page.keep.isChecked()
+    page.reset()
+    page.shutdown()
+    assert stored(page) == []
+
+
+def test_restored_backup_reloads_the_list(talk):
+    page = talk.page
+    finished(talk)
+    ((item_id, record),) = stored(page)
+    page.history.list.setCurrentRow(0)
+    page.ctx.data.put(history.COLLECTION, item_id, {**record, "tema": "Do backup"})
+    page.ctx.data_restored.emit()
+    assert "Do backup" in listed(page)[0] and page.history.viewer.isHidden()
+
+
+def test_failure_to_keep_does_not_lose_the_conversation(talk, monkeypatch):
+    page = talk.page
+    talk.start()
+    page.keep.setChecked(True)
+    talk.answer(ANSWER)
+
+    def fail(*_args):
+        raise FileError("Disco cheio")
+
+    monkeypatch.setattr(history, "save", fail)
+    page.reset()
+    assert "Disco cheio" in page.ai.status.text() and ANSWER in page.transcript.toPlainText()
+    monkeypatch.undo()
+    page.reset()
+    assert page.interview is None and len(stored(page)) == 1
+
+
+def test_unreadable_storage_does_not_block_the_screen(talk, monkeypatch, caplog):
+    def fail(*_args):
+        raise RuntimeError("segredo")
+
+    monkeypatch.setattr(history, "saved", fail)
+    talk.page.history.reload()
+    assert "Não foi possível" in talk.page.history.status.text()
+    assert "segredo" not in caplog.text
+    talk.start()
