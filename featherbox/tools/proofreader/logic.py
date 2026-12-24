@@ -274,6 +274,18 @@ def render_changes(result: Correction, *, accepted_all: bool = False) -> str:
     return "\n".join(out).strip("\n")
 
 
+def render_trivial(original: str, changes: Sequence[Change]) -> str:
+    """Onde mudaram só os espaços do fim da linha, que a lista principal não mostra."""
+    out = []
+    for change in changes:
+        if change.trivial:
+            line = original.count("\n", 0, change.edit.start) + 1
+            sizes = (len(part) - part.count("\n") for part in (change.before, change.after))
+            before, after = (_count(size, "espaço", "espaços") for size in sizes)
+            out.append(f"Linha {line}: de {before} no fim para {after}")
+    return "\n".join(out)
+
+
 def _describe(change: Change) -> str:
     before, after = (
         _excerpt(part.replace("\n", "↵")) if part else "" for part in (change.before, change.after)
