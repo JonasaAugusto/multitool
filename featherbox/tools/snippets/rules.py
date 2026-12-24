@@ -868,6 +868,8 @@ def _mirror(scan: _Scan, call: _Call) -> None:
     scan.medium("Copia arquivos e pode substituir os que já existem.")
     if call.has("mir", "purge", "mov", "move") or "--del" in call.text or "--remove" in call.text:
         scan.high("Espelha ou move pastas, apagando arquivos no destino ou na origem.")
+    if call.name == "rsync" and re.search(r"(?:^|\s)[^\s:/]{2,}:", call.text):
+        scan.high(_SENDS_FILE)
 
 
 # Opções com que o Git executa outro programa.
@@ -1214,6 +1216,13 @@ def _certutil(scan: _Scan, call: _Call) -> None:
         scan.unknown()
 
 
+_SENDS_FILE = "Envia um arquivo deste computador para a internet."
+# -T arquivo, -d @arquivo, -F campo=@arquivo, --data-binary=@arquivo
+_UPLOAD = re.compile(r"-[A-Za-z]*T|-[Fd]?@|@(?=[\w.~/\\:-])|[\w-]+=[@<]|-F")
+_METHODS.update(dict.fromkeys(("uploadfile", "uploaddata", "uploadstring"), _SENDS_FILE))
+_HIGH.update(dict.fromkeys(("scp", "sftp", "ftp", "tftp", "send-mailmessage"), _SENDS_FILE))
+
+
 @_rule("invoke-webrequest", "invoke-restmethod", "curl", "wget")
 def _download(scan: _Scan, call: _Call) -> None:
     texts = [word.text for word in call.args]
@@ -1223,10 +1232,13 @@ def _download(scan: _Scan, call: _Call) -> None:
     )
     if call.name in ("curl", "wget"):
         saves = saves or call.name == "wget" or "o" in letters.lower()
-    if call.has("d", "t", "f", "data", "form", "upload-file", "json", "post-file") or call.has(
+    if call.has("d", "data", "form", "upload-file", "json", "post-file") or call.has(
         "b", "body", "infile", "inf", "data-binary", "data-raw", "data-urlencode"
     ):
         scan.medium("Envia dados deste computador para a internet.")
+    uploads = "T" in letters or call.has("upload-file", "post-file", "infile", "inf", "form")
+    if uploads or any(_UPLOAD.match(text) for text in texts):
+        scan.high(_SENDS_FILE)
     if saves:
         scan.downloaded = True
         scan.medium("Baixa um arquivo da internet e o grava no computador.")
