@@ -112,6 +112,13 @@ class TechTranslatorPage(ToolPage):
         for widget in (self.text, self.context, self.comments):
             card.body.addWidget(widget)
         self._build_glossary(card)
+        self.loose_note = StatusLabel()
+        self.loose_box = QCheckBox("Proteger essas linhas")
+        self.loose_box.setToolTip("Elas não são enviadas e ficam como estão na tradução.")
+        self.loose_box.hide()
+        self.loose_box.clicked.connect(self._loose_clicked)
+        card.body.addWidget(self.loose_note)
+        card.body.addWidget(self.loose_box)
         card.body.addWidget(self.ai)
         self.direction.currentIndexChanged.connect(self._input_changed)
         self.text.textChanged.connect(self._input_changed)
@@ -187,6 +194,14 @@ class TechTranslatorPage(ToolPage):
     def _input_changed(self) -> None:
         self.ai.withdraw()
         self.detected.hide()
+        self.loose_note.clear()
+        self.loose_box.hide()
+        self.loose_box.setChecked(False)
+
+    def _loose_clicked(self) -> None:
+        """Refaz a prévia com a escolha. Continua sem enviar nada."""
+        self.ai.withdraw()
+        self.review()
 
     # --- Envio ---
 
@@ -218,6 +233,7 @@ class TechTranslatorPage(ToolPage):
                 terms=glossary.parse_lines(self.terms.toPlainText()),
                 comments=self.comments.isChecked(),
                 personal=self.ai.mask_personal,
+                protect_lines=self.loose_box.isChecked(),
             )
         except (logic.TranslationError, glossary.GlossaryError) as error:
             self.ai.status.show_message(str(error), "error")
@@ -225,10 +241,24 @@ class TechTranslatorPage(ToolPage):
         if self._keeps_edits():
             return
         self._propose(_Run(job))
+        self._show_loose(job.loose)
         if self.direction.currentData() == "auto" and job.direction != "auto":
             label = logic.DIRECTIONS[job.direction][0]
             self.detected.setText(f"Idioma detectado: {label}. Se não for, escolha o sentido.")
             self.detected.show()
+
+    def _show_loose(self, lines: Sequence[str]) -> None:
+        kept = self.loose_box.isChecked()
+        self.loose_box.setVisible(bool(lines))
+        if not lines:
+            self.loose_note.clear()
+            return
+        count = "1 linha parece" if len(lines) == 1 else f"{len(lines)} linhas parecem"
+        end = "Não será enviado." if kept else "Será enviado e traduzido."
+        self.loose_note.show_message(
+            f"{count} código fora de cercas (```) e crases: {logic.quote_lines(lines)}. {end}",
+            "" if kept else "warn",
+        )
 
     def retry(self) -> None:
         """Nova prévia, só com os blocos que faltam da tradução que está na tela."""
@@ -287,7 +317,7 @@ class TechTranslatorPage(ToolPage):
 
     def _set_busy(self, busy: bool) -> None:
         self.output.setReadOnly(busy)
-        for item in (self.retry_button, self.redo_button, self.back_button):
+        for item in (self.retry_button, self.redo_button, self.back_button, self.loose_box):
             item.setEnabled(not busy)
 
     def _done(self, run: _Run, result: logic.Translation) -> None:

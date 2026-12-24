@@ -389,3 +389,24 @@ def test_new_translation_forgets_the_previous_version(loop, local_page):
     page.text.setPlainText("Outro texto do serviço.")
     send(loop, page)
     assert page.back_button.isHidden() and page.previous is None
+
+
+def test_loose_code_is_shown_in_the_preview_and_can_be_protected(loop, local_page):
+    client = Translator(swap)
+    page = local_page(client)
+    page.text.setPlainText("Rode isto no servidor:\n\ntotal = somar(1)\n\nDepois confira.")
+    assert page.loose_box.isHidden()
+    page.review()
+    assert "1 linha parece código" in page.loose_note.text() and not page.loose_box.isHidden()
+    assert "“total = somar(1)”" in page.loose_note.text()
+    assert "somar" in page.ai.preview.toPlainText()
+    page.loose_box.click()
+    assert not page.ai.preview_box.isHidden() and not client.sent
+    assert "somar" not in page.ai.preview.toPlainText()
+    assert "Não será enviado" in page.loose_note.text()
+    confirm_sending(loop, page)
+    assert "total = somar(1)" in page.output.toPlainText()
+    page.text.setPlainText("Outro texto do serviço.")
+    assert page.loose_box.isHidden() and not page.loose_box.isChecked()
+    page.review()
+    assert page.loose_note.text() == "" and page.loose_box.isHidden()
