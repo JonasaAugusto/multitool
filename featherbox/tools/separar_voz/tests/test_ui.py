@@ -9,6 +9,7 @@ import asyncio
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from . import test_logic
 from .test_logic import DATA, MODEL
 
 PACKAGE = ui.__package__
+no_ffmpeg, inline = test_logic.no_ffmpeg, test_logic.inline
 song = test_logic.source  # fixture: um segundo de ruído em "Canção.wav"
 
 
@@ -119,6 +121,50 @@ def wait(loop, condition, limit=20.0):
 def choose(loop, page, path):
     page.open_file(path)
     wait(loop, lambda: page._reading is None)
+
+
+@pytest.fixture
+def work(tmp_path):
+    """Onde as pastas de trabalho aparecem."""
+    return tmp_path / "temporaria"
+
+
+@pytest.fixture
+def loaded(make_page, loop, info, song, ready, no_ffmpeg):
+    """A tela com o modelo e a música, pronta para separar sem ffmpeg nem outro processo."""
+    page = make_page()
+    choose(loop, page, song)
+    return page
+
+
+@pytest.fixture
+def held(monkeypatch):
+    """``hold()`` faz a próxima separação parar no bloco 3 de 12 até ser cancelada."""
+    real, calls = logic.separate, []
+
+    def separate(source, folder, *, status, cancel, **options):
+        calls.append(options)
+        (folder / "musica-00000000.f32").write_bytes(b"pela metade")
+        status.start("Separando a voz")
+        status.block, status.blocks, status.fraction, status.remaining = 2, 12, 2 / 12, 95.0
+        assert cancel.wait(20)
+        raise logic.Cancelled("Operação cancelada.")
+
+    def hold(active=True):
+        monkeypatch.setattr(logic, "separate", separate if active else real)
+        return calls
+
+    return hold
+
+
+def finish(loop, page):
+    wait(loop, lambda: page.job is None)
+
+
+def try_excerpt(loop, page):
+    page.test_button.click()
+    finish(loop, page)
+    assert page.result is not None, page.separation.message.text()
 
 
 def texts(widget):
@@ -238,3 +284,146 @@ def test_a_second_file_replaces_the_one_being_read(make_page, loop, info, song, 
     loop.run_until_complete(asyncio.sleep(0.05))
     assert cancelled == [True] and "Canção.wav" in page.file_label.text()
     assert page.info.path == song
+
+
+# -- separação -----------------------------------------------------------------
+def test_excerpt_comes_first_and_brings_the_estimate(loaded, loop, work, context, monkeypatch):
+    calls, separate = [], logic.separate
+    monkeypatch.setattr(
+        logic,
+        "separate",
+        lambda *a, **k: calls.append((k["start"], k["seconds"])) or separate(*a, **k),
+    )
+    monkeypatch.setattr(logic, "estimate", lambda _result, seconds: seconds * 2)
+    assert not loaded.whole_button.isEnabled() and "Teste um trecho antes" in loaded.hint.text()
+    loaded.start.setTime(QTime(0, 1, 5))
+    loaded.test_button.click()
+    assert context.signal == ("busy", "Separando um trecho")
+    finish(loop, loaded)
+    assert calls == [(65.0, 20.0)] and context.signal is None
+    assert "6 min neste computador" in loaded.hint.text()
+    assert (
+        "00:01:05" in loaded.result_label.text()
+        and "Trecho separado" in loaded.separation.message.text()
+    )
+    assert loaded.whole_button.isEnabled() and not loaded.test_button.isEnabled()
+    assert len(list(work.glob("separar_voz-*"))) == 1
+    loaded.start.setTime(QTime(0, 0, 10))  # outro ponto: dá para testar de novo
+    assert loaded.test_button.isEnabled() and "Nada separado" in loaded.result_label.text()
+
+
+def test_whole_song_replaces_the_excerpt(loaded, loop, work):
+    try_excerpt(loop, loaded)
+    excerpt = loaded.result.separated.vocals
+    loaded.whole_button.click()
+    assert excerpt.exists()  # continua disponível durante a separação
+    finish(loop, loaded)
+    assert loaded.result.start is None and not loaded.result.separated.song.excerpt
+    assert not excerpt.parent.exists() and len(list(work.glob("separar_voz-*"))) == 1
+    assert not loaded.whole_button.isEnabled() and not loaded.test_button.isEnabled()
+    assert "ainda não foram salvas" in loaded.separation.message.text()
+
+
+def test_shows_progress_and_cancel_frees_the_screen(loaded, loop, held, work):
+    held()
+    loaded.test_button.click()
+    wait(loop, lambda: "bloco" in loaded.separation.message.text())
+    message = loaded.separation.message.text()
+    assert "bloco 3 de 12" in message and "Falta cerca de 2 min" in message
+    assert loaded.separation.bar.value() == 167 and not loaded.separation.bar.isHidden()
+    assert not loaded.track.isEnabled() and not loaded.start.isEnabled()
+    loaded.separation.cancel_button.click()
+    finish(loop, loaded)
+    assert loaded.separation.message.text().startswith("Cancelado")
+    assert loaded.test_button.isEnabled() and loaded.separation.bar.isHidden()
+    assert loaded.separation.cancel_button.isHidden() and not list(work.iterdir())
+
+
+def test_cancelling_the_whole_song_keeps_the_excerpt(loaded, loop, held):
+    try_excerpt(loop, loaded)
+    held()
+    loaded.whole_button.click()
+    loaded.cancel()
+    finish(loop, loaded)
+    assert loaded.result.start == 0 and loaded.result.separated.vocals.exists()
+    assert loaded.whole_button.isEnabled()
+
+
+def test_double_click_starts_only_one(loaded, loop, held):
+    calls = held()
+    loaded.test_button.click()
+    loaded.test_button.click()
+    loaded.test()
+    loaded.separate_whole()
+    wait(loop, lambda: calls)
+    loaded.cancel()
+    finish(loop, loaded)
+    assert len(calls) == 1
+
+
+def test_changing_the_file_cancels_the_work(loaded, loop, held, song, work):
+    held()
+    loaded.test_button.click()
+    wait(loop, lambda: list(work.glob("separar_voz-*/*.f32")))
+    choose(loop, loaded, song)
+    assert loaded.job is None and loaded.separation.message.isHidden()
+    wait(loop, lambda: not list(work.iterdir()))
+    held(False)
+    try_excerpt(loop, loaded)  # a tela segue usável
+    choose(loop, loaded, song)
+    assert not list(work.iterdir()) and loaded.result is None
+    assert not loaded.whole_button.isEnabled()  # outra música: teste de novo
+
+
+def test_late_result_of_an_abandoned_work_is_thrown_away(loaded, loop, song, work, monkeypatch):
+    separate, go, done = logic.separate, threading.Event(), []
+
+    def stubborn(*arguments, cancel, **options):
+        go.wait(20)
+        done.append(separate(*arguments, **options))  # não percebeu o cancelamento
+        return done[0]
+
+    monkeypatch.setattr(logic, "separate", stubborn)
+    loaded.test_button.click()
+    choose(loop, loaded, song)
+    go.set()
+    wait(loop, lambda: done and not list(work.iterdir()))
+    assert loaded.result is None
+
+
+def test_the_chosen_track_is_the_one_separated(loaded, loop, info, song, held):
+    info["streams"] = (stream(2), stream(2, index=1))
+    choose(loop, loaded, song)
+    try_excerpt(loop, loaded)
+    loaded.track.setCurrentIndex(1)
+    assert not loaded.whole_button.isEnabled()  # cada faixa é outra música
+    calls = held()
+    loaded.test_button.click()
+    wait(loop, lambda: calls)
+    assert calls[0]["track"] == 1
+    loaded.cancel()
+    finish(loop, loaded)
+
+
+def test_song_over_the_limit_can_only_be_tested(loaded, loop, info, song):
+    info["duration"] = audio.MAX_SECONDS + 1.0
+    choose(loop, loaded, song)
+    try_excerpt(loop, loaded)
+    assert not loaded.whole_button.isEnabled() and "mais de 1 hora" in loaded.hint.text()
+
+
+def test_failure_is_explained_and_leaves_nothing(loaded, loop, work, monkeypatch, caplog):
+    def fail(error):
+        def separate(_source, folder, **_options):
+            (folder / "voz-00000000.f32").write_bytes(b"resto")
+            raise error
+
+        monkeypatch.setattr(logic, "separate", separate)
+        loaded.test_button.click()
+        finish(loop, loaded)
+        assert not list(work.iterdir()) and loaded.test_button.isEnabled()
+        return loaded.separation.message.text()
+
+    assert fail(logic.SeparationError("Faltou memória.")) == "Faltou memória."
+    assert "espaço em disco" in fail(OSError(28, "cheio", "C:/Canção.wav"))
+    assert "OSError" in caplog.text and "Canção" not in caplog.text

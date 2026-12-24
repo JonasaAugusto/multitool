@@ -7,12 +7,14 @@ import contextlib
 import logging
 import math
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Coroutine, Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QSignalBlocker, QTime
-from PySide6.QtWidgets import QComboBox, QLabel, QTimeEdit
+from PySide6.QtCore import QSignalBlocker, QTime, QTimer
+from PySide6.QtWidgets import QComboBox, QLabel, QProgressBar, QTimeEdit
 
 from featherbox_kit.download import ModelError, downloaded_bytes
 from featherbox_kit.files import FileError
@@ -52,6 +54,10 @@ def _clock(seconds: float) -> str:
     return format_time(seconds).partition(",")[0]  # sem os milésimos
 
 
+def _span(seconds: float) -> str:
+    return f"{math.ceil(seconds)} s" if seconds < 90 else f"{math.ceil(seconds / 60)} min"
+
+
 async def _in_thread(cancel: threading.Event, function: Callable[..., Any], /, *args, **options):
     """Roda fora da tela. Se a tarefa for encerrada, só sai depois que a função parar."""
     work = asyncio.ensure_future(asyncio.to_thread(function, *args, **options))
@@ -64,6 +70,63 @@ async def _in_thread(cancel: threading.Event, function: Callable[..., Any], /, *
         raise
 
 
+@dataclass(eq=False)
+class _Result:
+    """Música e voz sem compressão, numa pasta temporária que some em ``close``."""
+
+    separated: logic.Separated
+    track: int
+    start: int | None  # segundo em que o trecho começa; None na música inteira
+    _exit: contextlib.ExitStack
+    _users: int = 0
+    _closed: bool = False
+
+    @contextlib.contextmanager
+    def in_use(self) -> Iterator[None]:
+        self._users += 1
+        try:
+            yield
+        finally:
+            self._users -= 1
+            if self._closed:
+                self.close()
+
+    def close(self) -> None:
+        """O Windows não apaga arquivo aberto: a pasta espera quem ainda a lê."""
+        self._closed = True
+        if not self._users:
+            self._exit.close()
+
+
+class _Progress:
+    """Barra, mensagem e botão de cancelar, no fim de um cartão."""
+
+    def __init__(self, card: Card, name: str, cancel: Callable[[], None]) -> None:
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 0)
+        self.bar.setAccessibleName(f"Andamento: {name}")
+        self.message = StatusLabel()
+        self.cancel_button = button("Cancelar", icon="stop")
+        self.cancel_button.clicked.connect(cancel)
+        card.body.addWidget(self.bar)
+        card.body.addWidget(self.message)
+        card.body.addLayout(row(self.cancel_button))
+        self.show_busy(False)
+
+    def show_busy(self, busy: bool) -> None:
+        self.bar.setVisible(busy)
+        self.cancel_button.setVisible(busy)
+
+
+@dataclass(eq=False)
+class _Job:
+    signal: str
+    progress: _Progress
+    status: logic.Status = field(default_factory=logic.Status)
+    cancel: threading.Event = field(default_factory=threading.Event)
+    began: float = field(default_factory=time.monotonic)
+
+
 class SeparationPage(ToolPage):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(ctx, parent)
@@ -71,10 +134,17 @@ class SeparationPage(ToolPage):
         self.model_card: ModelCard | None = None
         self.info: Info | None = None
         self._reading: threading.Event | None = None  # cancela a leitura em andamento
+        self.job: _Job | None = None  # só o atual; os abandonados terminam sozinhos
+        self.result: _Result | None = None
+        self._estimates: dict[int, float] = {}  # por faixa já testada: segundos da música inteira
 
         self._build_model()
         self._build_music()
+        self._build_result()
         self.body.addStretch(1)
+        self._timer = QTimer(self)
+        self._timer.setInterval(200)
+        self._timer.timeout.connect(self._tick)
         self._update()
 
     # -- montagem -------------------------------------------------------------
@@ -122,18 +192,20 @@ class SeparationPage(ToolPage):
         self.file_status = StatusLabel()
         self.track = QComboBox()
         self.track.setAccessibleName("Faixa de som")
-        self.track.currentIndexChanged.connect(self._update)
+        self.track.currentIndexChanged.connect(self._choice_changed)
         self.track_note = muted("O arquivo tem mais de uma faixa de som. Só a escolhida é usada.")
         self.quality = StatusLabel()
         self.quality.show_message(logic.QUALITY_NOTE, "warn")
         self.start = QTimeEdit()
         self.start.setDisplayFormat("HH:mm:ss")
         self.start.setAccessibleName("Início do trecho, em horas, minutos e segundos")
-        self.start.timeChanged.connect(self._update)
+        self.start.timeChanged.connect(self._choice_changed)
         start_label = QLabel(f"Trecho de {SAMPLE_SECONDS} s a partir de")
         start_label.setBuddy(self.start)
         self.test_button = button("Testar um trecho", "primary", "play")
+        self.test_button.clicked.connect(self.test)
         self.whole_button = button("Separar a música inteira", icon="play")
+        self.whole_button.clicked.connect(self.separate_whole)
         self.hint = muted("")
         for widget in (
             *(self.drop, self.file_label, self.file_status, self.track, self.track_note),
@@ -143,7 +215,19 @@ class SeparationPage(ToolPage):
         card.body.addLayout(row(start_label, self.start))
         card.body.addLayout(row(self.test_button, self.whole_button))
         card.body.addWidget(self.hint)
-        self.music_card = card
+        self.separation = _Progress(card, "separação", self.cancel)
+        self.body.addWidget(card)
+
+    def _build_result(self) -> None:
+        card = Card("Resultado")
+        self.result_label = muted("")
+        card.body.addWidget(self.result_label)
+        card.body.addWidget(
+            muted(
+                "A música e as faixas ficam numa pasta temporária, apagada ao trocar de arquivo ou "
+                "fechar."
+            )
+        )
         self.body.addWidget(card)
 
     # -- arquivo --------------------------------------------------------------
@@ -151,6 +235,9 @@ class SeparationPage(ToolPage):
         """Lê só as informações do arquivo. Nada é separado."""
         path = Path(path)
         self._abandon()
+        self._drop_result()
+        self._estimates.clear()
+        self.separation.message.clear()
         self.info = None
         self.file_label.setText(path.name)
         self.file_status.show_message("Lendo o arquivo…", "busy")
@@ -185,7 +272,164 @@ class SeparationPage(ToolPage):
             self.start.setMaximumTime(QTime(0, 0).addSecs(last))
         self._update()
 
+    # -- separação ------------------------------------------------------------
+    def test(self) -> None:
+        """Separa só o trecho escolhido, para ouvir e medir o tempo antes da música inteira."""
+        if self.job is not None or self._problem() or self._current() is not None:
+            return
+        self._drop_result()
+        track, start = self._track(), self._start()
+
+        def done(result: _Result) -> None:
+            self.result = result
+            self._estimates[track] = logic.estimate(result.separated, self.info.duration)
+            took = _span(result.separated.seconds)
+            self.separation.message.show_message(f"Trecho separado em {took}.", "ok")
+
+        self._separate("Separando um trecho", track, start, done)
+
+    def separate_whole(self) -> None:
+        track = self._track()
+        if self.job is not None or self._problem() or self._whole_problem():
+            return
+        if self.result is not None and self.result.start is None:
+            self._drop_result()  # de outra faixa; antes, para não ocupar o disco duas vezes
+
+        def done(result: _Result) -> None:
+            self._drop_result()  # o trecho ficou disponível até aqui
+            self.result = result
+            took = _span(result.separated.seconds)
+            self.separation.message.show_message(
+                f"Música separada em {took}. As faixas ainda não foram salvas.", "ok"
+            )
+            self.ctx.notify(self.ctx.manifest.name, "A música foi separada. Ouça e salve.")
+
+        self._separate("Separando a música", track, None, done)
+
+    def _separate(
+        self, signal: str, track: int, start: int | None, done: Callable[[_Result], None]
+    ) -> None:
+        job = _Job(signal, self.separation)
+        path, model, models_dir = self.info.path, self.model, self.ctx.models_dir
+        part = {} if start is None else {"start": float(start), "seconds": float(SAMPLE_SECONDS)}
+
+        async def work() -> _Result:
+            with contextlib.ExitStack() as stack:
+                folder = stack.enter_context(logic.workspace())
+                separated = await _in_thread(
+                    job.cancel,
+                    logic.separate,
+                    path,
+                    folder,
+                    model=model,
+                    models_dir=models_dir,
+                    track=track,
+                    status=job.status,
+                    cancel=job.cancel,
+                    **part,
+                )
+                if job.cancel.is_set():
+                    raise logic.Cancelled("Operação cancelada.")
+                return _Result(separated, track, start, stack.pop_all())
+
+        self._begin(job, work(), done, discard=lambda result: result.close())
+
+    # -- trabalho -------------------------------------------------------------
+    def _begin(
+        self,
+        job: _Job,
+        work: Coroutine[Any, Any, Any],
+        done: Callable[[Any], None],
+        discard: Callable[[Any], None] = lambda _result: None,
+    ) -> None:
+        def finished(result: Any) -> None:
+            if self.job is not job:
+                discard(result)
+                return
+            done(result)
+            self._end()
+
+        def failed(error: Exception) -> None:
+            if self.job is not job:
+                return
+            if isinstance(error, logic.Cancelled):
+                job.progress.message.show_message("Cancelado. Nada foi gravado.")
+            else:
+                job.progress.message.show_message(_explain(error), "error")
+            self._end()
+
+        self.job = job
+        job.progress.show_busy(True)
+        self.ctx.run_async(work, finished, failed)
+        self._timer.start()
+        self._tick()
+        self._update()
+        job.progress.cancel_button.setFocus()  # o botão clicado desligou e perderia o foco
+
+    def _end(self) -> None:
+        job, self.job = self.job, None
+        self._timer.stop()
+        focused = job.progress.cancel_button.hasFocus()
+        job.progress.show_busy(False)
+        self._update()
+        if focused:
+            choices = (self.whole_button, self.test_button)
+            next((choice for choice in choices if choice.isEnabled()), self.drop).setFocus()
+
+    def cancel(self) -> None:
+        if self.job is not None:
+            self.job.cancel.set()
+            self.job.progress.message.show_message("Cancelando…", "busy")
+
+    def _tick(self) -> None:
+        job = self.job
+        if job is None or job.cancel.is_set():
+            return
+        status, bar = job.status, job.progress.bar
+        text = status.stage or "Preparando"
+        if status.blocks:
+            text += f": bloco {min(status.block + 1, status.blocks)} de {status.blocks}"
+        if status.fraction > 0:
+            bar.setRange(0, 1000)
+            bar.setValue(round(status.fraction * 1000))
+        else:
+            bar.setRange(0, 0)  # ainda sem medida
+        if status.remaining is not None:
+            text += f". Falta cerca de {_span(status.remaining)}"
+        elapsed = int(time.monotonic() - job.began)
+        job.progress.message.show_message(f"{text} ({elapsed} s até agora).", "busy")
+
     # -- estado ---------------------------------------------------------------
+    def _track(self) -> int:
+        return max(0, self.track.currentIndex())
+
+    def _start(self) -> int:
+        return QTime(0, 0).secsTo(self.start.time())
+
+    def _current(self) -> _Result | None:
+        """O que já foi separado, se vale para a faixa e o início que estão na tela."""
+        result = self.result
+        if result is None or result.track != self._track():
+            return None
+        return result if result.start in (None, self._start()) else None
+
+    def _choice_changed(self) -> None:
+        self.separation.message.clear()  # falava da escolha anterior
+        self._update()
+
+    def _whole_problem(self) -> str:
+        """Por que ainda não dá para separar a música inteira; vazio se der."""
+        if (current := self._current()) is not None and current.start is None:
+            return "A música inteira já foi separada. Escolha um ponto para ouvir."
+        if self.info.duration > audio.MAX_SECONDS:
+            return "O arquivo tem mais de 1 hora, e esse é o limite. Dá para testar trechos dele."
+        if self._track() not in self._estimates:
+            return (
+                "Teste um trecho antes: ele mostra a qualidade nesta música e mede o tempo neste "
+                "computador."
+            )
+        return ""
+
     def _problem(self) -> str:
         """Por que ainda não dá para separar; vazio se der."""
         if self.model is None:
@@ -197,16 +441,37 @@ class SeparationPage(ToolPage):
         return ""
 
     def _update(self) -> None:
-        problem = self._problem()
+        problem, free, current = self._problem(), self.job is None, self._current()
+        whole_problem = problem or self._whole_problem()
         several = self.info is not None and len(self.info.audios) > 1
         self.drop.setEnabled(self.model is not None)
         self.track.setVisible(several)
         self.track_note.setVisible(several)
-        self.start.setEnabled(self.info is not None)
-        self.test_button.setEnabled(not problem)
-        self.whole_button.setEnabled(False)
-        self.hint.setText(problem)
-        self.hint.setVisible(bool(problem))
+        self.track.setEnabled(free)
+        self.start.setEnabled(free and self.info is not None)
+        self.test_button.setEnabled(free and not problem and current is None)
+        self.whole_button.setEnabled(free and not whole_problem)
+        hint = whole_problem
+        if not hint:
+            hint = (
+                f"Estimativa para a música inteira: {_span(self._estimates[self._track()])} "
+                "neste computador, sem contar leitura e gravação."
+            )
+        self.hint.setText(hint)
+        self.result_label.setText(self._describe(current))
+        if self.model_card is not None:
+            self.model_card.remove_button.setEnabled(free)
+        if free:
+            self.ctx.clear_signal()
+        else:
+            self.ctx.set_signal("busy", self.job.signal)
+
+    def _describe(self, current: _Result | None) -> str:
+        if current is None:
+            return "Nada separado ainda."
+        if current.start is None:
+            return "Música inteira separada."
+        return f"Trecho separado, a partir de {_clock(current.start)}."
 
     def on_show(self) -> None:
         if self.model_card is not None:
@@ -219,8 +484,17 @@ class SeparationPage(ToolPage):
         if self._reading is not None:
             self._reading.set()
             self._reading = None
+        if self.job is not None:
+            self.job.cancel.set()
+            self._end()
+
+    def _drop_result(self) -> None:
+        if self.result is not None:
+            self.result.close()
+            self.result = None
 
     def shutdown(self) -> None:
         self._abandon()
+        self._drop_result()
         if self.model_card is not None:
             self.model_card.shutdown()
