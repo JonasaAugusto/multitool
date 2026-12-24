@@ -171,11 +171,14 @@ TOOLS = sorted({case.tool for case in CASES.values()})
 
 
 class FakeAI:
-    """Guarda o que recebeu. ``failure`` é levantada; ``stuck`` nunca responde."""
+    """Guarda o que recebeu. ``failure`` é levantada; ``stuck`` nunca responde.
+
+    ``reply`` pode ser uma função das mensagens, para a resposta que depende do pedido.
+    """
 
     def __init__(self) -> None:
         self.requests: list[list[dict]] = []
-        self.reply: dict | str = ""
+        self.reply: dict | str | Callable = ""
         self.finish = "stop"
         self.failure: Exception | None = None
         self.stuck = False
@@ -191,7 +194,8 @@ class FakeAI:
             except asyncio.CancelledError:
                 self.cancelled += 1
                 raise
-        reply = self.reply if isinstance(self.reply, str) else json.dumps(self.reply)
+        reply = self.reply(messages) if callable(self.reply) else self.reply
+        reply = reply if isinstance(reply, str) else json.dumps(reply)
         return ChatResult(reply, "deepseek-flash", self.finish, Usage(10, 5, 15))
 
 
