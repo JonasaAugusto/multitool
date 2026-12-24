@@ -5,7 +5,7 @@ category = "Mídia"
 icon = "image"
 entry = "ui:UpscalePage"
 order = 170
-keywords = ["ampliar", "aumentar", "resolução", "upscale", "upscaler", "4x", "2x", "nitidez", "foto", "imagem", "qualidade", "esrgan"]
+keywords = ["ampliar", "aumentar", "resolução", "upscale", "upscaler", "4x", "2x", "nitidez", "foto", "imagem", "qualidade", "esrgan", "maior", "pequena", "sem perder qualidade"]
 output_types = ["arquivo:png", "arquivo:jpg", "arquivo:webp"]
 
 [params]
