@@ -70,7 +70,7 @@ def test_find_program_ignores_current_folder(tmp_path, monkeypatch):
     """Um .exe deixado na pasta atual não pode ser executado no lugar do programa instalado."""
     (tmp_path / "ffmpeg.exe").write_bytes(b"x")  # nunca é executado
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath")
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
     empty = tmp_path / "vazia"
     empty.mkdir()
     assert system.find_program("ffmpeg", {"PATH": str(empty)}) is None
