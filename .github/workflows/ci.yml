@@ -10,7 +10,7 @@ permissions:
 jobs:
   qualidade:
     runs-on: windows-latest
-    timeout-minutes: 60 # a suíte inteira leva uns 20 minutos
+    timeout-minutes: 60 # a suíte inteira leva uns 25 minutos
     steps:
       # Ações fixadas por commit (cadeia de suprimentos).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,6 +47,16 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
           Add-Content $env:GITHUB_PATH $bin
+      # Sem o NSIS, os testes do instalador são pulados. O script o baixa com SHA-256 fixo; o
+      # pacote é de mentira e o instalador gerado não é aberto.
+      - name: Preparar o NSIS
+        run: |
+          $ErrorActionPreference = "Stop"
+          $package = Join-Path $env:RUNNER_TEMP "pacote"
+          New-Item -ItemType Directory $package | Out-Null
+          Set-Content (Join-Path $package "Featherbox.exe") "falso"
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\instalador.ps1 -Pacote $package -Saida "$env:RUNNER_TEMP\setup" -Teste ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Testes
         run: python -m pytest -q -rs
         env:
