@@ -246,6 +246,35 @@ def test_only_the_right_confirmation_runs(library, typed, started, capsys, level
 
 
 @windows_only
+@pytest.mark.parametrize(
+    "command,expected",
+    [
+        ("d^el /s /q x", "verificação local encontrou risco alto"),
+        ("programa-desconhecido", "NÃO AVALIADO"),
+    ],
+)
+def test_the_ai_alone_cannot_release(typed, started, tmp_path, capsys, command, expected):
+    file = tmp_path / "lote.txt"
+    file.write_text(command, "utf-8")
+    args = ["rodar", "--arquivo", str(file), "--tipo", "cmd"]
+    typed.answer = "rodar"
+    assert cli.main(args, _risk("baixo")) == 1 and not started
+    assert expected in capsys.readouterr().err and "assumo o risco" in typed.questions[0]
+    typed.answer = "assumo o risco"
+    assert cli.main(args, _risk("baixo")) == 0 and len(started) == 1
+
+
+def test_review_shows_the_local_alerts_first(tmp_path, capsys):
+    file = tmp_path / "comando.txt"
+    file.write_text("Remove-Item x -Recurse", "utf-8")
+    assert (
+        cli.main(["revisar", "--arquivo", str(file), "--tipo", "powershell"], _risk("baixo")) == 0
+    )
+    out = capsys.readouterr().out
+    assert out.startswith("Risco ALTO") and out.index("Verificação local") < out.index("Lista.")
+
+
+@windows_only
 @pytest.mark.parametrize("how", ["sem chave", "falha", "--sem-revisao"])
 def test_without_a_review_the_stronger_confirmation_is_needed(library, typed, started, capsys, how):
     client = None if how == "sem chave" else ChatOnly("{quebrado")

@@ -23,7 +23,7 @@ from . import logic, runner
 __all__ = ["deepseek_client", "main"]  # a tela avulsa (ui.py) usa o mesmo cliente
 
 CONFIRM = "rodar"
-CONFIRM_RISK = "assumo o risco"  # sem revisão ou com risco alto
+CONFIRM_RISK = "assumo o risco"  # sem revisão, com risco alto ou não avaliado
 _REFUSED = 2
 _INTERRUPTED = 130
 
@@ -58,13 +58,14 @@ def _command(args: argparse.Namespace) -> tuple[str, str, str]:
     return snippet.title, snippet.kind, snippet.content
 
 
-def _review_text(outcome: logic.ReviewOutcome) -> str:
+def _review_text(outcome: logic.ReviewOutcome, assessment: logic.Assessment) -> str:
+    lines = [_one_line(logic.risk_headline(outcome, assessment)), "Verificação local:"]
+    lines += [f"• {line}" for line in logic.local_check_lines(assessment)]
     review = outcome.review
-    if review is None:
-        return f"NÃO HOUVE REVISÃO deste comando. {_one_line(outcome.failure)}\n"
-    lines = [f"{logic.RISK_LABELS[review.risk]} (avaliação da IA, que pode errar)"]
-    lines.append(_one_line(review.summary))
-    lines += [f"• {_one_line(reason)}" for reason in review.reasons]
+    if review is not None:
+        lines += [f"Avaliação da IA: {logic.RISK_LABELS[review.risk].lower()}"]
+        lines.append(_one_line(review.summary))
+        lines += [f"• {_one_line(reason)}" for reason in review.reasons]
     return "\n".join(lines) + "\n"
 
 
@@ -102,7 +103,8 @@ def _review(args: argparse.Namespace, client: AIClient | None) -> int:
     outcome = asyncio.run(logic.review_command(client, args.modelo, shell, command))
     if outcome.review is None:
         raise AIError(outcome.failure)
-    cli.write_output(args, _review_text(outcome))
+    assessment = logic.assess(shell, command, outcome)
+    cli.write_output(args, _review_text(outcome, assessment))
     if args.uso:
         show_usage(outcome.usage)
     return 0
@@ -145,10 +147,10 @@ def _approved(title: str, plan: runner.ExecutionPlan, outcome: logic.ReviewOutco
     """Mostra tudo o que vai rodar e só devolve True com a confirmação digitada."""
     lines = plan.command.split("\n")
     shown = "\n".join(f"  | {line}" for line in lines)
-    risky = outcome.review is None or outcome.review.risk == "alto"
-    word = CONFIRM_RISK if risky else CONFIRM
+    assessment = logic.assess(plan.shell, plan.command, outcome)
+    word = CONFIRM_RISK if assessment.needs_confirmation else CONFIRM
     print(
-        f"{_review_text(outcome)}\n"
+        f"{_review_text(outcome, assessment)}\n"
         + (f"Snippet: {_one_line(title)}\n" if title else "")
         + f"Comando exato ({logic.KIND_LABELS[plan.shell]}, {len(lines)} linha(s)):\n{shown}\n"
         f"Chamada: {plan.invocation}\n"
@@ -266,7 +268,8 @@ def _parser() -> argparse.ArgumentParser:
         "rodar",
         help="revisa, mostra o comando e só executa depois da confirmação digitada",
         epilog=(
-            f'A confirmação é "{CONFIRM}" ou, sem revisão ou com risco alto, "{CONFIRM_RISK}"; '
+            f'A confirmação é "{CONFIRM}" ou, sem revisão, com risco alto ou sem avaliação '
+            f'local completa, "{CONFIRM_RISK}"; '
             "não há opção que a dispense e a entrada redirecionada é recusada (código 2). "
             "O código de saída é o do próprio comando; 1 também indica que ele não foi executado "
             f"e {_INTERRUPTED}, que foi interrompido com Ctrl+C."
