@@ -2,26 +2,30 @@
 
 from __future__ import annotations
 
-import asyncio
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
 
-from featherbox_kit.ai import AIError
-from featherbox_kit.qt.widgets import Card, StatusLabel, ToolPage, button, muted, row
+from featherbox_kit.outgoing import sending
+from featherbox_kit.qt import dialogs
+from featherbox_kit.qt.ai_panel import AIPanel
+from featherbox_kit.qt.widgets import Card, ToolPage, button, row
 
 from . import logic
 
 PRIVACY = (
-    "Ao clicar em iniciar, enviar ou encerrar, o tema, o contexto e suas respostas são enviados "
-    "à API da DeepSeek e saem deste computador. Evite dados pessoais ou sigilosos. A conversa "
-    "não é guardada pelo app."
+    "O tema, o contexto e suas respostas vão à API da DeepSeek, fora deste computador, só depois "
+    "de você ver a prévia e clicar em “Enviar agora”. Cada envio leva a conversa inteira até ali. "
+    "A conversa não é guardada."
 )
+WAITING = "Aguardando a DeepSeek…"
 
 
-def _box(placeholder: str, height: int) -> QPlainTextEdit:
+def _box(name: str, height: int, placeholder: str = "") -> QPlainTextEdit:
     box = QPlainTextEdit()
+    box.setAccessibleName(name)
     box.setPlaceholderText(placeholder)
     box.setTabChangesFocus(True)
     box.setMinimumHeight(height)
@@ -29,178 +33,224 @@ def _box(placeholder: str, height: int) -> QPlainTextEdit:
 
 
 class InterviewPage(ToolPage):
+    """O mesmo painel de IA serve às três ações: iniciar, responder e encerrar.
+
+    Cada ação só monta a prévia; quem envia é o "Enviar agora" do painel. Mudar o que seria enviado
+    fecha a prévia.
+    """
+
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(ctx, parent)
-        self.interview: logic.Interview | None = None
-        self.task: asyncio.Task | None = None
+        self.interview: logic.Interview | None = None  # só depois da primeira pergunta
+        self.body.addWidget(self._build_setup())
+        self.body.addWidget(self._build_chat())
+        self.body.addWidget(self._build_sending())
+        self.body.addStretch(1)
+        self._refresh()
 
-        setup = Card("Preparação")
+    def _build_setup(self) -> Card:
+        card = Card("Preparação")
         self.theme = QLineEdit()
+        self.theme.setAccessibleName("Tema da entrevista")
         self.theme.setPlaceholderText("Tema: vaga de analista, banca de TCC, entrevista em inglês…")
-        self.context = _box("Contexto (opcional): nível, descrição da vaga, resumo do projeto", 80)
+        self.context = _box(
+            "Contexto da entrevista",
+            80,
+            "Contexto (opcional): nível, descrição da vaga, resumo do projeto",
+        )
         self.context.setFixedHeight(90)
-        self.start_button = button("Iniciar entrevista", "primary", "play")
-        self.start_button.clicked.connect(self.start)
-        setup.body.addWidget(self.theme)
-        setup.body.addWidget(self.context)
-        setup.body.addWidget(muted(PRIVACY))
-        setup.body.addLayout(row(self.start_button))
-        self.status = StatusLabel()
-        setup.body.addWidget(self.status)
-        self.body.addWidget(setup)
+        card.body.addWidget(self.theme)
+        card.body.addWidget(self.context)
+        return card
 
+    def _build_chat(self) -> Card:
         self.chat_card = Card("Conversa")
-        self.transcript = _box("", 300)
+        self.transcript = _box("Conversa", 300)
         self.transcript.setReadOnly(True)
-        self.answer = _box("Sua resposta", 110)
-        self.send_button = button("Enviar resposta", "primary")
-        self.send_button.clicked.connect(self.send)
-        self.finish_button = button("Encerrar e avaliar")
-        self.finish_button.clicked.connect(self.finish)
-        reset = button("Nova entrevista")
-        reset.clicked.connect(self.reset)
         copy = button("Copiar conversa")
         copy.clicked.connect(
             lambda: QGuiApplication.clipboard().setText(self.transcript.toPlainText())
         )
+        self.answer = _box("Sua resposta", 110, "Sua resposta")
         self.chat_card.body.addWidget(self.transcript)
+        self.chat_card.body.addLayout(row(copy))
         self.chat_card.body.addWidget(self.answer)
-        self.chat_card.body.addLayout(row(self.send_button, self.finish_button, reset, copy))
-        # Repetido aqui para o erro aparecer perto dos botões do chat.
-        self.chat_status = StatusLabel()
-        self.chat_card.body.addWidget(self.chat_status)
-        self.chat_card.hide()
-        self.body.addWidget(self.chat_card)
-        self.body.addStretch(1)
+        return self.chat_card
+
+    def _build_sending(self) -> Card:
+        card = Card("Envio")
+        self.ai = AIPanel(self.ctx, PRIVACY, "Iniciar entrevista", maskable=True)
+        self.ai.run_button.clicked.connect(self._start_or_answer)
+        self.ai.cancel_button.clicked.connect(self._refresh)
+        for field in (self.theme, self.context, self.answer):
+            field.textChanged.connect(self.ai.withdraw)
+        self.finish_button = button("Encerrar e avaliar")
+        self.finish_button.clicked.connect(self.finish)
+        self.reset_button = button("Nova entrevista")
+        self.reset_button.clicked.connect(self.new_interview)
+        card.body.addWidget(self.ai)
+        card.body.addLayout(row(self.finish_button, self.reset_button))
+        return card
 
     def apply_params(self, params: dict[str, Any]) -> None:
-        if self.interview is not None:
+        if self.interview is not None or self._busy():
             return  # não troca o assunto de uma entrevista em andamento
         if isinstance(params.get("tema"), str):
             self.theme.setText(params["tema"])
         if isinstance(params.get("contexto"), str):
             self.context.setPlainText(params["contexto"])
 
-    # -- ações --------------------------------------------------------------
-    def start(self) -> asyncio.Task | None:
-        if self.interview is not None:
-            return None
+    def shutdown(self) -> None:
+        self.ai.shutdown()
+
+    # -- ações: cada uma só abre a prévia -------------------------------------
+    def _start_or_answer(self) -> None:
+        if self.interview is None:
+            self.start()
+        else:
+            self.send()
+
+    def start(self) -> None:
+        if self.interview is not None or self._busy():
+            return
         try:
-            interview = logic.Interview(self.theme.text(), self.context.toPlainText())
+            interview = logic.Interview(
+                self.theme.text(), self.context.toPlainText(), personal=self.ai.mask_personal
+            )
+            request = interview.start_request()
         except logic.InputError as error:
-            self.status.show_message(str(error), "error")
-            return None
-        self.interview = interview
-        self._set_setup_enabled(False)
-        self.status.show_message("Preparando a primeira pergunta…", "busy")
+            self._refuse(error)
+            return
 
-        async def call() -> logic.Turn:
-            return await interview.start(self.ctx.ai, self.ctx.ai_model)
+        def done(turn: logic.Turn) -> None:
+            self.interview = interview
+            self.transcript.clear()
+            self._append("Entrevistador", turn.question)
 
-        def failed(error: Exception) -> None:
-            self.interview = None
-            self._set_setup_enabled(True)
-            self.status.show_message(_message(error), "error")
+        self._propose(request, lambda: interview.start(self.ctx.ai, self.ctx.ai_model), done)
 
-        self.task = self.ctx.run_async(call(), self._show_first, failed)
-        return self.task
-
-    def send(self) -> asyncio.Task | None:
+    def send(self) -> None:
         interview = self.interview
         if interview is None or self._busy():
-            return None
+            return
         try:
             answer = interview.check_answer(self.answer.toPlainText())
+            request = interview.answer_request(answer)
         except logic.InputError as error:
-            self.chat_status.show_message(str(error), "error")
-            return None
-
-        async def call() -> logic.Turn:
-            return await interview.answer(self.ctx.ai, self.ctx.ai_model, answer)
+            self._refuse(error)
+            return
 
         def done(turn: logic.Turn) -> None:
             self._append("Você", answer)
             self._append("Feedback", turn.feedback)
             self._append("Entrevistador", turn.question)
             self.answer.clear()
-            self._set_chat_busy(False)
-            self.chat_status.clear()
 
-        return self._run(call(), done)
+        self._propose(
+            request, lambda: interview.answer(self.ctx.ai, self.ctx.ai_model, answer), done
+        )
 
-    def finish(self) -> asyncio.Task | None:
+    def finish(self) -> None:
         interview = self.interview
-        if interview is None or self._busy() or interview.finished:
-            return None
-        if not interview.answers:
-            self.chat_status.show_message("Responda ao menos uma pergunta antes.", "warn")
-            return None
-
-        async def call() -> logic.Summary:
-            return await interview.finish(self.ctx.ai, self.ctx.ai_model)
+        if interview is None or self._busy():
+            return
+        try:
+            request = interview.finish_request()
+        except logic.InputError as error:
+            self._refuse(error)
+            return
+        if self._has_unsent_answer() and not dialogs.confirm(
+            self,
+            "Resposta não enviada",
+            "A resposta que você escreveu não foi enviada e ficará fora da avaliação.",
+            "Encerrar sem ela",
+        ):
+            return
 
         def done(summary: logic.Summary) -> None:
             self._append("Avaliação final", logic.render_summary(summary))
-            self._set_chat_busy(False)
-            self.chat_status.show_message("Entrevista encerrada.", "ok")
+            self.ai.status.show_message("Entrevista encerrada.", "ok")
 
-        return self._run(call(), done)
+        self._propose(request, lambda: interview.finish(self.ctx.ai, self.ctx.ai_model), done)
+
+    def new_interview(self) -> None:
+        if not self._has_unsent_answer() or dialogs.confirm(
+            self,
+            "Nova entrevista",
+            "A resposta que você escreveu e ainda não teve retorno será descartada.",
+            "Descartar",
+        ):
+            self.reset()
 
     def reset(self) -> None:
-        if self.task is not None:
-            self.task.cancel()  # a resposta de uma conversa descartada é ignorada
-            self.task = None
+        self.ai.withdraw()
+        self.ai.cancel()  # a resposta de uma conversa descartada é ignorada
         self.interview = None
         self.transcript.clear()
         self.answer.clear()
-        self.chat_status.clear()
-        self.status.clear()
-        self.chat_card.hide()
-        self._set_setup_enabled(True)
+        self.ai.status.clear()
+        self.ai.show_usage(None)
+        self._refresh()
 
     # -- estado -------------------------------------------------------------
     def _busy(self) -> bool:
-        return self.task is not None and not self.task.done()
+        return not self.ai.cancel_button.isHidden()
 
-    def _run(self, coroutine, done) -> asyncio.Task:
-        self._set_chat_busy(True)
-        self.chat_status.show_message("Aguardando a DeepSeek…", "busy")
+    def _has_unsent_answer(self) -> bool:
+        talking = self.interview is not None and not self.interview.finished
+        return talking and bool(self.answer.toPlainText().strip())
 
-        def failed(error: Exception) -> None:
-            self._set_chat_busy(False)
-            self.chat_status.show_message(_message(error), "error")
+    def _refuse(self, error: logic.InputError) -> None:
+        self.ai.withdraw()
+        self.ai.status.show_message(str(error), "error")
 
-        self.task = self.ctx.run_async(coroutine, done, failed)
-        return self.task
+    def _propose[T: (logic.Turn, logic.Summary)](
+        self,
+        request: logic.Request,
+        call: Callable[[], Coroutine[Any, Any, T]],
+        done: Callable[[T], None],
+    ) -> None:
+        """``call`` envia as mesmas mensagens de ``request``: a lógica as monta do mesmo estado."""
+        model = self.ctx.ai_model
 
-    def _show_first(self, turn: logic.Turn) -> None:
-        self.status.clear()
-        self.transcript.clear()
-        self._append("Entrevistador", turn.question)
-        self.chat_card.show()
-        self._set_chat_busy(False)
-        self.chat_status.clear()
+        def send() -> Coroutine[Any, Any, T]:
+            self._refresh()
+            return call()
+
+        def received(result: T) -> None:
+            self.ai.show_usage(result.usage, model)
+            done(result)
+            self._refresh()
+            if self.answer.isEnabled():
+                self.answer.setFocus()
+
+        self.ai.propose(
+            sending([request.messages], request.protected),
+            send,
+            received,
+            lambda _error: self._refresh(),  # o painel já mostrou o erro; a resposta fica na caixa
+            model=model,
+            waiting=WAITING,
+        )
 
     def _append(self, who: str, text: str) -> None:
         self.transcript.appendPlainText(f"{who}:\n{text}\n")
 
-    def _set_setup_enabled(self, enabled: bool) -> None:
-        for widget in (self.theme, self.context, self.start_button):
-            widget.setEnabled(enabled)
-
-    def _set_chat_busy(self, busy: bool) -> None:
-        interview = self.interview
-        open_chat = interview is not None and not interview.finished
-        self.answer.setEnabled(open_chat)
+    def _refresh(self) -> None:
+        """Acerta botões e campos. Não chame com a prévia aberta: ela trava o botão do painel."""
+        interview, busy = self.interview, self._busy()
+        talking = interview is not None and not interview.finished
+        for field in (self.theme, self.context):
+            field.setEnabled(interview is None and not busy)
+        self.chat_card.setVisible(interview is not None)
+        self.answer.setEnabled(talking)
         self.answer.setReadOnly(busy)
-        self.send_button.setEnabled(open_chat and not busy)
-        self.finish_button.setEnabled(open_chat and not busy and interview.answers > 0)
-
-
-def _message(error: Exception) -> str:
-    if isinstance(error, AIError | logic.InputError):
-        return str(error)
-    return "Não foi possível concluir. Tente de novo."
+        self.ai.run_button.setText("Iniciar entrevista" if interview is None else "Enviar resposta")
+        self.ai.run_button.setEnabled(not busy and (interview is None or talking))
+        self.ai.mask_box.setVisible(interview is None)  # vale para a entrevista inteira
+        self.finish_button.setVisible(interview is not None)
+        self.finish_button.setEnabled(talking and not busy and interview.answers > 0)
+        self.reset_button.setVisible(interview is not None)
 
 
 if __name__ == "__main__":
