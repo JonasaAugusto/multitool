@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -20,10 +21,12 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QProgressBar,
     QSpinBox,
 )
 
 from featherbox_kit.files import FileError, same_file
+from featherbox_kit.processes import ProcessCancelled
 from featherbox_kit.qt import dialogs
 from featherbox_kit.qt.widgets import (
     Card,
@@ -77,6 +80,21 @@ def _combo(items: Iterable[tuple[Any, str]]) -> QComboBox:
     return combo
 
 
+class _Job:
+    """Um trabalho em andamento: a thread escreve, e a tela lê de tempos em tempos."""
+
+    def __init__(self, text: str, *, preview: bool = False) -> None:
+        self.cancel = threading.Event()
+        self.preview = preview
+        self.stage(text)
+
+    def stage(self, text: str) -> None:
+        self.text, self.done, self.total = text, 0, 0
+
+    def advance(self, done: int, total: int) -> None:
+        self.done, self.total = done, total
+
+
 class _SafeSaveButton(SaveButton):
     """Como o Salvar padrão, mas recusa gravar por cima de um arquivo de entrada."""
 
@@ -111,6 +129,7 @@ class ImageBatchPage(ToolPage):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(ctx, parent)
         self.task: asyncio.Task | None = None
+        self.job: _Job | None = None  # só o atual; os abandonados terminam sozinhos
         self.logo: Path | None = None
         self.color = "#ffffff"
         self._originals: list[Path] = []  # entradas do artefato atual
@@ -121,6 +140,9 @@ class ImageBatchPage(ToolPage):
         self._build_watermark()
         self._build_output()
         self.body.addStretch(1)
+        self._timer = QTimer(self)
+        self._timer.setInterval(200)
+        self._timer.timeout.connect(self._tick)
 
         self.crop.currentIndexChanged.connect(self._sync)
         self.resize_mode.currentIndexChanged.connect(self._sync)
@@ -219,10 +241,24 @@ class ImageBatchPage(ToolPage):
         self.run_button = button("Processar todas", "primary")
         self.run_button.clicked.connect(self.process_all)
         self.save = _SafeSaveButton(self.ctx, lambda: self._originals)
-        card.body.addLayout(row(self.preview_button, self.run_button, self.save))
+        self.stop_button = button("Cancelar", icon="stop")
+        self.stop_button.clicked.connect(self.cancel)
+        self.stop_button.hide()
+        card.body.addLayout(row(self.preview_button, self.run_button, self.stop_button, self.save))
+        self.bar = QProgressBar()
+        self.bar.setAccessibleName("Andamento do lote")
+        self.bar.hide()
+        card.body.addWidget(self.bar)
         self.status = StatusLabel()
         self.save.saved.connect(lambda path: self.status.show_message(f"Salvo em {path}", "ok"))
         card.body.addWidget(self.status)
+        self.problems = QListWidget()
+        self.problems.setAccessibleName("Imagens com erro ou aviso")
+        self.problems.setWordWrap(True)
+        self.problems.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.problems.setMinimumHeight(110)
+        self.problems.hide()
+        card.body.addWidget(self.problems)
         card.body.addWidget(
             muted(
                 "Os originais não são alterados. Várias imagens saem num ZIP. Metadados "
@@ -290,9 +326,12 @@ class ImageBatchPage(ToolPage):
 
     def _changed(self) -> None:
         total = self.files.count()
+        if self.job and self.job.preview:
+            self._abandon()
         self.count.setText(f"{total} imagem(ns)." if total else "Nenhuma imagem.")
         self.save.set_artifact(None)
         self.preview.hide()
+        self._show_problems([])
         self.status.clear()
 
     def choose_logo(self) -> None:
@@ -348,9 +387,75 @@ class ImageBatchPage(ToolPage):
     def _busy(self, busy: bool) -> None:
         self.preview_button.setEnabled(not busy)
         self.run_button.setEnabled(not busy)
+        self.stop_button.setVisible(busy)
+        self.stop_button.setEnabled(busy)
+
+    def _start(self, job: _Job, coroutine: Any, done: Callable[[Any], None]) -> None:
+        def finished(result: Any) -> None:
+            if self.job is not job:
+                return
+            if job.preview and job.cancel.is_set():
+                failed(ProcessCancelled("Cancelado."))
+                return
+            self._end()
+            done(result)
+
+        def failed(error: Exception) -> None:
+            if self.job is job:
+                self._end()
+                self._failed(error)
+
+        self.job = job
+        self._show_problems([])
+        self._busy(True)
+        self._tick()
+        self._timer.start()
+        self.task = self.ctx.run_async(coroutine, finished, failed)
+
+    def _tick(self) -> None:
+        job = self.job
+        if job is None:
+            return
+        done, total = job.done, job.total
+        self.bar.setVisible(total > 1)
+        self.bar.setRange(0, max(1, total))
+        self.bar.setValue(done)
+        text = f"{job.text} {done} de {total}." if total > 1 else job.text
+        if job.cancel.is_set():
+            text = "Cancelando…"
+        if self.status.text() != text:
+            self.status.show_message(text, "busy")
+
+    def _end(self) -> None:
+        self.job = None
+        self._timer.stop()
+        self.bar.hide()
+        self._busy(False)
+
+    def cancel(self) -> None:
+        if self.job:
+            self.job.cancel.set()
+            self.stop_button.setEnabled(False)
+            self._tick()
+
+    def _abandon(self) -> None:
+        """Encerra o trabalho atual sem esperar: o que ele ainda responder é ignorado."""
+        if self.job:
+            self.job.cancel.set()
+            self._end()
+
+    def shutdown(self) -> None:
+        self._abandon()
+
+    def _show_problems(self, problems: list[str]) -> None:
+        self.problems.clear()
+        self.problems.addItems(problems)
+        self.problems.setVisible(bool(problems))
 
     def _failed(self, error: Exception) -> None:
-        self._busy(False)
+        if isinstance(error, ProcessCancelled):
+            self.status.show_message("Cancelado. Nada foi gerado.")
+            return
         message = str(error) if isinstance(error, logic.ImageError) else "Falha ao processar."
         self.status.show_message(message, "error")
 
@@ -366,7 +471,6 @@ class ImageBatchPage(ToolPage):
             return logic.describe(logic.process(path, options)[1])
 
         def done(result: tuple[bytes, tuple[int, int]]) -> None:
-            self._busy(False)
             data, (width, height) = result
             pixmap = QPixmap()
             pixmap.loadFromData(data, "PNG")
@@ -383,13 +487,14 @@ class ImageBatchPage(ToolPage):
                 f"Prévia de {path.name}: {width} x {height} px (nada foi gerado)."
             )
 
-        self._busy(True)
-        self.status.show_message("Processando prévia…", "busy")
-        self.task = self.ctx.run_async(asyncio.to_thread(work), done, self._failed)
+        self._start(_Job("Processando prévia…", preview=True), asyncio.to_thread(work), done)
 
-    async def _run(self, paths: list[Path], options: logic.Options):
+    async def _run(self, job: _Job, paths: list[Path], options: logic.Options):
+        def work(folder: Path) -> logic.BatchResult:
+            return logic.run_batch(paths, options, folder, job.advance, cancel=job.cancel)
+
         with self.ctx.files.temp_dir() as folder:
-            result = await asyncio.to_thread(logic.run_batch, paths, options, folder)
+            result = await asyncio.to_thread(work, folder)
             artifact = None
             if result.path is not None:
                 name = result.path.name
@@ -407,24 +512,28 @@ class ImageBatchPage(ToolPage):
 
         def done(outcome) -> None:
             result, artifact = outcome
-            self._busy(False)
             self._originals = originals
             self.save.set_artifact(artifact)
             summary = f"{result.count} imagem(ns) pronta(s) (ainda não salvo)."
-            details = "\n".join(result.errors[:10])
+            self._show_problems([*result.errors, *result.warnings])
             if artifact is None:
-                self.status.show_message(details, "error")
+                self.status.show_message(
+                    "Nenhuma imagem pôde ser processada. Os motivos estão abaixo.", "error"
+                )
             elif result.errors:
                 self.status.show_message(
-                    f"{summary} {len(result.errors)} com erro:\n{details}", "warn"
+                    f"{summary} {len(result.errors)} com erro, na lista abaixo.", "warn"
+                )
+            elif result.warnings:
+                self.status.show_message(
+                    f"{summary} {len(result.warnings)} com aviso, na lista abaixo.", "warn"
                 )
             else:
                 self.status.show_message(summary, "ok")
 
-        self._busy(True)
         self.save.set_artifact(None)
-        self.status.show_message(f"Processando {len(paths)} imagem(ns)…", "busy")
-        self.task = self.ctx.run_async(self._run(paths, options), done, self._failed)
+        job = _Job(f"Processando {len(paths)} imagem(ns)…")
+        self._start(job, self._run(job, paths, options), done)
 
 
 if __name__ == "__main__":
