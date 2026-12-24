@@ -119,15 +119,15 @@ def test_changing_the_input_closes_the_preview(page, fake_deepseek, field):
 def test_lossy_reply_is_decided_one_by_one(page, run):
     run(LOSSY, LOSSY_REPLY)
     assert "O prazo é 10/01" in page.alerts.text() and level(page.alerts) == "warn"
-    assert page.status.text() == f"{ui.REVIEW} Fora do texto: 1." and level(page.status) == "warn"
+    assert page.status.text() == f"{ui.REVIEW} Por decidir: 1." and level(page.status) == "warn"
     assert "Concluído" not in page.status.text()
     assert page.output.toPlainText().startswith("Nós vamos à reunião.")
     assert DEADLINE in page.output.toPlainText() and page.edits.accepted() == [0, 1]
     tick(page, 2, True)
     assert page.output.toPlainText() == LOSSY_REPLY["texto_corrigido"]
-    assert page.status.text() == ui.READ_ALERTS and level(page.status) == "warn"
+    assert page.status.text() == ui.DECIDED and level(page.status) == "ok"
     tick(page, 2, False)
-    assert DEADLINE in page.output.toPlainText() and level(page.status) == "warn"
+    assert DEADLINE in page.output.toPlainText() and level(page.status) == "ok"
     tick(page, 0, False)
     assert page.output.toPlainText().startswith("Nos vamos à reunião.")
 
@@ -153,15 +153,52 @@ def test_accepting_all_leaves_out_the_risky_until_confirmed(page, run, answers):
     assert page.output.toPlainText() == LOSSY_REPLY["texto_corrigido"]
 
 
+def test_refusing_finishes_and_keeps_the_original_there(page, run, answers):
+    run(
+        "O contrato é legal e valido.\nVi o sol.",
+        {"texto_corrigido": "O contrato é ilegal e válido.\nVi o mar."},
+    )
+    assert level(page.status) == "warn" and "Por decidir: 2" in page.status.text()
+    page.edits.table.setCurrentCell(0, 0)
+    page.edits.reject_one.click()
+    assert "Por decidir: 1" in page.status.text() and "Concluído" not in page.status.text()
+    page.edits.reject_one.click()  # a seleção já está na outra
+    assert page.status.text() == ui.DECIDED and level(page.status) == "ok"
+    assert page.output.toPlainText() == "O contrato é legal e válido.\nVi o sol."
+    assert not answers.asked
+
+
+def test_refusing_all_the_risky_asks_first(page, run, answers):
+    run(LOSSY, LOSSY_REPLY)
+    answers.accept = False
+    page.edits.reject_risky_button.click()
+    assert "1" in page.status.text() and len(answers.asked) == 1
+    assert page.edits.pending() == [2]
+    answers.accept = True
+    page.edits.reject_risky_button.click()
+    assert page.status.text() == ui.DECIDED and page.edits.accepted() == [0, 1]
+    assert page.output.toPlainText() == page.result.text
+
+
+def test_refusing_does_not_touch_a_manual_edit(page, run, answers):
+    run(LOSSY, LOSSY_REPLY)
+    page.output.setPlainText("meu texto")
+    page.edits.table.setCurrentCell(2, 0)
+    page.edits.reject_one.click()
+    assert page.output.toPlainText() == "meu texto" and not answers.asked
+    assert level(page.status) == "ok"
+
+
 def test_manual_edit_is_not_lost_without_asking(page, run, answers):
     run(LOSSY, LOSSY_REPLY)
     page.output.setPlainText("meu texto")
     answers.accept = False
     tick(page, 0, False)
     assert page.output.toPlainText() == "meu texto" and page.edits.accepted() == [0, 1]
-    assert page.edits.table.item(0, 0).text() == "Sim"
+    assert page.edits.table.item(0, 0).text() == "Aceita"
     page.edits.reject_button.click()
     assert page.edits.accepted() == [0, 1] and len(answers.asked) == 2
+    assert page.edits.pending() == [2] and level(page.status) == "warn"
     page.correct()  # a correção nova também tomaria o lugar das edições
     assert page.ai.preview_box.isHidden() and len(answers.asked) == 3
     answers.accept = True

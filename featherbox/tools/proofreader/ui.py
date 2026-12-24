@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QComboBox, QFormLayout, QPlainTextEdit
 
@@ -20,7 +19,7 @@ PRIVACY = (
     "DeepSeek, com o objetivo, depois que você clicar em “Enviar agora”."
 )
 REVIEW = "Revise: há mudanças que podem apagar conteúdo ou mudar o sentido."
-READ_ALERTS = "Leia os avisos antes de usar o texto."
+DECIDED = "Concluído. Os avisos abaixo mostram o que a IA tentou mudar."
 
 
 def _box(name: str, placeholder: str, height: int) -> QPlainTextEdit:
@@ -44,10 +43,10 @@ class ProofreaderPage(ToolPage):
         self.result: logic.Correction | None = None
         self._listed: list[int] = []  # posição, em result.changes, de cada linha da lista
         self._trivial: list[int] = []  # aceitas sem ocupar a lista
-        self._accepted: list[int] = []  # linhas marcadas no texto que está na tela
+        self._accepted: list[int] = []  # linhas aceitas no texto que está na tela
+        self._pending: list[int] = []  # as que faltavam decidir nesse momento
         self._text = ""  # o texto montado
         self._shown = ""  # o mesmo texto, como a caixa o devolve
-        self._reverting = False
         self._closing = False
 
         source = Card("Texto")
@@ -74,11 +73,13 @@ class ProofreaderPage(ToolPage):
         self.output = _box("Texto corrigido", "", 220)
         self.copy_button = button("Copiar texto")
         self.copy_button.clicked.connect(self.copy)
-        self.edits = EditsView()
+        self.edits = EditsView(decide=True)
         self.edits.changed.connect(self._choice_changed)
-        # As de conferir só entram em bloco depois de uma confirmação.
+        # Decidir em bloco as de conferir pede uma confirmação.
         self.edits.risky_button.clicked.disconnect(self.edits.accept_risky)
         self.edits.risky_button.clicked.connect(self.accept_risky)
+        self.edits.reject_risky_button.clicked.disconnect(self.edits.reject_risky)
+        self.edits.reject_risky_button.clicked.connect(self.reject_risky)
         self.trivial_button = button("")
         self.trivial_button.clicked.connect(self._toggle_trivial)
         self.trivial = _box("Mudanças só de espaço no fim da linha", "", 80)
@@ -88,7 +89,7 @@ class ProofreaderPage(ToolPage):
         for widget in (self.status, self.alerts, self.output):
             body.addWidget(widget)
         body.addLayout(row(self.copy_button))
-        body.addWidget(muted("O que mudou: marque o que entra no texto. A IA pode errar."))
+        body.addWidget(muted("O que mudou: aceite ou recuse. Só o que você aceita entra no texto."))
         body.addWidget(self.edits)
         body.addLayout(row(self.trivial_button))
         body.addWidget(self.trivial)
@@ -165,7 +166,7 @@ class ProofreaderPage(ToolPage):
         return self.result is not None and self.output.toPlainText() != self._shown
 
     def accept_risky(self) -> None:
-        count = sum(bool(change.risk) for change in self.result.changes) if self.result else 0
+        count = self._risky_count()
         if not count:
             return
         what = "1 mudança que pode" if count == 1 else f"{count} mudanças que podem"
@@ -173,8 +174,25 @@ class ProofreaderPage(ToolPage):
         if confirm(self, "Aceitar as de conferir?", message, "Aceitar"):
             self.edits.accept_risky()
 
+    def reject_risky(self) -> None:
+        count = self._risky_count()
+        if not count:
+            return
+        what = "A mudança" if count == 1 else f"As {count} mudanças"
+        verb = "fica" if count == 1 else "ficam"
+        message = f"{what} de conferir {verb} fora do texto, mesmo que você já tenha aceitado."
+        if confirm(self, "Recusar as de conferir?", message, "Recusar"):
+            self.edits.reject_risky()
+
+    def _risky_count(self) -> int:
+        return sum(bool(change.risk) for change in self.result.changes) if self.result else 0
+
     def _choice_changed(self) -> None:
-        if self.result is None or self._reverting:
+        if self.result is None:
+            return
+        if self.edits.accepted() == self._accepted:  # só uma recusa: o texto continua o mesmo
+            self._pending = self.edits.pending()
+            self._show_status()
             return
         if self.edited and not confirm(
             self,
@@ -182,37 +200,23 @@ class ProofreaderPage(ToolPage):
             "Você editou o texto corrigido. Refazer o texto com esta escolha apaga essas edições.",
             "Refazer",
         ):
-            self._revert_choice()
+            self.edits.restore(self._accepted, self._pending)  # a lista volta a dizer o que há
             return
         self._compose()
 
-    def _revert_choice(self) -> None:
-        """A lista volta a dizer o que está no texto."""
-        accepted = set(self._accepted)
-        self._reverting = True
-        try:
-            # Célula a célula: ``set_rows`` apagaria a linha que ainda está avisando a mudança.
-            for index in accepted.symmetric_difference(self.edits.accepted()):
-                state = Qt.CheckState.Checked if index in accepted else Qt.CheckState.Unchecked
-                self.edits.table.item(index, 0).setCheckState(state)
-        finally:
-            self._reverting = False
-
     def _compose(self) -> None:
-        self._accepted = self.edits.accepted()
+        self._accepted, self._pending = self.edits.accepted(), self.edits.pending()
         chosen = [self._listed[index] for index in self._accepted] + self._trivial
         self._text = logic.compose(self.request.original, self.result.changes, chosen)
         self.output.setPlainText(self._text)
         self._shown = self.output.toPlainText()
-        self._show_status(set(chosen))
+        self._show_status()
 
-    def _show_status(self, chosen: set[int]) -> None:
-        changes = enumerate(self.result.changes)
-        waiting = sum(bool(change.risk) and index not in chosen for index, change in changes)
-        if waiting:
-            self.status.show_message(f"{REVIEW} Fora do texto: {waiting}.", "warn")
+    def _show_status(self) -> None:
+        if self._pending:
+            self.status.show_message(f"{REVIEW} Por decidir: {len(self._pending)}.", "warn")
         elif self.result.alerts:
-            self.status.show_message(READ_ALERTS, "warn")
+            self.status.show_message(DECIDED, "ok")
         else:
             extra = "" if self.result.modified else " Nenhuma correção necessária."
             self.status.show_message(f"Concluído.{extra}", "ok")
