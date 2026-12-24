@@ -5,14 +5,17 @@ horário continua no texto, e o que é deixado de fora aparece em `warnings`, co
 """
 
 import html
+import math
 import re
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections import defaultdict, deque
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
 
 MAX_CHARS = 5_000_000
 MAX_BYTES = 4 * MAX_CHARS
 MAX_LINES = 200_000
 MAX_WARNINGS = 20
+MAX_SECONDS = 1000 * 3600
 NO_TIME = "sem horário"
 
 
@@ -125,6 +128,51 @@ def parse(text: str, name: str = "") -> Transcript:
     return Transcript(lines, name, kind, speakers, bool(speakers), warnings.result())
 
 
+def from_segments(segments: Sequence[tuple[float, float, str]]) -> Transcript:
+    """Falas do Whisper. O áudio não diz quem falou: nenhuma vem com pessoa."""
+    warnings = _Warnings()
+    cues = []
+    for row, (start, end, text) in enumerate(segments, 1):
+        first = _valid(start)
+        last = _valid(end)
+        if first is None or (last is not None and last < first):
+            last = None
+        cues.append(_Cue(row, first, last, [text]))
+    return Transcript(_number(cues, warnings), "", "audio", warnings=warnings.result())
+
+
+def to_editable(transcript: Transcript) -> str:
+    """Uma fala por linha: "[hh:mm:ss] texto" ou "[hh:mm:ss | Pessoa] texto"."""
+    return "\n".join(
+        f"[{clock(line.start)}{f' | {line.speaker}' if line.speaker else ''}] {line.text}"
+        for line in transcript.lines
+    )
+
+
+def from_editable(text: str, original: Transcript | None = None) -> Transcript:
+    """Lê o texto editado. Linha sem marca entra sem horário; texto vazio dá zero falas.
+
+    A marca só tem segundos. Com `original`, a fala que mantém a marca recupera os
+    milésimos e o fim. O `original` não muda: serve para desfazer a edição.
+    """
+    if len(text) > MAX_CHARS:
+        raise TranscriptError(_too_big())
+    warnings = _Warnings()
+    cues = [_edited_cue(number, row, warnings) for number, row in enumerate(_rows(text), 1) if row]
+    lines = _number([cue for cue in cues if cue.parts[0]], warnings)
+    if original is not None:
+        lines = _with_times(lines, original.lines)
+    speakers = _marked(lines)
+    return Transcript(
+        lines,
+        original.source if original else "",
+        original.kind if original else "txt",
+        speakers,
+        bool(speakers),
+        warnings.result(),
+    )
+
+
 class _Warnings:
     """Junta os avisos e resume o excesso: um arquivo hostil geraria um por linha."""
 
@@ -194,6 +242,55 @@ def _seconds(mark: str) -> float | None:
         return None
     total = (hours[0] if hours else 0) * 3600 + minutes * 60 + seconds
     return total + int(fraction.ljust(3, "0")) / 1000 if fraction else float(total)
+
+
+def _valid(seconds: float) -> float | None:
+    seconds = float(seconds)
+    return seconds if math.isfinite(seconds) and 0 <= seconds < MAX_SECONDS else None
+
+
+def _edited_cue(number: int, row: str, warnings: _Warnings) -> _Cue:
+    mark = _MARK.fullmatch(row)
+    if mark is None:
+        if _ALMOST_TIME.match(row):
+            warnings.add(f"Linha {number}: não entendi o horário; a fala ficou sem horário.")
+        return _Cue(number, None, None, [row])
+    speaker, text = _person(mark[2] or ""), mark[3].strip()
+    if mark[1].lower() == NO_TIME:
+        return _Cue(number, None, None, [text], speaker)
+    start = _seconds(mark[1])
+    if start is None:
+        warnings.add(f"Linha {number}: esse horário não existe; a fala ficou sem horário.")
+        return _Cue(number, None, None, [row])
+    return _Cue(number, start, None, [text], speaker)
+
+
+def _with_times(lines: tuple[Line, ...], originals: tuple[Line, ...]) -> tuple[Line, ...]:
+    """Devolve a cada fala o tempo exato da original: primeiro a igual, depois a da mesma marca."""
+    same: defaultdict[tuple[str, str], deque[Line]] = defaultdict(deque)
+    for line in originals:
+        same[clock(line.start), line.text].append(line)
+    found: dict[int, Line] = {}
+    used: set[int] = set()
+    for line in lines:
+        options = same.get((clock(line.start), line.text))
+        if options:
+            found[line.id] = options.popleft()
+            used.add(found[line.id].id)
+    left: defaultdict[str, deque[Line]] = defaultdict(deque)
+    for line in originals:
+        if line.start is not None and line.id not in used:
+            left[clock(line.start)].append(line)
+    for line in lines:
+        options = left.get(clock(line.start))
+        if line.id not in found and options:
+            found[line.id] = options.popleft()
+    return tuple(
+        replace(line, start=found[line.id].start, end=found[line.id].end)
+        if line.id in found
+        else line
+        for line in lines
+    )
 
 
 def _kind(rows: list[str], name: str) -> str:
