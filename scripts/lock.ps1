@@ -17,7 +17,12 @@ $common = "--generate-hashes", "--python-version", "3.12", "--python-platform", 
     "--exclude-newer", $ExcludeNewer, "--custom-compile-command", "scripts/lock.ps1",
     # Exceção à quarentena: o YouTube muda sempre e só versões recentes do yt-dlp funcionam.
     "--exclude-newer-package", "yt-dlp=2026-12-14T00:00:00Z",
-    "--exclude-newer-package", "yt-dlp-ejs=2026-12-14T00:00:00Z"
+    "--exclude-newer-package", "yt-dlp-ejs=2026-12-14T00:00:00Z",
+    # Exceção pontual à quarentena: correções de segurança. Remova quando -ExcludeNewer passar delas.
+    "--exclude-newer-package", "filelock=2026-11-23T00:00:00Z",
+    "--exclude-newer-package", "pypdf=2026-11-27T00:00:00Z",
+    # Dependência indireta: sem isto o uv manteria a versão que já está no arquivo travado.
+    "--upgrade-package", "filelock==4.3.0"
 
 uv pip compile pyproject.toml @tools @common -o requirements.txt --quiet
 if ($LASTEXITCODE) { exit $LASTEXITCODE }

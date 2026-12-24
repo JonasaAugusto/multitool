@@ -25,7 +25,7 @@ Python a partir do lock.
 | [cryptography](https://pypi.org/project/cryptography/50.0.2/) | 50.0.2 | Apache-2.0 OR BSD-3-Clause | sim |
 | [ctranslate2](https://pypi.org/project/ctranslate2/4.9.0/) | 4.9.0 | MIT | sim |
 | [duckdb](https://pypi.org/project/duckdb/2.0.0/) | 2.0.0 | MIT | sim |
-| [filelock](https://pypi.org/project/filelock/4.2.10/) | 4.2.10 | MIT | não |
+| [filelock](https://pypi.org/project/filelock/4.3.0/) | 4.3.0 | MIT | não |
 | [flatbuffers](https://pypi.org/project/flatbuffers/25.12.19/) | 25.12.19 | Apache-2.0 | não |
 | [fsspec](https://pypi.org/project/fsspec/2026.9.0/) | 2026.9.0 | BSD-3-Clause | não |
 | [google-api-core](https://pypi.org/project/google-api-core/2.44.0/) | 2.44.0 | Apache-2.0 | sim |
@@ -68,7 +68,7 @@ Python a partir do lock.
 | [pydantic-settings](https://pypi.org/project/pydantic-settings/2.16.2/) | 2.16.2 | MIT | sim |
 | [pyinstaller](https://pypi.org/project/pyinstaller/6.22.3/) | 6.22.3 | GPL-2.0-or-later com exceção que libera o executável gerado | sim |
 | [pyparsing](https://pypi.org/project/pyparsing/3.3.3/) | 3.3.3 | MIT | sim |
-| [pypdf](https://pypi.org/project/pypdf/7.0.1/) | 7.0.1 | BSD-3-Clause | sim |
+| [pypdf](https://pypi.org/project/pypdf/7.2.0/) | 7.2.0 | BSD-3-Clause | sim |
 | [pypdfium2](https://pypi.org/project/pypdfium2/5.15.2/) | 5.15.2 | BSD-3-Clause OR Apache-2.0 (o PDFium e suas dependências: ver textos) | sim |
 | [pyside6-essentials](https://pypi.org/project/pyside6-essentials/6.12.0/) | 6.12.0 | LGPL-3.0-only (o wheel também é oferecido sob GPL ou comercial; aqui vale a LGPL) | sim |
 | [python-docx](https://pypi.org/project/python-docx/1.2.0/) | 1.2.0 | MIT | sim |
