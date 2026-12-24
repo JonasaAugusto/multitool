@@ -440,15 +440,21 @@ def test_memory_and_time_have_a_limit(tmp_path):
     assert not multiprocessing.active_children()
 
 
+class CancelOnceRunning(threading.Event):
+    """Cancela assim que o processo existe, sem depender da velocidade do computador."""
+
+    def is_set(self) -> bool:
+        if multiprocessing.active_children():
+            self.set()
+        return super().is_set()
+
+
 def test_cancel_stops_the_process(tmp_path):
     source, partial = tmp_path / "doc.pdf", tmp_path / "copia.pdf"
     source.write_bytes(saved(document()))
-    cancel = threading.Event()
-    timer = threading.Timer(0.1, cancel.set)
-    timer.start()
     start = time.monotonic()
     with pytest.raises(Cancelled):
-        logic.clean(source, partial, cancel=cancel)
+        logic.clean(source, partial, cancel=CancelOnceRunning())
     assert time.monotonic() - start < 15
     assert not partial.exists() and not multiprocessing.active_children()
 
