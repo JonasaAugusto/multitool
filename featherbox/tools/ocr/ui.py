@@ -97,9 +97,7 @@ class OcrPage(ToolPage):
         self.original_button = button("Voltar ao texto reconhecido")
         self.original_button.clicked.connect(self.restore_original)
         self.save_button = SaveOnDemand(ctx, self._apply_edits)
-        self.save_button.saved.connect(
-            lambda path: self.status.show_message(f"Salvo em {path}", "ok")
-        )
+        self.save_button.saved.connect(self._saved)
         output.body.addLayout(row(self.copy_button, self.save_button, self.original_button))
         output.body.addWidget(muted(ctx.unsaved_note))
         self.body.addWidget(output)
@@ -268,13 +266,18 @@ class OcrPage(ToolPage):
         return bool(self.documents) and self.text.toPlainText() != self._recognized
 
     def _may_discard(self, action: str) -> bool:
-        return not self.corrected or confirm(
+        kept = not self.corrected or confirm(
             self,
             "Descartar as correções?",
             "O texto foi corrigido na tela, e isto o troca pelo texto lido da imagem. Para guardar "
             "as correções, cancele e salve ou copie o texto antes.",
             action,
         )
+        return kept and self.improve.may_forget()
+
+    def _saved(self, path: Path) -> None:
+        self.improve.text_saved()
+        self.status.show_message(f"Salvo em {path}", "ok")
 
     def _set_text(self, value: str) -> None:
         self.text.blockSignals(True)

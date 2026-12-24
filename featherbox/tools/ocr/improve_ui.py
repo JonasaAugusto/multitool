@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from featherbox_kit.files import FileError
-from featherbox_kit.qt import theme
+from featherbox_kit.qt import dialogs, theme
 from featherbox_kit.qt.ai_panel import AIPanel
 from featherbox_kit.qt.dialogs import confirm
 from featherbox_kit.qt.edits_view import EditRow, EditsView
@@ -81,6 +81,10 @@ class ImproveCard(Card):
         self._request: improve.Request | None = None  # guarda os blocos já respondidos
         self._personal = True
         self._correcting = False  # o envio em andamento é de correção, não de campos
+        # (pedido, blocos respondidos) do que está no texto da página e do que está em arquivo
+        self._applied: tuple[improve.Request | None, int] = (None, 0)
+        self._kept: tuple[improve.Request | None, int] = (None, 0)
+        self._fields_kept = False
 
         self.toggle = button("")
         self.toggle.clicked.connect(lambda: self.expand(self.content.isHidden()))
@@ -171,9 +175,7 @@ class ImproveCard(Card):
         self.fields_format.addItem("Planilha (.csv)", "csv")
         self.fields_format.addItem("JSON (.json)", "json")
         self.save_fields = SaveOnDemand(self.ctx, self._prepare_fields, "Salvar campos")
-        self.save_fields.saved.connect(
-            lambda path: self.status.show_message(f"Salvo em {path}", "ok")
-        )
+        self.save_fields.saved.connect(self._fields_saved)
         layout.addLayout(row(self.fields_format, self.save_fields))
         return self.fields_box
 
@@ -190,6 +192,7 @@ class ImproveCard(Card):
         self.ai.withdraw()
         self.ai.cancel()
         self._request = None
+        self._applied = (None, 0)
         self.note = ""
         self.clear()
 
@@ -209,7 +212,83 @@ class ImproveCard(Card):
         self.save_fields.set_artifact(None)
 
     def shutdown(self) -> None:
+        self.may_forget(can_cancel=False)
+        self._request = self.structured = None
         self.ai.shutdown()
+
+    # -- o que se perderia -------------------------------------------------------
+    def text_saved(self) -> None:
+        """A página salvou o texto dela, com a correção que estiver aplicada nele."""
+        if self._applied[0] is not None:
+            self._kept = self._applied
+
+    def _fields_saved(self, path: Any) -> None:
+        self._fields_kept = True
+        self.status.show_message(f"Salvo em {path}", "ok")
+
+    def _stage(self) -> tuple[improve.Request | None, int]:
+        request = self._request
+        return request, len(request.received.replies) if request else 0
+
+    def _unsaved_correction(self) -> str:
+        """O texto com as mudanças aceitas e a lista das não decididas; "" se nada se perderia."""
+        request, ready = self._stage()
+        if not ready or self._kept == (request, ready):
+            return ""
+        result = self.correction
+        if self._correcting or result is None or result.before != request.original:
+            result = improve.assemble(request)
+            accepted = [i for i in range(len(result.edits)) if i not in result.risky]
+            pending = sorted(result.risky)
+        else:
+            accepted, pending = self.edits.accepted(), self.edits.pending()
+        if self._applied == (request, ready):
+            text = self.text.toPlainText()
+        elif accepted or pending:
+            text = improve.accept(result, accepted)
+        else:
+            return ""  # a IA não mudou nada, ou tudo foi recusado
+        blocks = [text]
+        if result.partial_note:
+            blocks.insert(0, result.partial_note)
+        if pending:
+            lines = [
+                f"- “{edit.before}” → “{edit.after}”: {result.reasons.get(index, '')}"
+                for index, edit in enumerate(result.edits)
+                if index in pending
+            ]
+            blocks.append("[Mudanças da IA por decidir, fora do texto]\n" + "\n".join(lines))
+        return "\n\n".join(blocks)
+
+    def may_forget(self, can_cancel: bool = True) -> bool:
+        """Antes de perder respostas já pagas, oferece salvar. False: a pessoa desistiu."""
+        lost = "Sem salvar, pedir de novo será cobrado outra vez."
+        while content := self._unsaved_correction():  # ainda pode chegar outro bloco
+            stage = self._stage()
+            choice = dialogs.offer_to_save(
+                self,
+                "Salvar a correção?",
+                f"A correção da IA não foi salva. {lost}",
+                f"{self._stem()}-correcao.txt",
+                content,
+                can_cancel=can_cancel,
+            )
+            if choice == dialogs.CANCELLED:
+                return False
+            if choice == dialogs.DROPPED:
+                break
+            self._kept = stage
+        if self.structured is None or self._fields_kept:
+            return True
+        choice = dialogs.offer_to_save(
+            self,
+            "Salvar os campos?",
+            f"Os campos separados pela IA não foram salvos. {lost}",
+            *self._fields_file(),
+            can_cancel=can_cancel,
+        )
+        self._fields_kept = choice == dialogs.SAVED
+        return choice != dialogs.CANCELLED
 
     # -- envio -----------------------------------------------------------------
     def propose(self) -> None:
@@ -377,6 +456,7 @@ class ImproveCard(Card):
         self.applied.emit(improve.accept(self.correction, accepted))
         self._undo, self._expected = current, self.text.toPlainText()
         self._undo_note = self.note
+        self._applied = self._stage()
         self.note = self.correction.partial_note if accepted else self._before_note
         self.undo_button.setEnabled(True)
         left = len(self.edits.pending())
@@ -400,6 +480,7 @@ class ImproveCard(Card):
         ):
             return
         self.applied.emit(self._undo)
+        self._applied = (None, 0)
         self._undo, self._expected = None, self.text.toPlainText()
         self.note = self._undo_note
         self.undo_button.setEnabled(False)
@@ -409,6 +490,7 @@ class ImproveCard(Card):
     def _show_fields(self, result: improve.Structured) -> None:
         self.clear()
         self.structured = result
+        self._fields_kept = False
         warn = QColor(theme.current().warn)
         self.table.setRowCount(len(result.fields))
         for index, field in enumerate(result.fields):
@@ -439,11 +521,12 @@ class ImproveCard(Card):
         if self.structured is None:
             return
         self.save_fields.discard_pending()
+        self.save_fields.set_artifact(self.ctx.files.create(*self._fields_file()))
+
+    def _fields_file(self) -> tuple[str, bytes]:
         fmt = self.fields_format.currentData()
         if fmt == "csv":
             content = improve.structured_to_csv(self.structured).encode("utf-8-sig")
         else:
             content = improve.structured_to_json(self.structured).encode("utf-8")
-        self.save_fields.set_artifact(
-            self.ctx.files.create(f"{self._stem()}-campos.{fmt}", content)
-        )
+        return f"{self._stem()}-campos.{fmt}", content

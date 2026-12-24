@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from featherbox_kit.ocr.layout import Item
+from featherbox_kit.qt import dialogs
 
 from .. import improve as improve_logic
 from .. import improve_ui, logic, ui
@@ -124,8 +125,16 @@ def answers(monkeypatch):
 
         def __init__(self):
             self.asked = []
+            self.offers = []  # (nome, conteúdo, se dava para cancelar) do que foi oferecido salvar
+            self.offer = dialogs.DROPPED
 
     state = Answers()
+
+    def offer(_parent, _title, _text, name, content, *, can_cancel=False):
+        state.offers.append((name, content, can_cancel))
+        return state.offer
+
+    monkeypatch.setattr(dialogs, "offer_to_save", offer)
 
     def confirm(_parent, title, text, action="Confirmar"):
         state.asked.append(f"{title} {text} {action}")
@@ -348,8 +357,6 @@ def cancelled(ai_page, loop):
 
 
 def saved_text(page, tmp_path, monkeypatch):
-    from featherbox.ui import dialogs
-
     suggested = []
 
     def ask(_parent, name, *_args, **_options):
@@ -462,8 +469,6 @@ def test_a_new_reading_forgets_the_partial(cancelled):
 
 
 def test_fields_say_what_is_in_the_text_and_can_be_saved(ai_page, tmp_path, monkeypatch):
-    from featherbox.ui import dialogs
-
     ctx = ai_page.ctx
     original = read(ai_page, *LINES)
     card = ai_page.improve
@@ -512,3 +517,61 @@ def test_opening_the_page_does_not_import_heavy_libraries():
         cwd=Path(__file__).resolve().parents[4],
     )
     assert result.stdout.strip() == "[]", result.stderr
+
+
+def test_closing_offers_to_save_the_correction(cancelled, answers, tmp_path, monkeypatch):
+    card = cancelled.improve
+    assert card.may_forget(can_cancel=False)
+    ((name, text, can_cancel),) = answers.offers
+    assert name.endswith("-correcao.txt") and not can_cancel
+    assert text.startswith(card.correction.partial_note) and "a mesa azul" in text
+    card.apply_button.click()
+    cancelled.text.appendPlainText("feito à mão")
+    card.may_forget()
+    assert "feito à mão" in answers.offers[1][1] and answers.offers[1][2]
+    saved_text(cancelled, tmp_path, monkeypatch)
+    assert card.may_forget() and len(answers.offers) == 2  # já está num arquivo
+    card.undo_button.click()
+    cancelled.shutdown()
+    assert len(answers.offers) == 2
+
+
+def test_the_offer_lists_what_was_not_decided(ai_page, answers):
+    read(ai_page, *LINES)
+    assert ai_page.improve.may_forget() and not answers.offers  # nada foi pago
+    improve(ai_page, swap(*WRONG))
+    answers.offer = dialogs.SAVED
+    ai_page.shutdown()
+    ((_, text, _),) = answers.offers
+    assert "Pagamento da mesa\nTotal 1.250,90" in text
+    assert "por decidir" in text and "“1.250,90” → “1.260,90”" in text
+    ai_page.shutdown()
+    assert len(answers.offers) == 1
+
+
+def test_nothing_to_lose_is_not_offered(ai_page, answers):
+    read(ai_page, *LINES)
+    improve(ai_page, swap())
+    ai_page.shutdown()
+    assert not answers.offers
+
+
+def test_giving_up_keeps_the_reading_and_the_correction(cancelled, answers):
+    before, answers.offer = cancelled.text.toPlainText(), dialogs.CANCELLED
+    cancelled.layout_mode.setCurrentIndex(1)
+    assert cancelled.layout_mode.currentIndex() == 0 and cancelled.improve.correction
+    assert cancelled.text.toPlainText() == before and answers.offers[0][2]
+
+
+def test_unsaved_fields_are_offered_too(ai_page, answers, tmp_path, monkeypatch):
+    read(ai_page, *LINES)
+    card = ai_page.improve
+    card.mode.setCurrentIndex(1)
+    improve(ai_page, {"campos": [item("Total", "1.250,90")]})
+    assert card.may_forget(can_cancel=False)
+    name, content, _ = answers.offers[0]
+    assert name.endswith("-campos.csv") and "1.250,90" in content.decode("utf-8-sig")
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: str(tmp_path / "campos.csv"))
+    assert card.save_fields.save()
+    ai_page.shutdown()
+    assert len(answers.offers) == 1

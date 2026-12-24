@@ -57,7 +57,8 @@ o resto funciona igual.
   bloco que falhou fica como estava e é listado. Nenhum pedido é refeito sozinho.
 - **Cancelar** guarda os blocos que já chegaram e mostra a correção como incompleta, com as linhas que
   faltam. "Pedir o que falta" envia só o resto, com a própria prévia, e mantém o que você já aceitou ou
-  recusou. As respostas ficam na memória: trocar a leitura ou fechar a tela as perde.
+  recusou. As respostas ficam na memória: antes de trocar a leitura ou fechar a tela, ela
+  oferece salvar a correção e os campos que não foram salvos.
 - **Correção incompleta aplicada** continua marcada: o texto copiado e o arquivo salvo começam com
   `[Correção por IA incompleta. Sem corrigir: linhas …]`, e o arquivo se chama `…-parcial`. No JSON, o
   aviso é o campo `correcao_incompleta`. Copiar um trecho com Ctrl+C não leva o aviso.
