@@ -7,10 +7,18 @@ import math
 import os
 import shutil
 import threading
-from collections.abc import Mapping
+import time
+import wave
+from array import array
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from io import BytesIO
 from pathlib import Path
+from typing import Any
 
 from featherbox_kit.download import ModelFile, Progress, fetch, is_complete
+
+from .microphone import MicrophoneError
 
 SAMPLE_RATE = 16000
 FRAME_SAMPLES = 512  # o detector analisa quadros de 32 ms
@@ -30,6 +38,9 @@ MODEL_URL = (
 )
 LICENSE = "MIT"
 FOLDER = "silero-vad-6.2.3"
+
+MAX_SECONDS = 300
+_WAIT = 0.25  # segundos: o máximo que o botão de parar espera por um bloco de som
 
 # Medido com sons curtos: uma tosse chega a 0,99, mas só por 0,13 s; "Sim." passa de 0,3 s.
 _SPEECH = 0.8
@@ -186,3 +197,90 @@ class Detector:
         )
         self._context = window[-64:]
         return float(output.reshape(-1)[0])
+
+
+# -- gravação ------------------------------------------------------------------
+@dataclass(frozen=True)
+class Recording:
+    """Uma resposta, só na memória. Sem fala, o som é descartado e ``wav`` vem vazio."""
+
+    wav: bytes = field(repr=False)  # fora do repr para nunca ir parar num log
+    seconds: float  # duração do trecho útil
+    has_speech: bool
+    ended_by: str  # "usuário" | "silêncio" | "limite" | "erro"
+    error: str = ""  # o que mostrar quando ended_by é "erro"
+    muted: bool = False  # chegou som, mas só zeros: microfone mudo ou bloqueado
+
+
+def record(
+    source: Any,
+    detector: Any,
+    *,
+    stop: threading.Event,
+    max_seconds: float = MAX_SECONDS,
+    silence: float = 4.0,
+    on_level: Callable[[float], None] | None = None,
+) -> Recording:
+    """Grava uma resposta e fecha ``source`` em qualquer saída. Bloqueia: rode em outra thread.
+
+    ``source`` é o ``Microphone``; ``detector``, o ``Detector``. ``stop`` encerra; ``on_level``
+    recebe o volume de cada bloco, de 0 a 1, na thread da gravação. Erro no meio não joga fora o
+    que já foi dito: volta em ``error``, com ``ended_by="erro"``.
+    """
+    tracker = SpeechTracker(silence)
+    audio = bytearray()
+    limit = int(min(max_seconds, MAX_SECONDS) * SAMPLE_RATE) * 2  # no máximo 9,6 MB
+    heard = False
+    ended_by, error = "usuário", ""
+    try:
+        try:
+            detector.reset()
+            analyzed = 0
+            deadline = time.monotonic() + limit / (SAMPLE_RATE * 2) + 5  # se o som vier devagar
+            while not stop.is_set():
+                block = source.read(_WAIT)[: limit - len(audio)]
+                audio += block
+                level = _level(block)
+                heard = heard or level > 0
+                if on_level is not None and block:
+                    on_level(level)
+                full = len(audio) >= limit or time.monotonic() > deadline
+                event = ""
+                while len(audio) - analyzed >= FRAME_BYTES and event != "terminou":
+                    frame = bytes(audio[analyzed : analyzed + FRAME_BYTES])
+                    event = tracker.feed(detector.probability(frame))
+                    analyzed += FRAME_BYTES
+                if event == "terminou" or full:
+                    ended_by = "silêncio" if event == "terminou" else "limite"
+                    break
+            if ended_by != "silêncio" and len(audio) > analyzed:
+                tracker.feed(detector.probability(bytes(audio[analyzed:])))
+        finally:
+            source.close()
+    except (MicrophoneError, VoiceError) as problem:
+        ended_by, error = "erro", str(problem)
+    except Exception as problem:  # o que já foi dito vale mais que o motivo exato
+        ended_by = "erro"
+        error = f"A gravação parou por um erro inesperado ({type(problem).__name__})."
+    muted = bool(audio) and not heard
+    if tracker.span is None:
+        return Recording(b"", 0.0, False, ended_by, error, muted)
+    start, end = tracker.span
+    useful = bytes(audio[start * FRAME_BYTES : end * FRAME_BYTES])
+    seconds = len(useful) / (SAMPLE_RATE * 2)
+    return Recording(_to_wav(useful), seconds, True, ended_by, error)
+
+
+def _level(block: bytes) -> float:
+    samples = array("h", block[: len(block) // 2 * 2])
+    return max(max(samples), -min(samples)) / 32768 if samples else 0.0
+
+
+def _to_wav(samples: bytes) -> bytes:
+    stream = BytesIO()
+    with wave.open(stream, "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(2)
+        file.setframerate(SAMPLE_RATE)
+        file.writeframes(samples)
+    return stream.getvalue()
