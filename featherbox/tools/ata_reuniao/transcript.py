@@ -7,7 +7,8 @@ horário continua no texto, e o que é deixado de fora aparece em `warnings`, co
 import html
 import math
 import re
-from collections import defaultdict, deque
+import unicodedata
+from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
@@ -17,6 +18,8 @@ MAX_LINES = 200_000
 MAX_WARNINGS = 20
 MAX_SECONDS = 1000 * 3600
 NO_TIME = "sem horário"
+NO_SPEAKER = "não identificado"
+MIN_MENTIONS = 2  # "Obs:" aparece uma vez; quem participa costuma falar mais de uma
 
 
 class TranscriptError(ValueError):
@@ -81,6 +84,19 @@ _VTT_TAG = re.compile(
 _VTT_VOICE = re.compile(r"<v(?:\.[^\s<>]*)?(?:\s([^<>]*))?>|</v>")
 _ENTITY = re.compile(r"&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
 _SRT_TAG = re.compile(r"</?(?:[ibu]|font(?:\s[^<>]*)?)>|\{\\[^{}]*\}", re.IGNORECASE)
+# Começos de linha que parecem nome e não são. Sem acento e em minúsculas.
+_NOT_PEOPLE = frozenset(
+    """
+    acao acoes agenda anexo anexos assunto atencao aviso conclusao contexto data decisao decisoes
+    definicao detalhe duvida encaminhamento encaminhamentos exemplo fim fonte hora horario
+    importante inicio item link local meta motivo nota notas objetivo objetivos obs observacao
+    observacoes opcao participantes pauta pendencia pendencias pergunta perguntas ponto pontos
+    prazo prazos presentes problema projeto proximo proximos questao resposta resultado resumo
+    responsavel responsaveis reuniao risco riscos solucao tarefa tarefas tema titulo topico total
+    transcricao valor
+    """.split()
+)
+_LINKS = frozenset({"da", "das", "de", "do", "dos", "e"})
 _CONTROL = re.compile(r"[\x01-\x08\x0e-\x1b\x7f]")
 
 
@@ -89,6 +105,11 @@ def clock(seconds: float | None) -> str:
         return NO_TIME
     total = int(seconds)
     return f"{total // 3600:02}:{total // 60 % 60:02}:{total % 60:02}"
+
+
+def speaker_name(line: Line) -> str:
+    """Nome para mostrar; sem marca nem confirmação, "não identificado"."""
+    return line.speaker or NO_SPEAKER
 
 
 def decode(data: bytes) -> str:
@@ -124,8 +145,8 @@ def parse(text: str, name: str = "") -> Transcript:
     lines = _number(cues, warnings)
     if not lines:
         raise TranscriptError("Não encontrei nenhuma fala neste arquivo.")
-    speakers = _marked(lines)
-    return Transcript(lines, name, kind, speakers, bool(speakers), warnings.result())
+    speakers, confirmed = _people(lines)
+    return Transcript(lines, name, kind, speakers, confirmed, warnings.result())
 
 
 def from_segments(segments: Sequence[tuple[float, float, str]]) -> Transcript:
@@ -162,15 +183,37 @@ def from_editable(text: str, original: Transcript | None = None) -> Transcript:
     lines = _number([cue for cue in cues if cue.parts[0]], warnings)
     if original is not None:
         lines = _with_times(lines, original.lines)
-    speakers = _marked(lines)
+    speakers, confirmed = _people(lines)
+    if original is not None and not confirmed:
+        said = {_prefix(line.text)[0] for line in lines}
+        kept = (name for name in original.speakers if name in said)
+        speakers = tuple(dict.fromkeys((*kept, *speakers)))
     return Transcript(
         lines,
         original.source if original else "",
         original.kind if original else "txt",
         speakers,
-        bool(speakers),
+        confirmed,
         warnings.result(),
     )
+
+
+def with_speakers(transcript: Transcript, confirmed: bool) -> Transcript:
+    """Aplica a resposta do usuário sobre `speakers`.
+
+    Confirmado, "Ana: oi" vira a fala "oi" de Ana. Sem confirmação, o nome fica (ou volta)
+    no texto e ninguém é apontado como autor.
+    """
+    names = set(transcript.speakers)
+    lines = []
+    for line in transcript.lines:
+        name, rest = _prefix(line.text)
+        if not confirmed and line.speaker:
+            line = replace(line, text=f"{line.speaker}: {line.text}", speaker="")
+        elif confirmed and not line.speaker and rest and name in names:
+            line = replace(line, text=rest, speaker=name)
+        lines.append(line)
+    return replace(transcript, lines=tuple(lines), speakers_confirmed=confirmed and bool(names))
 
 
 class _Warnings:
@@ -230,8 +273,38 @@ def _person(name: str) -> str:
     return _clean(name.translate(str.maketrans("[]:", "()-")))
 
 
-def _marked(lines: Iterable[Line]) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(line.speaker for line in lines if line.speaker))
+def _people(lines: Iterable[Line]) -> tuple[tuple[str, ...], bool]:
+    """Pessoas marcadas, já confirmadas; sem nenhuma marca, só sugestões tiradas do texto."""
+    lines = tuple(lines)
+    marked = tuple(dict.fromkeys(line.speaker for line in lines if line.speaker))
+    if marked:
+        return marked, True
+    mentions = Counter(
+        name for name, rest in (_prefix(line.text) for line in lines) if rest and _is_name(name)
+    )
+    return tuple(name for name, count in mentions.items() if count >= MIN_MENTIONS), False
+
+
+def _prefix(text: str) -> tuple[str, str]:
+    """Separa "Ana: oi" em nome e fala; sem dois-pontos seguidos de espaço, nada."""
+    name, colon, rest = text.partition(": ")
+    return (name, rest) if colon else ("", "")
+
+
+def _is_name(text: str) -> bool:
+    words = text.split()
+    if len(text) > 60 or not 1 <= len(words) <= 6:
+        return False
+    plain = unicodedata.normalize("NFD", words[0].lower())
+    if "".join(char for char in plain if char.isalpha()) in _NOT_PEOPLE:
+        return False
+    return words[0][0].isupper() and all(
+        word in _LINKS or word.isdigit() or (word[0].isupper() and _is_word(word)) for word in words
+    )
+
+
+def _is_word(word: str) -> bool:
+    return all(char.isalnum() or char in "'’.-" for char in word)
 
 
 def _seconds(mark: str) -> float | None:

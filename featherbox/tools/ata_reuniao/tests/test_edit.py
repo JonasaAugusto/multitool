@@ -3,7 +3,16 @@ import random
 import pytest
 
 from .. import transcript
-from ..transcript import Line, TranscriptError, from_editable, from_segments, parse, to_editable
+from ..transcript import (
+    Line,
+    TranscriptError,
+    from_editable,
+    from_segments,
+    parse,
+    speaker_name,
+    to_editable,
+    with_speakers,
+)
 
 WORDS = ["olá", "ação", "[risos]", "(12:03)", "-->", "14:30", "|", "]", "<v Ana>", "- item", "42"]
 
@@ -125,3 +134,77 @@ def test_many_lines_in_the_same_second():
     before = from_segments([(1.0, 1.5, f"fala {number}") for number in range(20_000)])
     changed = to_editable(before).replace("fala", "voz")
     assert [line.end for line in from_editable(changed, before).lines] == [1.5] * 20_000
+
+
+TALK = "\n".join(
+    [f"[00:00:0{number}] Ana: fala {number}" for number in range(1, 6)]
+    + ["[00:00:06] Obs: chegou tarde", "[00:00:07] Bom dia, Ana: tudo bem?", "[00:00:08] Ana:"]
+)
+
+
+def test_repeated_name_is_only_a_suggestion():
+    result = parse(TALK)
+    assert (result.speakers, result.speakers_confirmed) == (("Ana",), False)
+    assert {line.speaker for line in result.lines} == {""}
+    assert {speaker_name(line) for line in result.lines} == {"não identificado"}
+    assert with_speakers(result, False) == result
+
+
+def test_confirming_moves_the_name_out_of_the_text_and_back():
+    before = parse(TALK)
+    result = with_speakers(before, True)
+    assert result.speakers_confirmed is True
+    assert [(speaker_name(line), line.text) for line in result.lines] == [
+        *(("Ana", f"fala {number}") for number in range(1, 6)),
+        ("não identificado", "Obs: chegou tarde"),
+        ("não identificado", "Bom dia, Ana: tudo bem?"),
+        ("não identificado", "Ana:"),
+    ]
+    assert [line.start for line in result.lines] == [line.start for line in before.lines]
+    assert with_speakers(result, False) == before
+    assert from_editable(to_editable(result), result) == result
+    assert from_editable(to_editable(before), before) == before
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "Decisão:",
+        "DECISÃO FINAL:",
+        "Nota:",
+        "Obs.:",
+        "Ação:",
+        "http:",
+        "http://a.b",
+        "14:30",
+        "e aí:",
+    ],
+)
+def test_words_that_are_not_people(prefix):
+    result = parse("\n".join(f"{prefix} texto {number}" for number in range(5)))
+    assert result.speakers == ()
+    assert with_speakers(result, True).speakers_confirmed is False
+    assert with_speakers(result, True).lines == result.lines
+
+
+@pytest.mark.parametrize(
+    "name", ["Ana Souza", "ÉRICA", "João da Silva", "Falante 1", "Dr. D'Ávila", "Ana-Lú"]
+)
+def test_names_that_are_suggested(name):
+    assert parse(f"{name}: oi\n{name}: tchau").speakers == (name,)
+
+
+def test_marked_person_survives_edit_and_refusal():
+    before = parse("WEBVTT\n\n00:01.500 --> 00:02.000\n<v Ana>oi\n", "a.vtt")
+    refused = with_speakers(before, False)
+    assert refused.lines == (Line(1, 1.5, 2.0, "Ana: oi"),)
+    assert from_editable(to_editable(refused), refused) == refused
+    assert with_speakers(refused, True) == before
+
+
+def test_audio_never_brings_people():
+    result = from_segments([(0.0, 1.0, "Ana: oi"), (1.0, 2.0, "Ana: tchau")])
+    assert result.speakers == ()
+    edited = from_editable(to_editable(result), result)
+    assert (edited.speakers, edited.speakers_confirmed) == (("Ana",), False)
+    assert {line.speaker for line in edited.lines} == {""}
