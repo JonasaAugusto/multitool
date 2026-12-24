@@ -8,6 +8,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from itertools import groupby
 from pathlib import Path
 
 from featherbox_kit import media
@@ -28,6 +29,10 @@ __all__ = [
 ]
 
 MAX_SECONDS = 4 * 3600  # o áudio inteiro fica na memória: cerca de 230 MB por hora
+LONG_GAP = 60  # segundos sem fala que merecem conferência
+REPEATS = 5  # a mesma frase seguida: sinal comum de invenção em trecho sem fala
+MISSING = 30  # segundos que o arquivo pode anunciar a mais sem aviso
+MAX_LISTED = 10
 
 
 class AudioError(Exception):
@@ -111,7 +116,14 @@ def transcribe(
                 raise
             problem = str(error)
         else:
-            found, duration = result.segments, result.duration or duration
+            found, declared = result.segments, duration
+            duration = result.duration or duration
+            if duration < declared - MISSING:
+                cut = (
+                    f"O arquivo diz ter {clock(declared)}, mas só foi possível ler "
+                    f"{clock(duration)}. A gravação pode estar danificada ou incompleta."
+                )
+                warnings = (cut, *warnings)
     except (media.MediaCancelled, runner.Cancelled):
         raise AudioCancelled("Transcrição cancelada.") from None
     except (media.MediaError, runner.TranscriptionError) as error:
@@ -127,8 +139,46 @@ def transcribe(
         )
         warnings = (stopped, *warnings)
     transcript = from_segments(found)
-    transcript = replace(transcript, source=source.name, warnings=(*warnings, *transcript.warnings))
+    warnings = (*warnings, *transcript.warnings, *_doubts(found, covered))
+    transcript = replace(transcript, source=source.name, warnings=warnings)
     return AudioResult(transcript, not problem, duration, covered)
+
+
+def _doubts(segments: list[tuple[float, float, str]], covered: float) -> tuple[str, ...]:
+    """O que o usuário precisa conferir ouvindo; nada é apagado da transcrição."""
+    gaps = []
+    last = 0.0
+    for start, end in [(start, end) for start, end, _ in segments] + [(covered, covered)]:
+        if start - last > LONG_GAP:
+            gaps.append((last, start))
+        last = max(last, end)
+    repeated = []
+    for phrase, group in groupby(segments, key=lambda segment: _plain(segment[2])):
+        same = list(group)
+        if phrase and len(same) >= REPEATS:
+            repeated.append((same[0][0], same[-1][1]))
+    warnings = []
+    if gaps:
+        warnings.append(
+            f"Mais de {LONG_GAP} segundos sem nenhuma fala reconhecida; confira na gravação se "
+            f"houve mesmo silêncio: {_list(gaps)}."
+        )
+    if repeated:
+        warnings.append(
+            f"A mesma frase aparece {REPEATS} vezes seguidas ou mais. O modelo às vezes inventa "
+            f"isso em trecho sem fala; confira na gravação: {_list(repeated)}."
+        )
+    return tuple(warnings)
+
+
+def _plain(text: str) -> str:
+    return " ".join("".join(c if c.isalnum() else " " for c in text.casefold()).split())
+
+
+def _list(intervals: list[tuple[float, float]]) -> str:
+    shown = ", ".join(f"{clock(start)} a {clock(end)}" for start, end in intervals[:MAX_LISTED])
+    extra = len(intervals) - MAX_LISTED
+    return f"{shown} e mais {extra}" if extra > 0 else shown
 
 
 def _end(segments: list[tuple[float, float, str]]) -> float:

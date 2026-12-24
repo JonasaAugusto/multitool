@@ -69,6 +69,26 @@ def gpu_fails_then_cpu(queue, options):
     queue.put(("error", "Memória insuficiente no computador."))
 
 
+def long_pause(queue, options):
+    """Fala até 0:10 e de 3:00 a 3:10, numa gravação de 5 minutos."""
+    answer(queue, options, [(0.0, 10.0, "Um."), (180.0, 190.0, "Dois.")], 300.0)
+
+
+def short_pause(queue, options):
+    answer(queue, options, [(50.0, 60.0, "Um."), (120.0, 130.0, "Dois.")], 190.0)
+
+
+def repeats(queue, options):
+    times = int(options["language"])
+    words = ["Obrigado.", "obrigado", "Obrigado!"]
+    segments = [(i * 5.0, i * 5.0 + 5, words[i % 3]) for i in range(times)]
+    answer(queue, options, [*segments, (times * 5.0, times * 5.0 + 5, "Outra.")], 60.0)
+
+
+def many_pauses(queue, options):
+    answer(queue, options, [(i * 100.0, i * 100.0 + 1, f"Fala {i}.") for i in range(100)], 9901.0)
+
+
 def silent(queue, options):
     answer(queue, options, [])
 
@@ -201,7 +221,8 @@ def test_long_recording_is_refused_before_the_model(models, recording, monkeypat
 
 
 def test_three_hours_are_accepted(models, recording):
-    assert audio.transcribe(recording(duration=3 * 3600), models, target=talking).complete
+    result = audio.transcribe(recording(duration=3 * 3600), models, target=fails_after_forty)
+    assert len(result.transcript.lines) == 40
 
 
 def test_recording_without_speech(models, recording, source):
@@ -241,6 +262,35 @@ def test_failure_in_the_middle_keeps_what_was_done(models, recording, target, re
     assert result.covered == 399.0 and result.duration == 3600.0
     warning = result.transcript.warnings[0]
     assert "00:06:39 de 01:00:00" in warning and reason in warning
+
+
+def test_long_pause_is_reported_with_its_times(models, recording, source):
+    (warning,) = audio.transcribe(source, models, target=long_pause).transcript.warnings
+    assert "00:00:10 a 00:03:00, 00:03:10 a 00:05:00" in warning and "60 segundos" in warning
+
+
+def test_pause_of_exactly_a_minute_is_normal(models, recording, source):
+    assert not audio.transcribe(source, models, target=short_pause).transcript.warnings
+
+
+def test_many_pauses_make_one_short_warning(models, recording, source):
+    (warning,) = audio.transcribe(source, models, target=many_pauses).transcript.warnings
+    assert warning.count(" a 0") == audio.MAX_LISTED and "e mais 89" in warning
+
+
+@pytest.mark.parametrize("times", [4, 5])
+def test_repeated_phrase_is_reported_and_kept(models, recording, source, times):
+    transcript = audio.transcribe(source, models, language=str(times), target=repeats).transcript
+    assert len(transcript.lines) == times + 1
+    assert len(transcript.warnings) == (times >= 5)
+    if times == 5:
+        assert "00:00:00 a 00:00:25" in transcript.warnings[0]
+
+
+def test_file_shorter_than_it_says_is_reported(models, recording):
+    result = audio.transcribe(recording(duration=600.0), models, target=talking)
+    assert "00:10:00" in result.transcript.warnings[0]
+    assert "00:01:00" in result.transcript.warnings[0] and result.duration == 60.0
 
 
 def test_cancel_in_the_middle_keeps_what_was_done(models, recording):
