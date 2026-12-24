@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from featherbox_kit.handoff import KINDS
+
 CATEGORIES = ("Mídia", "Dev", "Produtividade", "Segurança")
 _ID = re.compile(r"^[a-z][a-z0-9_]*$")
 _ENTRY = re.compile(r"^[a-z_][a-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*$")
@@ -28,6 +30,7 @@ class ToolManifest:
     icon: str = "tool"  # nome de ícone embutido ou "icon.svg" na pasta
     keywords: tuple[str, ...] = ()
     output_types: tuple[str, ...] = ()  # ex.: "arquivo:png", "texto", "json", "tarefas"
+    accepts: tuple[str, ...] = ()  # tipos de arquivo que a tela recebe de outra (receive_file)
     order: int = 100
     service: str = ""  # "modulo:ClasseServico" para trabalho em segundo plano
     tray_toggle: str = ""  # rótulo de liga/desliga no menu da bandeja (exige service)
@@ -57,6 +60,9 @@ def load_manifest(folder: Path) -> ToolManifest:
         raise ManifestError("tray_toggle exige um service")
     if data.get("ai_model", "") not in ("", "flash", "pro"):
         raise ManifestError("ai_model deve ser 'flash' ou 'pro'")
-    for key in ("keywords", "output_types"):
+    accepts = data.get("accepts", [])
+    if not isinstance(accepts, list) or any(kind not in KINDS for kind in accepts):
+        raise ManifestError(f"accepts deve ser uma lista com: {', '.join(KINDS)}")
+    for key in ("keywords", "output_types", "accepts"):
         data[key] = tuple(data.get(key, ()))
     return ToolManifest(path=folder, **data)
