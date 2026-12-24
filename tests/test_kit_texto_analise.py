@@ -9,7 +9,7 @@ import time
 import pytest
 
 from featherbox_kit.chunks import split_text
-from featherbox_kit.sensitive import Finding, find_sensitive
+from featherbox_kit.sensitive import Finding, find_sensitive, secret_spans
 from featherbox_kit.textdiff import MAX_CHARS, MAX_LINES, Edit, TextTooLargeError, apply, diff
 
 ADVERSE_SIZE = 200_000
@@ -305,3 +305,71 @@ def test_detector_is_fast_with_adverse_text(piece):
         begin = time.perf_counter()
         find_sensitive(text)
         assert time.perf_counter() - begin < 1
+
+
+# -- posições para mascarar ----------------------------------------------------
+BEGIN, END = ("-----" + word + " RSA PRIVATE" + " KEY-----" for word in ("BEGIN", "END"))
+BODY = "\n".join([FAKE] * 3)
+
+
+def hidden(text: str) -> list[str]:
+    return [text[start:end] for start, end, _ in secret_spans(text)]
+
+
+@pytest.mark.parametrize("kind,secret", SECRETS)
+def test_spans_cover_the_known_formats(kind, secret):
+    text = f"🎉 x {secret} fim"
+    assert secret_spans(text) == [(4, 4 + len(secret), kind)]
+
+
+@pytest.mark.parametrize(
+    "before,secret,after",
+    [
+        ("chave:\n", f"{BEGIN}\n{BODY}\n{END}", "\nfim"),
+        ('{"k": "', f"{BEGIN}\\n{FAKE}\\n{END}", '\\n"}'),
+        ("", f"{BEGIN}\nDEK-Info: x\n\n{BODY}\nQUJD", ""),  # cortada antes do fim
+        ("", f"{BEGIN}\n{BODY}", "\n\nOutro assunto."),
+        ("Segue o resto:\n", f"{BODY}\n{END}", "\nfim"),  # cortada no começo
+        ("senha=", "a1" * 300, " fim"),
+        ('senha = "', "a1" * 300, '" fim'),
+        ('senha = "', r"ab\"cd12", '"; x'),
+        ('{\\"password\\": \\"', "abc123\\", '"}'),
+        ("s\u200benha=", "abc123", " fim"),
+        ("senha=", "abc\u200b123", " fim"),
+        ("mapa ", "AI" + "za" + FAKE, " fim"),
+        ("pago ", "sk" + "_live_" + FAKE, " fim"),
+        ("robô ", "123456789:" + "AA" + FAKE, " fim"),
+        ("Authorization: Basic ", "dXN1YXJpbzpzZW5oYQ==", "\n"),
+    ],
+)
+def test_the_whole_secret_is_covered(before, secret, after):
+    assert hidden(before + secret + after) == [secret]
+
+
+def test_same_value_is_covered_wherever_it_appears():
+    text = "senha=abc123\nEntre com abc123, não com xabc1234."
+    assert hidden(text) == ["abc123", "abc123"]
+
+
+def test_extra_formats_do_not_change_the_public_warning():
+    assert find_sensitive("AI" + "za" + FAKE) == []
+    assert find_sensitive("s\u200benha=abc123") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "senha=${SENHA}", "token = config.token", "👩\u200d👧 é", "Basic", '{"key": "nome"}'],
+)
+def test_common_text_has_no_spans(text):
+    assert secret_spans(text) == []
+
+
+@pytest.mark.parametrize(
+    "piece",
+    ["a", "senha=", 'senha="\\', "senha=abc123 ", BEGIN, END, "aaaa\n", "aaaa\n" + END, "\u200b"],
+)
+def test_spans_are_fast_with_adverse_text(piece):
+    for text in (adverse(piece)[:100_000], BEGIN + adverse(piece)[:100_000]):
+        begin = time.perf_counter()
+        secret_spans(text)
+        assert time.perf_counter() - begin < 2
