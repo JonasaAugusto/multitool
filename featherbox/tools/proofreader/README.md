@@ -29,6 +29,9 @@ motivos, e estas mudanças ficam fora do texto, com aviso:
   repetida em seguida) e resposta cortada no meio;
 - palavra trocada por outra bem diferente, palavra acrescentada e parágrafo novo;
 - número, data, valor, código como “B12”, link, e-mail, nome de arquivo e trecho de código;
+- mês, dia da semana, “ontem” e “amanhã”, “manhã” e “noite”, número por extenso, “metade” e “dobro”,
+  “mais” e “menos”, “máximo” e “mínimo” e unidades (“km” por “m”), também abreviados. Só a correção de
+  grafia da mesma palavra (“terca” por “terça”) entra sozinha;
 - negação que sai ou entra (não, nunca, sem, nem…) e palavra trocada pela contrária, como “legal” por
   “ilegal” ou “aprovada” por “reprovada”;
 - dado mascarado que a IA apagou. Marcador que ela inventou ou alterou é descartado, com aviso;
@@ -47,8 +50,8 @@ antes de refazê-lo. Mudança só de espaço no fim da linha já entra e aparece
 
 **Limites.** A comparação não julga o sentido. Contrários e palavras quase iguais (“casa” e “caso”, “avó” e
 “avô”) vêm de listas fixas e de prefixos (des-, in-, im-, ir-…): outros escapam, entram no texto e aparecem
-só na lista. Em 20 trocas perigosas escritas antes de testar, duas passaram: “maio” por “março” e “tóxico”
-por “atóxico”. O mesmo vale para pontuação, artigos e preposições. Em Markdown, dois espaços no fim da
+só na lista. Em 20 trocas perigosas escritas antes de testar, duas passaram (“maio” por “março” e “tóxico”
+por “atóxico”) e ganharam regra depois; não há medida nova desde então. O mesmo vale para pontuação, artigos e preposições. Em Markdown, dois espaços no fim da
 linha são quebra de linha, e a IA pode tirá-los.
 
 No sentido contrário, correções certas podem esperar: 3 de 40 frases comuns, também escritas antes de
