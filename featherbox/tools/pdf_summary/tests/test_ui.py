@@ -2,14 +2,20 @@ import asyncio
 import subprocess
 import sys
 import time
+from dataclasses import replace
 
 import pytest
+from PySide6.QtCore import QUrl
 
 from featherbox.ui import dialogs
+from featherbox_kit.ai import Usage
 from featherbox_kit.outgoing import sending
 from featherbox_kit.qt.host import StandaloneContext
 
-from .. import digest, pages, reading_ui, spending, ui
+from .. import digest, page_view, pages, reading_ui, spending, ui
+from ..logic import SummaryError
+from ..proof import Citation, Point
+from ..result_view import ResultView
 from .test_blocks import make_document
 from .test_digest import FACTS, Scripted, honest
 from .test_logic import REPLY, ChatOnly, make_pdf
@@ -133,7 +139,8 @@ def test_summarizes_and_saves(make_page, until, fake_deepseek, tmp_path, monkeyp
     shown = page.digest.panel.preview.toPlainText()
     send(page, until)
     text = page.digest.output.toPlainText()
-    assert "# Edital de exemplo" in text and "- um só" in text and "Requisitos" not in text
+    assert text.startswith("Edital de exemplo\n") and "Sem prova: um só" in text
+    assert "Requisitos" not in text
     (request,) = fake_deepseek.requests
     assert request["messages"][1]["content"] == shown
     assert request["model"] == "deepseek-flash" and request["max_tokens"] == spending.MAX_REPLY
@@ -178,7 +185,7 @@ def test_cancel_keeps_what_arrived_and_resumes_the_rest(make_standalone, until, 
     card.panel.cancel_button.click()
     until(lambda: card.result is not None)
     assert "Cancelado" in card.panel.status.text() and "página 3" in card.panel.status.text()
-    assert card.output.toPlainText().count("## Página") == 2 and card.save_button.isEnabled()
+    assert card.output.toPlainText().count("\nPágina ") == 2 and card.save_button.isEnabled()
 
     client.stop_at = 0
     preview(page, until)
@@ -187,7 +194,7 @@ def test_cancel_keeps_what_arrived_and_resumes_the_rest(make_standalone, until, 
     assert FACTS[0] not in card.panel.preview.toPlainText()
     send(page, until)
     assert len(client.calls) == 6 and card.result.complete
-    assert card.output.toPlainText().count("## Página") == 5
+    assert card.output.toPlainText().count("\nPágina ") == 5
 
 
 class Slow(Scripted):
@@ -276,7 +283,7 @@ def test_page_outside_the_app(make_standalone, until, tmp_path):
     open_file(page, until, source)
     preview(page, until)
     send(page, until)
-    assert "# Edital de exemplo" in page.digest.output.toPlainText()
+    assert "Edital de exemplo" in page.digest.output.toPlainText()
     assert page.ctx.ai.calls[0][1] == "deepseek-flash" and page.digest.save_button.isEnabled()
 
 
@@ -361,3 +368,99 @@ def test_long_text_shows_only_the_start(make_standalone, monkeypatch):
     page.reading.text_button.click()
     text = page.reading.text.toPlainText()
     assert len(text) < 150 and "só o começo" in text and "a" * 500 in page.reading._text_file()[1]
+
+
+def test_citation_opens_its_page(make_standalone, until, tmp_path):
+    page = make_standalone(Scripted(honest))
+    open_file(page, until, write(tmp_path, pdf(*[lines(fact) for fact in FACTS])))
+    preview(page, until)
+    send(page, until)
+    page.digest.output.anchorClicked.emit(QUrl("citacao:0"))
+    until(lambda: not page.viewer._drawing)
+    assert page.viewer.windowTitle() == "Página 1" and not page.viewer.image.pixmap().isNull()
+    assert "amarelo" in page.viewer.status.text() and FACTS[0] in page.viewer.quote.text()
+    page.set_file(None)
+    assert page.viewer.isHidden()
+
+
+def links(view):
+    """Os links do texto mostrado: (endereço, texto)."""
+    found = []
+    block = view.document().begin()
+    while block.isValid():
+        for part in block:
+            fragment = part.fragment()
+            if fragment.charFormat().isAnchor():
+                found.append((fragment.charFormat().anchorHref(), fragment.text()))
+        block = block.next()
+    return found
+
+
+GOOD = Citation(14, "pagar em dez dias", True, "", "página 14")
+BAD = Citation(3, "não existe aqui", False, "trecho não encontrado", "página 3")
+
+
+def shown(qtbot, *points, paged=True):
+    part = digest.PartDigest(1, 1, 20, "páginas 1 a 20", "Contrato", "Resumo.", points)
+    view = ResultView("Resumo", "")
+    qtbot.addWidget(view)
+    view.show_digest(digest.Digest((part,), (), Usage(), False, paged=paged))
+    return view
+
+
+def test_unproven_is_marked_in_words_and_has_no_page_link(qtbot):
+    proven = Point("Paga em dez dias.", (GOOD,), True, (), "prazos_e_datas")
+    unproven = Point("Multa de 5%.", (BAD,), False, ("sem trecho que comprove",), "requisitos")
+    view = shown(qtbot, proven, unproven)
+    text = view.toPlainText()
+    assert "• Paga em dez dias.\npágina 14: “pagar em dez dias”" in text
+    assert "Sem prova: Multa de 5%.\nNão conferida, página 3: “não existe aqui”" in text
+    assert "Aviso: sem trecho que comprove" in text
+    assert links(view) == [("citacao:0", "página 14")]
+    opened = []
+    view.opened.connect(opened.append)
+    for address in ("citacao:0", "citacao:9", "citacao:x", "https://exemplo.com"):
+        view.anchorClicked.emit(QUrl(address))
+    assert opened == [GOOD]
+
+
+def test_page_without_numbers_has_no_link(qtbot):
+    cited = replace(GOOD, place="parte 14")
+    view = shown(qtbot, Point("Paga.", (cited,), True, (), "requisitos"), paged=False)
+    assert "parte 14: “pagar" in view.toPlainText() and links(view) == []
+
+
+def test_document_text_is_never_interpreted(qtbot):
+    hostile = '<a href="https://mau.test">clique</a> <img src="file:///c:/x.png"> [x](http://y)'
+    cited = replace(GOOD, quote=hostile)
+    view = shown(qtbot, Point(hostile, (cited,), True, (), "requisitos"))
+    assert view.toPlainText().count(hostile) == 2
+    assert links(view) == [("citacao:0", "página 14")]
+
+
+def test_page_from_ocr_says_so(make_standalone, until, tmp_path, ocr):
+    page = make_standalone()
+    open_file(page, until, write(tmp_path, pdf(SCAN)))
+    page.reading.ocr_button.click()
+    until(lambda: not page.reading.busy)
+    page.show_page(replace(GOOD, page=1, place="página 1"))
+    until(lambda: not page.viewer._drawing)
+    assert "reconhecido por OCR" in page.viewer.status.text()
+    assert not page.viewer.image.pixmap().isNull()
+
+
+def test_only_the_last_page_asked_is_shown(make_standalone, until, monkeypatch):
+    drawn = []
+
+    def render(data, number, quote, *, width):
+        drawn.append(number)
+        if number == 9:
+            raise SummaryError("Não foi possível desenhar a página 9.")
+        return data, False
+
+    monkeypatch.setattr(page_view, "render_page", render)
+    page = make_standalone()
+    for number in (1, 2, 3, 9):
+        page.viewer.show_citation(b"", replace(GOOD, page=number), False)
+    until(lambda: not page.viewer._drawing)
+    assert drawn == [1, 9] and "página 9" in page.viewer.status.text()

@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
+from PySide6.QtWidgets import QLineEdit
 
 from featherbox_kit.ai import AIError, require_key
 from featherbox_kit.files import FileError
@@ -20,6 +20,7 @@ from . import digest as parts
 from .logic import MAX_FOCUS_CHARS, SummaryError
 from .pages import Document
 from .report import to_markdown
+from .result_view import ResultView
 from .spending import Limited, highest_cost
 
 PRIVACY = (
@@ -39,6 +40,7 @@ class DigestCard(Card):
         self.document: Document | None = None
         self.request: parts.Request | None = None  # guarda as partes já pagas
         self.result: parts.Digest | None = None
+        self._text = ""  # em Markdown, para copiar e salvar
         self._key: tuple[Any, ...] = ()
         self._origin = 0  # muda a cada arquivo ou link; o OCR do mesmo arquivo não conta
         self._ticket = 0  # muda quando a prévia em preparo deixa de valer
@@ -55,16 +57,11 @@ class DigestCard(Card):
         self.panel.cancel_button.clicked.connect(self._cancelled)  # depois do cancelamento
         self.panel.mask_changed.connect(self._withdraw)
         self.body.addWidget(self.panel)
-        self.output = QPlainTextEdit()
-        self.output.setReadOnly(True)
-        self.output.setPlaceholderText("O resumo aparece aqui.")
-        self.output.setMinimumHeight(320)
+        self.output = ResultView("Resumo", "O resumo aparece aqui.")
         self.body.addWidget(self.output)
         self.copy_button = button("Copiar")
         self.copy_button.setEnabled(False)
-        self.copy_button.clicked.connect(
-            lambda: QGuiApplication.clipboard().setText(self.output.toPlainText())
-        )
+        self.copy_button.clicked.connect(lambda: QGuiApplication.clipboard().setText(self._text))
         self.save_button = SaveButton(ctx)
         self.save_button.saved.connect(
             lambda path: self.panel.status.show_message(f"Salvo em {path}", "ok")
@@ -82,6 +79,7 @@ class DigestCard(Card):
             self.panel.status.clear()
             self.panel.show_usage(None)
             self.request = self.result = self._sending = None
+            self._text = ""
             self.output.clear()
             self.copy_button.setEnabled(False)
             self.save_button.set_artifact(None)
@@ -197,8 +195,8 @@ class DigestCard(Card):
         self.panel.status.show_message(f"Erro inesperado ({type(error).__name__}).", "error")
 
     def _show_result(self) -> bool:
-        text = to_markdown(self.result, self.request.document.source)
-        self.output.setPlainText(text)
+        self._text = text = to_markdown(self.result, self.request.document.source)
+        self.output.show_digest(self.result)
         self.copy_button.setEnabled(True)
         # O nome não inclui o título, que pode ser sensível.
         name = f"resumo-{time.strftime('%Y%m%d-%H%M%S')}.md"
