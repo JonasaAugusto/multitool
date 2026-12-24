@@ -1,7 +1,7 @@
 """Cortes com o ffmpeg de verdade; sem ele na máquina, esses casos são pulados.
 
-A prova decodifica a saída inteira, inclusive o que uma lista de edição esconde, e procura no
-arquivo os bytes de tudo que está fora do trecho.
+A prova não usa a conferência da ferramenta: decodifica a saída inteira, inclusive o que uma lista
+de edição esconde, e procura no arquivo os bytes de tudo que está fora do trecho.
 """
 
 import hashlib
@@ -197,6 +197,53 @@ def test_original_that_hides_only_sound(videos, tmp_path):
     assert not any("D" in flags for _, flags in sound)
 
 
+def without(option: str):
+    """O comando sem uma das opções que descartam o que está fora."""
+    real = logic._copy_arguments
+
+    def changed(*arguments):
+        command = real(*arguments)
+        where = command.index(option)
+        return command[:where] + command[where + 2 :]
+
+    return changed
+
+
+def leaking(source, plan, subtitles):
+    """O comando comum, que guarda 2 s antes do início."""
+    before = ("-ss", f"{plan.start + 1.9:.3f}", "-to", f"{plan.end:.3f}")
+    return [*media.input_arguments(source.info.path, *before), "-map", "0:V:0", "-map", "0:a?"] + [
+        *(("-map", "0:s?") if subtitles else ()),
+        *("-c", "copy", "-f", logic._COPY[source.info.path.suffix][1]),
+    ]
+
+
+@pytest.mark.parametrize(
+    "name, fault",
+    [("mp4", "-bsf:v"), ("mp4", "-bsf:a"), ("mp4", "-bsf:s"), ("mp4", "comum")]
+    + [("mkv", "comum"), ("ts", "comum"), ("gop-aberto-mkv", "-bsf:v")],
+)
+def test_a_leaking_output_is_refused(videos, tmp_path, monkeypatch, name, fault):
+    path, output = videos(name), tmp_path / f"saida{CASES[name][0]}"
+    monkeypatch.setattr(logic, "_copy_arguments", leaking if fault == "comum" else without(fault))
+    with pytest.raises(logic.CutError, match="não cortou no ponto previsto"):
+        cut(path, output)
+    assert not list(tmp_path.iterdir())
+
+
+def test_wrong_keyframe_with_the_right_length_is_refused(videos, tmp_path, monkeypatch):
+    real = logic._copy_arguments
+
+    def earlier(source, plan, subtitles):
+        moved = logic.plan(source, plan.start - 2, plan.end - 2)
+        return real(source, moved, subtitles)
+
+    monkeypatch.setattr(logic, "_copy_arguments", earlier)
+    with pytest.raises(logic.CutError, match="não cortou no ponto previsto"):
+        cut(videos("mkv"), tmp_path / "saida.mkv")
+    assert not list(tmp_path.iterdir())
+
+
 def test_names_with_symbols(videos, tmp_path):
     path = tmp_path / "vídeo d'água [1] 100%.mp4"
     path.write_bytes(videos("mp4").read_bytes())
@@ -205,7 +252,7 @@ def test_names_with_symbols(videos, tmp_path):
     assert output.is_file() and len(list(tmp_path.iterdir())) == 2
 
 
-@pytest.mark.parametrize("stage", ["Cortando"])
+@pytest.mark.parametrize("stage", ["Cortando", "Conferindo"])
 def test_cancel_leaves_nothing(videos, tmp_path, stage):
     cancel = threading.Event()
 

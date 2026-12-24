@@ -1,5 +1,9 @@
 """Corte de um trecho de vídeo (sem Qt).
 
+Sem recodificar, um vídeo só pode começar num quadro-chave, e o ffmpeg costuma guardar no arquivo,
+escondido, um pedaço do que veio antes. Como o corte pode servir para tirar algo do vídeo, cada
+saída é comparada com o original, pacote a pacote, e recusada se tiver qualquer coisa de fora.
+
 Os instantes são em segundos, desde o começo do arquivo. As funções bloqueiam: chame fora da thread
 da interface.
 """
@@ -8,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import tempfile
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -18,6 +23,7 @@ from featherbox_kit.files import same_file
 
 SNAPS = ("anterior", "seguinte")
 _MARGIN = 0.001  # os tempos são mostrados em milésimos
+_SLACK = 0.002  # arredondamento dos instantes, que em MKV têm só milésimos
 _USE_EXACT = "Use o corte exato."
 
 # Extensão: parte do nome do contêiner na leitura e formato de gravação.
@@ -323,6 +329,8 @@ def _copy_cut(
                 raise CutError(f"{error} Se continuar, use o corte exato.") from error
             subtitles = False
             notes = ("As legendas ficaram de fora: este formato não permite copiá-las.",)
+    _progress(status, "Conferindo")
+    _check(source, plan, partial, subtitles, tools, cancel)
     return notes
 
 
@@ -354,3 +362,109 @@ def _copy_arguments(source: Source, plan: Plan, subtitles: bool) -> list[str]:
 
 def _reaches_end(source: Source, plan: Plan) -> bool:
     return plan.end >= source.info.duration - _MARGIN
+
+
+# -- conferência --------------------------------------------------------------
+@dataclass(frozen=True)
+class _Packet:
+    start: float
+    end: float
+    size: int
+    digest: str
+
+
+def _check(
+    source: Source,
+    plan: Plan,
+    partial: Path,
+    subtitles: bool,
+    tools: media.Tools,
+    cancel: threading.Event | None,
+) -> None:
+    """Recusa a saída que não tenha exatamente a imagem do trecho, ou que tenha som de fora dele.
+
+    O comportamento do ffmpeg muda com o formato e a versão. Por isso o conteúdo de cada pacote é
+    comparado com o do original, em vez de confiar nos instantes que a saída declara.
+    """
+    wrong = CutError(f"O ffmpeg não cortou no ponto previsto; nada foi salvo. {_USE_EXACT}")
+    info = media.probe(tools, partial, cancel)
+    if info.video is None:
+        raise wrong
+    shown = media.packets(tools, partial, info.video, cancel)
+    if not shown or "K" not in shown[0][1] or any("D" in flags for _, flags in shown):
+        raise wrong
+
+    maps = _maps(subtitles)
+    until = ("-to", f"{plan.end + 1:.6f}")
+    original = _content(tools, source.info.path, maps, until, source.info.start, cancel)
+    # Sem isto, o que uma lista de edição esconde ficaria de fora também da conferência.
+    everything = ("-ignore_editlist", "1") if "mp4" in info.container else ()
+    result = _content(tools, partial, maps, everything, 0.0, cancel)
+    if len(original) != len(result):
+        raise wrong
+
+    times = _shown_times(source, plan)
+    expected = [p.digest for p in original[0] if p.start >= times[0] - _SLACK]
+    if [packet.digest for packet in result[0]] != expected[: len(times)]:
+        raise wrong
+    instants = [time for time, _ in shown if time is not None]
+    if len(instants) != len(times):
+        raise wrong
+    if abs((max(instants) - min(instants)) - (max(times) - min(times))) > 0.2:
+        raise wrong
+
+    lowest = plan.start - _SLACK
+    highest = plan.end + _SLACK
+    whole = not _reaches_end(source, plan)  # no final, o último som pode passar da imagem
+    kinds = ["audio"] * len(source.info.audios)
+    for number in range(1, len(result)):
+        audio = number <= len(kinds)
+        allowed = {
+            packet.digest
+            for packet in original[number]
+            if packet.start >= lowest
+            and (packet.end if audio and whole else packet.start) <= highest
+        }
+        # Legenda vazia, de até 2 bytes, é o intervalo que o MP4 exige entre dois textos.
+        if any(p.digest not in allowed and (audio or p.size > 2) for p in result[number]):
+            raise wrong
+
+
+def _content(
+    tools: media.Tools,
+    path: Path,
+    maps: list[str],
+    before: Sequence[str],
+    origin: float,
+    cancel: threading.Event | None,
+) -> list[list[_Packet]]:
+    """Instante e resumo criptográfico de cada pacote, por faixa, na ordem do arquivo."""
+    with tempfile.TemporaryDirectory(prefix="corte-", ignore_cleanup_errors=True) as folder:
+        listing = Path(folder) / "pacotes.txt"
+        media.run(
+            tools,
+            [
+                *media.input_arguments(path, *before),
+                *maps,
+                *("-c", "copy", "-copyinkf", "-copyts", "-avoid_negative_ts", "disabled"),
+                *("-f", "framehash", "-hash", "sha256", str(listing)),
+            ],
+            cancel=cancel,
+        )
+        bases: dict[int, float] = {}
+        found: list[list[_Packet]] = []
+        with listing.open(encoding="ascii", errors="replace") as lines:
+            for line in lines:
+                if line.startswith("#tb "):
+                    number, _, base = line[4:].partition(":")
+                    over, _, under = base.partition("/")
+                    bases[int(number)] = int(over) / int(under)
+                    found.append([])
+                elif not line.startswith("#"):
+                    number, _, pts, duration, size, digest = line.split(",")[:6]
+                    base = bases[int(number)]
+                    # Sem instante, não há como provar que o pacote é do trecho.
+                    start = int(pts) * base - origin if pts.strip(" -").isdecimal() else -math.inf
+                    end = start + int(duration) * base
+                    found[int(number)].append(_Packet(start, end, int(size), digest.strip()))
+    return found
