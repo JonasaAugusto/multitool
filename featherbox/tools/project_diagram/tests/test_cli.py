@@ -109,7 +109,7 @@ def test_images_are_refused_with_the_reason(tmp_path, monkeypatch, client, capsy
 def test_description(source, client, capsysbinary, args, direction):
     assert cli.main(["descricao", source, "--modelo", "outro", "--uso", *args], client) == 0
     out, err = capsysbinary.readouterr()
-    graph = logic.parse_graph({**json.loads(REPLY), "direction": direction})
+    graph = logic.parse_graph({**json.loads(REPLY), "direction": direction}).graph
     assert out.decode("utf-8") == logic.to_mermaid(graph)
     assert "entrada 10, saída 5, total 15" in err.decode("utf-8")
     messages, model, json_mode, _ = client.calls[0]

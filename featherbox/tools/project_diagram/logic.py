@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -102,51 +103,136 @@ def build_messages(description: str) -> list[dict[str, str]]:
     ]
 
 
-def _clean(value: Any) -> str:
+# Controles e marcas que mudam o sentido da escrita: esconderiam ou trocariam parte do rótulo.
+_UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u2028-\u202e\u2066-\u2069]+")
+
+
+def clean(value: Any) -> str:
+    """Uma linha de texto comum; "" se o valor não for texto nem número."""
     if not isinstance(value, str | int | float):
         return ""
-    text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value))
-    text = " ".join(text.encode("utf-8", "replace").decode("utf-8").split())
+    text = _UNSAFE.sub(" ", str(value))
+    return " ".join(text.encode("utf-8", "replace").decode("utf-8").split())
+
+
+def shorten(text: str) -> str:
     return text if len(text) <= MAX_LABEL else text[: MAX_LABEL - 1] + "…"
 
 
-def parse_graph(data: Any) -> Graph:
-    """Valida a resposta da IA (não confiável). Os ids originais são substituídos."""
+def amount(count: int, one: str, many: str) -> str:
+    return f"{count} {one if count == 1 else many}"
+
+
+@dataclass(frozen=True)
+class Parsed:
+    graph: Graph
+    warnings: tuple[str, ...] = ()  # o que a leitura deixou de fora; sem nenhum texto da IA
+    items: tuple[Mapping[str, Any], ...] = ()  # o que a IA mandou para cada nó do desenho
+
+
+def parse_graph(data: Any) -> Parsed:
+    """Valida a resposta da IA (não confiável). Os ids originais são substituídos.
+
+    Nada é descartado em silêncio: o que ficou fora do desenho é contado em ``warnings``.
+    """
     if not isinstance(data, Mapping) or not isinstance(data.get("nodes"), list):
         raise DiagramError("A resposta da IA não tem o formato de um diagrama. Tente de novo.")
     ids: dict[str, str] = {}
+    cut: set[str] = set()  # ids que só não entraram por causa do limite
     nodes: list[Node] = []
+    items: list[Mapping[str, Any]] = []
+    lost: Counter[str] = Counter()
     for item in data["nodes"]:
-        if len(nodes) >= MAX_AI_NODES or not isinstance(item, Mapping):
-            continue
-        key = _clean(item.get("id"))
-        label = _clean(item.get("label")) or key
-        if not key or key in ids:
-            continue
-        ids[key] = f"n{len(nodes)}"
-        shape = item.get("shape")
-        nodes.append(Node(ids[key], label, shape if shape in SHAPES else "box"))
+        key = clean(item.get("id")) if isinstance(item, Mapping) else ""
+        if not key:
+            lost["sem id"] += 1
+        elif key in ids or key in cut:
+            lost["repetido"] += 1
+        elif len(nodes) >= MAX_AI_NODES:
+            cut.add(key)
+        else:
+            ids[key] = f"n{len(nodes)}"
+            label = clean(item.get("label")) or key
+            lost["encurtado"] += len(label) > MAX_LABEL
+            shape = item.get("shape")
+            kind = shape if isinstance(shape, str) and shape in SHAPES else "box"
+            nodes.append(Node(ids[key], shorten(label), kind))
+            items.append(item)
     if not nodes:
-        raise DiagramError("A IA não devolveu nenhum componente. Detalhe mais a descrição.")
+        raise DiagramError("A IA não devolveu nenhum componente. Detalhe mais o pedido.")
     edges: list[Edge] = []
     seen: set[tuple[str, str, str]] = set()
     raw = data.get("edges")
     for item in raw if isinstance(raw, list) else []:
-        if len(edges) >= MAX_AI_EDGES or not isinstance(item, Mapping):
+        if not isinstance(item, Mapping):
+            lost["ligação inválida"] += 1
             continue
-        source, target = ids.get(_clean(item.get("from"))), ids.get(_clean(item.get("to")))
-        label = _clean(item.get("label"))
-        if source and target and (source, target, label) not in seen:
+        source, target = clean(item.get("from")), clean(item.get("to"))
+        label = clean(item.get("label"))
+        if source not in ids or target not in ids:
+            known = all(key in ids or key in cut for key in (source, target))
+            lost["ligação cortada" if known else "ligação solta"] += 1
+        elif (source, target, label) in seen:
+            lost["ligação repetida"] += 1
+        elif len(edges) >= MAX_AI_EDGES:
+            lost["ligação além"] += 1
+        else:
             seen.add((source, target, label))
-            edges.append(Edge(source, target, label))
+            lost["encurtado"] += len(label) > MAX_LABEL
+            edges.append(Edge(ids[source], ids[target], shorten(label)))
     direction = data.get("direction")
-    return Graph(direction if direction in DIRECTIONS else "TD", nodes, edges)
+    graph = Graph(direction if direction in DIRECTIONS else "TD", nodes, edges)
+    warnings = _lost(lost, len(cut))
+    if not isinstance(raw, list):
+        warnings.append("A resposta não trouxe a lista de ligações.")
+    return Parsed(graph, tuple(warnings), tuple(items))
+
+
+def _lost(lost: Mapping[str, int], cut: int) -> list[str]:
+    link, links = "ligação", "ligações"
+    rows = (
+        (
+            cut,
+            ("componente ficou", "componentes ficaram"),
+            f"fora do limite de {MAX_AI_NODES}",
+        ),
+        (lost["sem id"], ("componente veio", "componentes vieram"), "sem id, fora do desenho"),
+        (
+            lost["repetido"],
+            ("componente veio", "componentes vieram"),
+            "com id repetido; só o primeiro de cada id foi usado",
+        ),
+        (
+            lost["ligação cortada"],
+            (f"{link} saiu", f"{links} saíram"),
+            "do desenho por causa dos componentes que passaram do limite",
+        ),
+        (
+            lost["ligação solta"],
+            (f"{link} apontava", f"{links} apontavam"),
+            "para componente que não existe na resposta",
+        ),
+        (lost["ligação repetida"], (f"{link} veio", f"{links} vieram"), "em repetição"),
+        (lost["ligação inválida"], (f"{link} veio", f"{links} vieram"), "fora do formato"),
+        (
+            lost["ligação além"],
+            (f"{link} ficou", f"{links} ficaram"),
+            f"fora do limite de {MAX_AI_EDGES}",
+        ),
+        (
+            lost["encurtado"],
+            ("rótulo foi encurtado", "rótulos foram encurtados"),
+            f"para {MAX_LABEL} caracteres",
+        ),
+    )
+    return [f"{amount(count, *names)} {rest}." for count, names, rest in rows if count]
 
 
 @dataclass(frozen=True)
 class Answer:
     graph: Graph
     usage: Usage = Usage()
+    warnings: tuple[str, ...] = ()
 
 
 async def describe(
@@ -157,10 +243,9 @@ async def describe(
     ``direction`` ("TD" ou "LR") vale mais que a orientação escolhida pela IA.
     """
     reply = await client.chat(messages, model=model, json_mode=True)
-    graph = parse_graph(parse_json(reply))
-    if direction:
-        graph = replace(graph, direction=direction)
-    return Answer(graph, reply.usage)
+    parsed = parse_graph(parse_json(reply))
+    graph = replace(parsed.graph, direction=direction) if direction else parsed.graph
+    return Answer(graph, reply.usage, parsed.warnings)
 
 
 # -- disposição para a prévia -------------------------------------------------

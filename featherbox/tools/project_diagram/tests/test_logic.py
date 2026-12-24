@@ -44,7 +44,7 @@ def test_mermaid_escapes_labels():
 
 
 def test_parse_graph_is_defensive():
-    graph = logic.parse_graph(
+    parsed = logic.parse_graph(
         {
             "direction": "XX",
             "nodes": [
@@ -56,6 +56,7 @@ def test_parse_graph_is_defensive():
             "edges": [{"from": "a", "to": "b"}, {"from": "a", "to": "fantasma"}, 3],
         }
     )
+    graph = parsed.graph
     assert graph.direction == "TD" and [n.id for n in graph.nodes] == ["n0", "n1"]
     assert len(graph.nodes[0].label) == logic.MAX_LABEL and graph.nodes[0].kind == "box"
     assert graph.edges == [logic.Edge("n0", "n1")]
@@ -64,6 +65,39 @@ def test_parse_graph_is_defensive():
             logic.parse_graph(bad)
     with pytest.raises(logic.DiagramError):
         logic.build_messages("  ")
+
+
+def test_everything_lost_in_the_answer_is_counted():
+    nodes = [{"id": f"c{i}"} for i in range(101)]
+    edges = [{"from": "c0", "to": "c100"}, {"from": "c1", "to": "fantasma"}]
+    parsed = logic.parse_graph({"nodes": nodes, "edges": edges})
+    assert len(parsed.graph.nodes) == 80 and parsed.graph.edges == []
+    assert parsed.warnings == (
+        "21 componentes ficaram fora do limite de 80.",
+        "1 ligação saiu do desenho por causa dos componentes que passaram do limite.",
+        "1 ligação apontava para componente que não existe na resposta.",
+    )
+    link = {"from": "a", "to": "b"}
+    many = [{**link, "label": str(i)} for i in range(logic.MAX_AI_EDGES + 1)]
+    nodes = [{"id": "a", "label": "x" * 61}, {"id": "a"}, {"label": "sem id"}, 3, {"id": "b"}]
+    parsed = logic.parse_graph({"nodes": nodes, "edges": [link, link, "lixo", *many]})
+    assert parsed.warnings == (
+        "2 componentes vieram sem id, fora do desenho.",
+        "1 componente veio com id repetido; só o primeiro de cada id foi usado.",
+        "1 ligação veio em repetição.",
+        "1 ligação veio fora do formato.",
+        "2 ligações ficaram fora do limite de 160.",
+        "1 rótulo foi encurtado para 60 caracteres.",
+    )
+    assert logic.parse_graph({"nodes": [{"id": "a"}], "edges": []}).warnings == ()
+    assert "lista de ligações" in logic.parse_graph({"nodes": [{"id": "a"}]}).warnings[0]
+
+
+def test_long_ids_are_not_confused():
+    start = "a" * 80
+    nodes = [{"id": start + "1", "label": "um"}, {"id": start + "2", "label": "dois"}]
+    parsed = logic.parse_graph({"nodes": nodes, "edges": []})
+    assert [n.label for n in parsed.graph.nodes] == ["um", "dois"] and not parsed.warnings
 
 
 @pytest.mark.parametrize("direction", logic.DIRECTIONS)
@@ -110,7 +144,7 @@ def test_describe_with_any_client(direction, expected):
 def test_numbers_are_accepted_as_ids_and_labels():
     graph = logic.parse_graph(
         {"nodes": [{"id": 1, "label": 2.5}, {"id": 2}], "edges": [{"from": 1, "to": 2, "label": 3}]}
-    )
+    ).graph
     assert [n.label for n in graph.nodes] == ["2.5", "2"]
     assert graph.edges == [logic.Edge("n0", "n1", "3")]
 
