@@ -420,6 +420,54 @@ def _ai(work: Path) -> str:
     return f"{regex}; {len(pages)} slides; {len(records)} registros"
 
 
+def _readings(work: Path) -> str:
+    """PDF lido e desenhado, nomes trocados e desfeitos e uma legenda: sem rede nem microfone."""
+    import io
+
+    from PIL import Image
+    from reportlab.pdfgen import canvas
+
+    from featherbox.tools.ata_reuniao import saved
+    from featherbox.tools.pdf_summary import pages
+    from featherbox.tools.renomear_lote import apply, journal, plan
+    from featherbox_kit.data import MemoryData
+
+    file = io.BytesIO()
+    drawing = canvas.Canvas(file, pagesize=(300, 200))
+    drawing.drawString(40, 100, "Prazo de 15 dias")
+    drawing.save()
+    data = file.getvalue()
+    # Em outro processo: no executável, ele também precisa abrir.
+    document = pages.read_pdf(data, "autoteste.pdf")
+    assert "Prazo de 15 dias" in document.pages[0].text, "o PDF voltou sem o texto"
+    picture = Image.open(io.BytesIO(pages.render_page(data, 1)[0]), formats=("PNG",)).convert("L")
+    dark, light = picture.getextrema()
+    assert dark < 100 and light > 200, "a página saiu em branco"
+
+    folder = work / "nomes"
+    folder.mkdir()
+    cycle = {"a.txt": "b.txt", "b.txt": "c.txt", "c.txt": "a.txt"}
+    for name in cycle:
+        (folder / name).write_text(name, "utf-8")
+
+    def names() -> dict[str, str]:
+        return {path.name: path.read_text("utf-8") for path in folder.iterdir()}
+
+    before, book = names(), journal.Journal(MemoryData())
+    items, _ = plan.collect([folder])
+    apply.rename(plan.build(items, {folder / old: new for old, new in cycle.items()}), book)
+    assert names() == {new: old for old, new in cycle.items()}, "os nomes não giraram"
+    assert apply.undo(book.last(), book).complete and names() == before, "não voltou ao começo"
+
+    subtitle = work / "reuniao.vtt"
+    subtitle.write_text(
+        "WEBVTT\n\n00:05.000 --> 00:09.500\n<v Ana>Decisão: fechar na sexta.</v>\n", "utf-8"
+    )
+    (line,) = saved.read_file(subtitle).lines
+    assert line.start == 5 and "Decisão: fechar na sexta." in line.text, line
+    return f"PDF lido e desenhado em {picture.size}; 3 nomes em ciclo e de volta; legenda lida"
+
+
 def _transcription(work: Path) -> str:
     from featherbox.tools.transcricao import logic
     from featherbox_kit.transcription import runner
@@ -738,6 +786,7 @@ async def _steps(shell, out: Path, report: dict) -> None:
         ("dev_e_utilitarios", local(_dev_and_utilities)),
         ("midia", local(_media)),
         ("ia", local(_ai)),
+        ("documentos", local(_readings)),
         ("transcricao", local(_transcription)),
         ("youtube", local(_youtube)),
         ("busca_semantica", semantic),
