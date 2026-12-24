@@ -38,6 +38,7 @@ from featherbox_kit.ai import (
     run_batch,
 )
 from featherbox_kit.deepseek import DeepSeekClient
+from featherbox_kit.outgoing import protect, sending
 
 ROOT = Path(__file__).resolve().parent.parent
 KEY = "chave-secreta-de-teste"
@@ -464,3 +465,34 @@ def test_ai_options_and_notice():
 def test_usage_goes_to_stderr(capsys):
     cli_ai.show_usage(Usage(10, 5, 15))
     assert capsys.readouterr() == ("", "Tokens: entrada 10, saída 5, total 15\n")
+
+
+def test_usage_with_model_adds_the_ceiling_and_the_date(capsys):
+    line = "Tokens: entrada 1000, saída 0, total 1000\n"
+    cli_ai.show_usage(Usage(1000, 0, 1000), "deepseek-flash")
+    cost = "Custo: até US$ 0,0003 (preço de pico da DeepSeek em 23/12/2026)\n"
+    assert capsys.readouterr() == ("", line + cost)
+    cli_ai.show_usage(Usage(1000, 0, 1000), "outro")
+    assert capsys.readouterr() == ("", line)
+
+
+def test_preview_options():
+    parser = argparse.ArgumentParser()
+    cli_ai.add_preview(parser)
+    args = parser.parse_args([])
+    assert (args.ver_envio, args.sem_mascara) == (False, False)
+    args = parser.parse_args(["--ver-envio", "--sem-mascara"])
+    assert (args.ver_envio, args.sem_mascara) == (True, True)
+    assert "continuam mascarados" in " ".join(parser.format_help().split())
+
+
+def test_preview_sends_nothing_and_needs_no_key(no_key, sent, capfdbinary):
+    text = protect("Olá 🎉\r\nana@exemplo.com\n")
+    messages = [{"role": "system", "content": "Regras."}, {"role": "user", "content": text.text}]
+    cli_ai.show_sending(sending([messages], [text]))
+    out, err = capfdbinary.readouterr()
+    assert out == text.text.encode()  # nem a quebra de linha muda
+    shown = err.decode(sys.stderr.encoding or "utf-8", "replace")
+    assert "nada foi enviado" in shown and "EMAIL 1" in shown and "Regras." in shown
+    assert "cerca de" in shown and "ana@" not in shown
+    assert not sent
