@@ -63,9 +63,10 @@ Dá nomes novos a muitos arquivos de uma vez, com prévia, conflitos apontados a
 
 ## Privacidade
 
-Sem a IA, nada sai do computador. O histórico guarda nomes de pastas e de arquivos; no
-Featherbox ele é cifrado, e na linha de comando e na janela avulsa é um arquivo **sem cifra**, em `renomear_lote/historico.json` dentro de `LOCALAPPDATA`. Use `--historico`
-para escolher outro lugar e `--limpar-historico` para apagar os nomes.
+Sem a IA, nada sai do computador. O histórico guarda nomes de pastas e de arquivos. No Featherbox, ele é
+cifrado; na linha de comando e na janela avulsa, é um arquivo **sem cifra**, em
+`renomear_lote/historico.json` dentro de `LOCALAPPDATA`. Use `--historico` para escolher outro lugar e
+`--limpar-historico` para apagar os nomes.
 
 ## Usar em outro projeto
 
@@ -139,7 +140,7 @@ assert "doc1" in shown.text
 assert preview.rows[0].new_name == "Ata da reunião.txt"
 ```
 
-Use sempre `suggest.review`, que bloqueia também o que espera uma decisão (`found.notes`).
+O módulo `logic` reúne todas essas funções num lugar só. Use sempre `suggest.review`, que bloqueia também o que espera uma decisão (`found.notes`).
 
 Pela linha de comando, sem `--aplicar` nada muda:
 
