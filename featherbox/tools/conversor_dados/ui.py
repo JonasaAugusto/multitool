@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtGui import QFontDatabase, QTextCursor
+from PySide6.QtGui import QFontDatabase, QGuiApplication, QTextCursor
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -60,6 +60,7 @@ class DataPage(ToolPage):
         self._path: Path | None = None
 
         self._build_input()
+        self._build_changes()
         self.body.addStretch(1)
         self._sync_options()
 
@@ -128,6 +129,60 @@ class DataPage(ToolPage):
             changed = widget.toggled if widget is self.types else widget.currentIndexChanged
             changed.connect(self._invalidate)
         card.body.addLayout(self.options)
+
+    def _build_changes(self) -> None:
+        self.changes = Card("O que muda")
+        self.summary = StatusLabel()
+        self.losses = StatusLabel()
+        self.loss_note = muted(
+            "Perda é informação que deixa de existir: converter de volta não a recupera."
+        )
+        self.warnings = StatusLabel()
+        self.warning_note = muted("Aviso é mudança só na forma: o dado continua no resultado.")
+        self.accept = QCheckBox("Aceito perder essas informações")
+        self.accept.toggled.connect(self._sync_ready)
+        self.copy_button = button("Copiar resultado")
+        self.copy_button.clicked.connect(self.copy)
+        for widget in (
+            self.summary,
+            self.losses,
+            self.loss_note,
+            self.accept,
+            self.warnings,
+            self.warning_note,
+        ):
+            self.changes.body.addWidget(widget)
+        self.changes.body.addLayout(row(self.copy_button))
+        self.body.addWidget(self.changes)
+        self._sync_changes()
+
+    def _sync_changes(self) -> None:
+        """Mostra o que mudou no resultado atual. O aceite anterior nunca vale para ele."""
+        result = self.result
+        self.changes.setVisible(result is not None)
+        self.accept.setChecked(False)
+        notices = result.notices if result else ()
+        losses = [logic.describe(notice) for notice in notices if notice.loss]
+        others = [logic.describe(notice) for notice in notices if not notice.loss]
+        if losses:
+            self.summary.show_message("Parte da informação se perde nesta conversão.", "error")
+        else:
+            self.summary.show_message("Nenhuma perda encontrada.", "ok")
+        self.losses.show_message("\n".join(losses), "error")
+        self.warnings.show_message("\n".join(others), "warn")
+        for widget in (self.loss_note, self.accept):
+            widget.setVisible(bool(losses))
+        self.warning_note.setVisible(bool(others))
+        self._sync_ready()
+
+    @property
+    def is_ready(self) -> bool:
+        """Se o resultado pode sair daqui: sem perda, ou com a perda aceita."""
+        result = self.result
+        return result is not None and (not result.has_loss or self.accept.isChecked())
+
+    def _sync_ready(self, *_: Any) -> None:
+        self.copy_button.setEnabled(self.is_ready)
 
     def _sync_options(self, *_: Any) -> None:
         """Mostra só as opções que valem para os formatos escolhidos."""
@@ -249,6 +304,7 @@ class DataPage(ToolPage):
         self.output.clear()
         self.output_note.setText("Resultado")
         self.status.clear()
+        self._sync_changes()
 
     def _show(self, result: logic.Conversion) -> None:
         self.result = result
@@ -257,7 +313,16 @@ class DataPage(ToolPage):
         if len(result.text) > MAX_SHOWN:
             note += " (só o começo é mostrado; o arquivo salvo é completo)"
         self.output_note.setText(note)
-        self.status.show_message("Convertido e conferido.", "ok")
+        self._sync_changes()
+        if result.has_loss:
+            self.status.show_message("Convertido, mas com perda. Veja abaixo o que muda.", "warn")
+        else:
+            self.status.show_message("Convertido e conferido.", "ok")
+
+    def copy(self) -> None:
+        if self.is_ready:
+            QGuiApplication.clipboard().setText(self.result.text)
+            self.status.show_message("Resultado copiado.", "ok")
 
     def _show_error(self, error: Exception) -> None:
         if isinstance(error, logic.DataError):
