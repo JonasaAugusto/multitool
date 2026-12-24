@@ -1,4 +1,5 @@
 import asyncio
+import json
 import subprocess
 import sys
 import time
@@ -464,3 +465,73 @@ def test_only_the_last_page_asked_is_shown(make_standalone, until, monkeypatch):
         page.viewer.show_citation(b"", replace(GOOD, page=number), False)
     until(lambda: not page.viewer._drawing)
     assert drawn == [1, 9] and "página 9" in page.viewer.status.text()
+
+
+def test_failed_part_is_asked_again_alone(make_standalone, until, five):
+    broken = [True]
+
+    def answer(text):
+        return "ruim" if broken[0] and "cláusula 3 " in text else honest(text)
+
+    page = make_standalone(Scripted(answer))
+    card, client = page.digest, page.ctx.ai
+    card.set_document(five)
+    assert card.retry_button.isHidden() and card.join_button.isHidden()
+    preview(page, until)
+    send(page, until)
+    assert len(client.calls) == 5 and "Ficaram de fora: página 3" in card.panel.status.text()
+    assert card.retry_button.text() == "Tentar de novo a página 3"
+    broken[0] = False
+    card.focus.setText("outro foco")  # não muda o que falta no resumo mostrado
+    card.retry_button.click()
+    until(lambda: not card.panel.preview_box.isHidden())
+    assert "1 pedido" in card.panel.summary.text() and len(client.calls) == 5
+    shown = card.panel.preview.toPlainText()
+    send(page, until)
+    assert client.calls[5][1]["content"] == shown and "outro foco" not in shown
+    assert card.result.complete and card.retry_button.isHidden()
+
+
+def test_joining_has_its_own_preview(make_standalone, until, five):
+    joined = json.dumps(
+        {
+            "titulo": "Contrato",
+            "resumo": "Tudo junto.",
+            "pontos": [{"tipo": "prazos_e_datas", "texto": "Prazo de 11 dias.", "citacoes": [1]}],
+        }
+    )
+
+    def answer(text):
+        return joined if "Junte as partes" in text else honest(text)
+
+    page = make_standalone(Scripted(answer))
+    card, client = page.digest, page.ctx.ai
+    card.set_document(five)
+    preview(page, until)
+    send(page, until)
+    card.join_button.click()
+    until(lambda: not card.panel.preview_box.isHidden())
+    assert len(client.calls) == 5 and "1 pedido" in card.panel.summary.text()
+    card.panel.back_button.click()
+    assert card.panel.send_now() is None and card.merged is None
+    card.join_button.click()
+    until(lambda: not card.panel.preview_box.isHidden())
+    shown = card.panel.preview.toPlainText()
+    card.panel.send_button.click()
+    until(lambda: card.merged is not None)
+    assert len(client.calls) == 6 and client.calls[5][1]["content"] == shown
+    assert card.join_button.isEnabled()
+    text = card.output.toPlainText()
+    assert "Resumo único\n" in text and "Tudo junto." in text
+    assert text.count("\nPágina ") == 5
+    assert "Resumo único" in card._text
+
+
+def test_complete_summary_warns_before_paying_again(make_standalone, until, five):
+    page = make_standalone(Scripted(honest))
+    page.digest.set_document(five)
+    preview(page, until)
+    send(page, until)
+    preview(page, until)
+    assert "cobra tudo outra vez" in page.digest.panel.summary.text()
+    assert "5 pedidos" in page.digest.panel.summary.text()
