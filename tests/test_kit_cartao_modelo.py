@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -173,6 +174,19 @@ def test_remove_asks_first(scene, monkeypatch):
     monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: True)
     card.remove_button.click()
     assert not card.ready and scene.changes == [True, False]
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_remove_of_shared_model_warns_about_other_tools(scene, monkeypatch, shared):
+    card = scene.card
+    card.offer = replace(OFFER, shared=shared)
+    scene.model.done = OFFER.size
+    card.refresh()
+    asked = []
+    monkeypatch.setattr(dialogs, "confirm", lambda _parent, *texts, **k: asked.append(texts))
+    card.remove_button.click()
+    assert len(asked) == 1 and scene.model.done
+    assert ("todas as ferramentas" in asked[0][1]) is shared
 
 
 def test_remove_failure_is_shown(scene, monkeypatch):

@@ -20,12 +20,16 @@ _log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class ModelOffer:
-    """O que mostrar antes do download. ``origin`` é texto puro: "huggingface.co/autor/nome"."""
+    """O que mostrar antes do download. ``origin`` é texto puro: "huggingface.co/autor/nome".
+
+    ``shared``: o mesmo arquivo serve a outras ferramentas, e quem for remover precisa saber.
+    """
 
     title: str
     size: int
     license: str
     origin: str
+    shared: bool = False
 
 
 class ModelCard(Card):
@@ -141,12 +145,13 @@ class ModelCard(Card):
     def remove(self) -> None:
         if self._remove is None or self._downloading:
             return
-        if not dialogs.confirm(
-            self,
-            "Remover modelo",
-            "Apagar o modelo baixado pelo app? Para usá-lo de novo será preciso baixar.",
-            "Remover",
-        ):
+        question = "Apagar o modelo baixado pelo app? Para usá-lo de novo será preciso baixar."
+        if self.offer.shared:
+            question += (
+                " Este modelo é o mesmo para todas as ferramentas que o usam: nenhuma delas vai "
+                "funcionar com ele até o próximo download."
+            )
+        if not dialogs.confirm(self, "Remover modelo", question, "Remover"):
             return
         self.message.clear()
         try:
