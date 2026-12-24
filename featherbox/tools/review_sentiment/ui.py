@@ -38,7 +38,8 @@ from . import logic, table
 
 PRIVACY = (
     "“Revisar envio” mostra o texto exato, e só “Enviar agora” o manda para a DeepSeek, fora deste "
-    "computador. Do CSV, só sai a coluna escolhida."
+    "computador. Do CSV, só sai a coluna escolhida. Com mais de um lote, há um pedido final só "
+    "com os nomes dos temas e as contagens, que dependem das respostas."
 )
 _EXTENSIONS = ("csv", "tsv")
 _SAMPLE = 5  # linhas da amostra
