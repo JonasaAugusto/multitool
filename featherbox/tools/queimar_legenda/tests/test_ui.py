@@ -1,6 +1,7 @@
 """Tela dentro do app, com vídeo e legenda gerados na hora; sem o ffmpeg, são pulados."""
 
 import asyncio
+import hashlib
 import logging
 import subprocess
 import threading
@@ -339,3 +340,139 @@ def test_cancel_the_preview(page, context, monkeypatch, tmp_path, closing):
         assert not list(context.files._trash.temp_root.glob("*queimar_legenda*"))
 
     asyncio.run(scenario())
+
+
+# -- gravação --
+def save_as(monkeypatch, path):
+    asked = []
+    monkeypatch.setattr(
+        ui.dialogs, "ask_save_path", lambda _, name: asked.append(name) or str(path or "")
+    )
+    return asked
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def leftovers(context):
+    root = context.files._trash.temp_root
+    return [*context.files.pending(), *root.glob("*queimar_legenda*")]
+
+
+@needs_ffmpeg
+def test_whole_path_with_hard_names(page, context, files, folder, monkeypatch):
+    video, text = files
+    before = digest(video), digest(text)
+    target = folder / "saída, d'água [2].mkv"
+    asked, used, real, gaps = save_as(monkeypatch, target), [], logic.burn, []
+    monkeypatch.setattr(
+        logic, "burn", lambda *a, **k: used.append((a[1:3], k["quality"])) or real(*a, **k)
+    )
+
+    async def watch():
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(0.01)
+            gaps.append(time.monotonic() - last)
+            last = time.monotonic()
+
+    async def scenario():
+        watcher = asyncio.create_task(watch())
+        assert not page.burn_button.isEnabled()
+        page.size_box.setValue(8)
+        await choose(page, *files)
+        page.quality_box.setCurrentIndex(2)
+        page.format_box.setCurrentIndex(1)
+        page.burn_button.click()
+        assert not page.burn_button.isEnabled() and not page.cancel_button.isHidden()
+        assert not page.drop.isEnabled() and not page.style_card.isEnabled()
+        await until(lambda: not page.task)
+        watcher.cancel()
+
+    asyncio.run(scenario())
+    assert asked == ["aula, d'água [1] ção (com legenda).mkv"]
+    assert used == [((page.subtitle, logic.Style(size=8)), "baixa")]
+    assert str(target) in page.status.text() and page.bar.isHidden()
+    info = media.probe(TOOLS, target)
+    assert abs(info.duration - 5) < 0.2 and [s.codec for s in info.streams] == ["h264", "aac"]
+    assert sorted(folder.iterdir()) == sorted([video, text, target])
+    assert (digest(video), digest(text)) == before and leftovers(context) == []
+    assert max(gaps) < 0.5  # a tela respondeu o tempo todo
+
+
+@needs_ffmpeg
+def test_refused_destinations(page, files, folder, monkeypatch):
+    before = [digest(path) for path in files]
+
+    async def scenario():
+        await choose(page, *files)
+        for target, reason in (
+            (None, ""),
+            (files[0], "nunca são alterados"),
+            (files[1], "nunca são alterados"),
+            (folder / "a.avi", ".mp4 ou .mkv"),
+        ):
+            save_as(monkeypatch, target)
+            page.burn_button.click()
+            assert page.task is None and reason in page.status.text()
+
+    asyncio.run(scenario())
+    assert [digest(path) for path in files] == before and len(list(folder.iterdir())) == 2
+
+
+@needs_ffmpeg
+def test_progress_and_failure(page, context, files, folder, monkeypatch):
+    save_as(monkeypatch, folder / "a.mp4")
+    gate = threading.Event()
+
+    def broken(video, subtitle, style, partial, work, *, status, **options):
+        partial.write_bytes(b"pela metade")
+        status.stage, status.fraction = "Gravando a legenda", 0.42
+        gate.wait(5)
+        raise logic.BurnError("O disco está cheio.")
+
+    monkeypatch.setattr(logic, "burn", broken)
+
+    async def scenario():
+        await choose(page, *files)
+        page.burn_button.click()
+        await until(lambda: "Gravando a legenda… 42%" in page.status.text())
+        assert (page.bar.value(), page.bar.maximum()) == (420, 1000)
+        gate.set()
+        await until(lambda: not page.task)
+
+    asyncio.run(scenario())
+    assert page.status.text() == "O disco está cheio." and page.burn_button.isEnabled()
+    assert sorted(folder.iterdir()) == sorted(files) and leftovers(context) == []
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("closing", [False, True])
+def test_stop_the_burn(page, context, files, folder, monkeypatch, closing):
+    old = write(folder / "antigo.mp4", "fica como estava")
+    save_as(monkeypatch, old)
+    real, running = media.run, []
+
+    def slow(tools, arguments, **options):
+        # Em tempo real, para dar tempo de cancelar com o ffmpeg trabalhando.
+        running.append(True)
+        try:
+            return real(tools, ["-re", *arguments], **options)
+        finally:
+            running.pop()
+
+    async def scenario():
+        await choose(page, *files)
+        monkeypatch.setattr(logic.media, "run", slow)
+        page.burn_button.click()
+        await until(lambda: list(folder.glob(".parcial-*")))  # o ffmpeg já está gravando
+        started = time.monotonic()
+        page.shutdown() if closing else page.cancel_button.click()
+        await until(lambda: not running and not page.task)
+        assert time.monotonic() - started < 5
+
+    asyncio.run(scenario())
+    assert "cancelada" in page.status.text()
+    assert sorted(folder.iterdir()) == sorted([*files, old]) and leftovers(context) == []
+    assert old.read_text("utf-8") == "fica como estava"

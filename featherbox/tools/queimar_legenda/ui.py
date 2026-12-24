@@ -13,10 +13,18 @@ from typing import Any
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFontDatabase, QPixmap
-from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QLabel
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QLabel,
+    QProgressBar,
+)
 
 from featherbox_kit import media
-from featherbox_kit.files import FileError
+from featherbox_kit.files import FileError, same_file
+from featherbox_kit.qt import dialogs
 from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
@@ -109,6 +117,8 @@ class BurnPage(ToolPage):
         self._cue = 0
         # Cada prévia tem o próprio cancelamento; acionado, a resposta dela é descartada.
         self._looking: threading.Event | None = None
+        self._burning = threading.Event()
+        self._status = logic.Status()
         self._seen = False  # há uma prévia destes arquivos com este estilo
         self._started = 0.0
         self._wait = QTimer(self)
@@ -122,6 +132,8 @@ class BurnPage(ToolPage):
         self._build_files()
         self._build_style()
         self._build_preview()
+        self._build_burn()
+        self._style_changed()
         self.body.addStretch(1)
 
         self._font_timer = QTimer(self)
@@ -214,7 +226,44 @@ class BurnPage(ToolPage):
         card.body.addLayout(row(self.stop_looking, self.look_again))
         card.body.addWidget(self.notes)
         self.body.addWidget(card)
-        self._style_changed()
+
+    def _build_burn(self) -> None:
+        card = Card("Gerar o vídeo")
+        card.body.addWidget(
+            muted(
+                "O vídeo é recodificado, o que demora e perde um pouco de qualidade. Depois de "
+                "gravada na imagem, a legenda não pode ser desligada nem corrigida: guarde o "
+                "original."
+            )
+        )
+        self.quality_box, self.format_box = QComboBox(), QComboBox()
+        for text, value in (
+            ("Alta (arquivo maior)", "alta"),
+            ("Média", "media"),
+            ("Baixa (arquivo menor)", "baixa"),
+        ):
+            self.quality_box.addItem(text, value)
+        for suffix in logic.OUTPUTS:
+            self.format_box.addItem(suffix[1:].upper(), suffix)
+        form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
+        for text, field in (("Qualidade", self.quality_box), ("Formato", self.format_box)):
+            field.setMinimumWidth(190)
+            field.setAccessibleName(text)
+            form.addRow(text, field)
+        card.body.addLayout(form)
+        self.burn_button = button("Gerar vídeo com legenda…", "primary", "save")
+        self.burn_button.clicked.connect(self.start_burn)
+        self.cancel_button = button("Cancelar gravação", icon="stop")
+        self.cancel_button.clicked.connect(self.cancel_burn)
+        card.body.addLayout(row(self.burn_button, self.cancel_button))
+        self.bar = QProgressBar()
+        self.bar.setAccessibleName("Andamento da gravação")
+        self.bar.hide()
+        self.status = StatusLabel()
+        card.body.addWidget(self.bar)
+        card.body.addWidget(self.status)
+        self.body.addWidget(card)
 
     # -- ffmpeg ---------------------------------------------------------------
     def showEvent(self, event) -> None:
@@ -367,6 +416,7 @@ class BurnPage(ToolPage):
     def _forget_preview(self) -> None:
         self._stop_preview()
         self._seen = False
+        self.status.clear()
         self.picture.setText(_EMPTY)
         self.look_status.clear()
         self.notes.clear()
@@ -444,6 +494,94 @@ class BurnPage(ToolPage):
         self.look_status.show_message("Prévia cancelada.")
         self._update_buttons()
 
+    # -- gravação -------------------------------------------------------------
+    def start_burn(self) -> None:
+        if not self._seen or self._busy():
+            return
+        video, subtitle = self.video, self.subtitle
+        suggested = f"{video.stem} (com legenda){self.format_box.currentData()}"
+        chosen = dialogs.ask_save_path(self, suggested)
+        if not chosen:
+            return
+        target = Path(chosen)
+        if any(same_file(target, source) for source in (video, self.subtitle_path)):
+            self.status.show_message(
+                "Os arquivos originais nunca são alterados. Escolha outro destino.", "error"
+            )
+            return
+        if target.suffix.lower() not in logic.OUTPUTS:
+            self.status.show_message("O nome do vídeo precisa terminar em .mp4 ou .mkv.", "error")
+            return
+        style, quality = self.style_chosen(), self.quality_box.currentData()
+        tools, status, cancel = self.tools, logic.Status("Preparando"), threading.Event()
+        self._status, self._burning = status, cancel
+
+        def work() -> logic.Result:
+            # Tudo fica na thread: se a tela fechar, é ela que apaga o parcial e a pasta.
+            with (
+                self.ctx.files.temp_dir() as folder,
+                self.ctx.files.saving_to(target, replace=True) as partial,  # o diálogo já perguntou
+            ):
+                result = logic.burn(
+                    video,
+                    subtitle,
+                    style,
+                    partial,
+                    folder,
+                    quality=quality,
+                    tools=tools,
+                    status=status,
+                    cancel=cancel,
+                )
+                if cancel.is_set():
+                    raise logic.Cancelled("Operação cancelada.")
+                return result
+
+        self._started = time.monotonic()
+        self.bar.setRange(0, 0)
+        self.bar.show()
+        self.ctx.set_signal("busy", "Gravando a legenda no vídeo")
+        self.task = self.ctx.run_async(
+            asyncio.to_thread(work),
+            lambda result: self._burn_done(target, result),
+            self._burn_failed,
+        )
+        self._clock.start()
+        self._tick()
+        self._update_buttons()
+
+    def cancel_burn(self) -> None:
+        if self._busy():
+            self._burning.set()
+            self.status.show_message("Cancelando…", "busy")
+
+    def _end_burn(self) -> None:
+        self.task = None
+        self.bar.hide()
+        self.ctx.clear_signal()
+        self._update_buttons()
+
+    def _burn_done(self, target: Path, result: logic.Result) -> None:
+        self._end_burn()
+        self.status.show_message(
+            "\n".join(
+                [
+                    f"Salvo em {target}",
+                    f"Duração: {media.format_time(result.duration)}.",
+                    *result.notes,
+                ]
+            ),
+            "ok",
+        )
+        self.ctx.notify("Queimar legenda no vídeo", "O vídeo com a legenda foi salvo.")
+
+    def _burn_failed(self, error: Exception) -> None:
+        self._end_burn()
+        if isinstance(error, logic.Cancelled):
+            self.status.show_message("Gravação cancelada. Nada foi salvo.")
+        else:
+            self.status.show_message(_explain(error), "error")
+
     # -- estado ---------------------------------------------------------------
     def _busy(self) -> bool:
         return self.task is not None
@@ -463,20 +601,36 @@ class BurnPage(ToolPage):
             self.cue_label.setText(f"Fala {self._cue + 1} de {len(cues)}: {start} a {end}")
         else:
             self.cue_label.clear()
+        busy = self._busy()
+        self.burn_button.setEnabled(self._seen and not looking and not busy)
+        self.cancel_button.setVisible(busy)
+        for widget in (self.drop, self.style_card, self.preview_card):
+            widget.setEnabled(not busy)
+        for field in (self.quality_box, self.format_box):
+            field.setEnabled(not busy)
 
     def _tick(self) -> None:
-        """Nem a leitura nem a prévia informam porcentagem: aparece o tempo decorrido."""
+        """Leitura e prévia não informam porcentagem: aparece o tempo decorrido."""
         elapsed = f"{int(time.monotonic() - self._started)} s"
         if self._reading is not None:
             self.read_status.show_message(f"Lendo a legenda… {elapsed}", "busy")
         elif self._looking is not None:
             self.look_status.show_message(f"Desenhando a prévia… {elapsed}", "busy")
+        elif self._busy():
+            if self._burning.is_set():
+                return
+            stage, fraction = self._status.stage, self._status.fraction
+            self.bar.setRange(0, 1000 if fraction else 0)
+            self.bar.setValue(int(fraction * 1000))
+            done = f" {fraction:.0%}" if fraction else ""
+            self.status.show_message(f"{stage}…{done} ({elapsed})", "busy")
         elif not self._wait.isActive():
             self._clock.stop()
 
     def shutdown(self) -> None:
         self._reading = None
         self._stop_preview()
+        self._burning.set()
         self._font_timer.stop()
         self._clock.stop()
 
