@@ -62,7 +62,7 @@ O aviso da IA pode errar e não bloqueia nada: a decisão é sua.
 
 | Risco | O que procura |
 |---|---|
-| Alto | apagar em massa, formatar, sobrescrever discos, descartar histórico do Git; baixar e executar; código em Base64 ou montado em partes; desligar proteções; criar contas, serviços e tarefas; mexer na inicialização, no registro e em permissões |
+| Alto | apagar pastas ou vários arquivos, esvaziar arquivo, mover em massa, substituir sem perguntar (`/y`, `-Force`), enviar arquivo para a internet, formatar, sobrescrever discos, descartar histórico do Git; baixar e executar; código em Base64 ou montado em partes; desligar proteções; criar contas, serviços e tarefas; mexer na inicialização, no registro e em permissões |
 | Médio | apagar um arquivo, gravar por cima (`>`), copiar e mover, parar serviços e programas, instalar pacotes, baixar arquivo, mudar variáveis permanentes |
 | Não avaliado | qualquer comando, script, método ou opção que não esteja nas listas |
 
@@ -70,15 +70,24 @@ Aspas e crases no meio do nome, `^` do cmd, apelidos (`ri`, `iex`), parâmetros 
 comandos encadeados e um terminal que chama outro (`cmd /c`, `powershell -c`, `bash -c`, `wsl`) são
 desfeitos antes de comparar.
 
+**Esta verificação não garante que um comando é seguro.** Ela só conhece os sinais de perigo que
+estão na lista. Se não aparecer nenhum alerta, isso quer dizer apenas que ela não achou nada. Leia o
+comando e, se não souber o que ele faz, não rode. Dois exemplos do que ela não percebe:
+
+- um comando que mostra na tela um arquivo com senhas (`type senhas.txt`);
+- um programa falso instalado no computador com o nome de um conhecido, como um `git.exe` trocado.
+
+Outros detalhes:
+
 - As regras **só aumentam** o risco dado pela IA; nunca o diminuem.
-- **Não é um antivírus.** Um comando sem alerta pode ser perigoso, e há como escapar das regras.
-- Ela não lê arquivos: `script.ps1`, `npm run` e `python arquivo.py` ficam como não avaliados, e o
-  nome de um comando conhecido pode ter sido trocado por outro programa no computador.
+- **Não é um antivírus**, e há como escapar das regras.
+- Ela não lê arquivos: `script.ps1`, `npm run` e `python arquivo.py` ficam como não avaliados.
 - O conteúdo de variáveis não é conhecido: `Remove-Item $pasta` pede a confirmação a mais como não
   avaliado, porque `$pasta` pode ser uma unidade inteira.
-- Risco médio aparece no aviso, mas não pede a confirmação a mais: gravar por cima de **um** arquivo
-  (`>`, `copy /y`) ou enviar o conteúdo de um arquivo pela internet está nesse caso.
-- Mostrar o conteúdo de um arquivo não gera alerta, mesmo que ele guarde senhas.
+- Apagar um caminho sem extensão (`del C:\dados`) é risco alto: o texto não diz se é um arquivo ou uma
+  pasta inteira. Só apagar **um** arquivo de nome claro (`del rascunho.txt`) fica no risco médio.
+- Risco médio aparece no aviso, mas não pede a confirmação a mais. É o caso de gravar por cima de **um**
+  arquivo (`echo x > a.txt`, `copy a.txt b.txt`), renomear uma pasta e instalar um pacote.
 - Um comando perigoso escrito dentro de um texto ou comentário pode dar alarme falso.
 
 ## Limites do terminal
