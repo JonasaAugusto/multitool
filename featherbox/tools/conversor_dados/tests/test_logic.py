@@ -2,7 +2,7 @@ import tomllib
 
 import pytest
 
-from .. import writers
+from .. import logic, writers
 from ..logic import FORMATS, DataError, ReadOptions, WriteOptions, convert, guess_format
 
 SAMPLES = {
@@ -142,3 +142,28 @@ def test_result_deeper_than_the_limit_is_refused_with_the_reason():
     data = "[" * 100 + "1" + "]" * 100
     with pytest.raises(DataError, match="níveis"):
         convert(data, "json", "xml")
+
+
+def test_detect_format_refuses_doubt():
+    assert logic.detect_format("a.yml", b"a: 1") == "yaml"
+    assert logic.detect_format("", b'{"a": 1}') == "json"
+    with pytest.raises(DataError, match="reconhecer o formato"):
+        logic.detect_format("", b"a: 1")
+
+
+def test_read_file_stops_at_the_limit(tmp_path):
+    path = tmp_path / "a.csv"
+    path.write_bytes(b"a\r\n1\r\n")
+    assert logic.read_file(path) == b"a\r\n1\r\n"
+    path.write_bytes(b"a" * (logic.MAX_BYTES + 1))
+    with pytest.raises(DataError, match="5 MB"):
+        logic.read_file(path)
+
+
+def test_describe_separates_loss_from_form_and_shortens_huge_keys():
+    loss = logic.convert('{"a": null, "b": 1}', "json", "toml").notices[0]
+    assert logic.describe(loss).startswith("Perda: ")
+    assert "vezes" not in logic.describe(loss) and logic.describe(loss).endswith(". Onde: a")
+    notice = logic.Notice(False, "x", "Mudou", "k" * 10_000, 3)
+    assert logic.describe(notice).startswith("Aviso: Mudou (3 vezes). Onde: kkk")
+    assert len(logic.describe(notice)) < 400

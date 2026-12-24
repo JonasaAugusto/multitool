@@ -353,7 +353,9 @@ class _TomlAdapter(_Adapter):
         return super().mapping(value)
 
     def _note_omitted(self) -> None:
-        self.note("nulo-omitido", "Valor nulo omitido: o TOML não tem nulo", loss=True)
+        self.note(
+            "nulo-omitido", "Campo sem valor (nulo) ficou de fora: o TOML não tem nulo", loss=True
+        )
 
     def sequence(self, value: list[Value]) -> Value:
         if len({_toml_type(item) for item in value}) > 1:

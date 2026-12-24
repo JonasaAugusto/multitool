@@ -9,10 +9,10 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from pathlib import PurePath
+from pathlib import Path, PurePath
 
 from . import readers, writers
-from .model import FORMATS, DataError, Moment, Notice, Number, Value, group
+from .model import FORMATS, MAX_BYTES, DataError, Moment, Notice, Number, Value, group
 from .readers import ReadOptions
 from .writers import WriteOptions
 
@@ -24,10 +24,14 @@ __all__ = [
     "ReadOptions",
     "WriteOptions",
     "convert",
+    "describe",
+    "detect_format",
     "guess_format",
+    "read_file",
 ]
 
 _EXTENSIONS = {f".{fmt}": fmt for fmt in FORMATS} | {".yml": "yaml", ".tsv": "csv"}
+_MAX_SHOWN = 300  # uma chave pode ter megabytes
 
 
 @dataclass(frozen=True)
@@ -57,6 +61,36 @@ def guess_format(name: str, text: str = "") -> str | None:
             return None
         return "json"
     return None
+
+
+def detect_format(name: str, data: bytes | str) -> str:
+    """Como ``guess_format``, mas aceita bytes e recusa a dúvida."""
+    text = data if isinstance(data, str) else data[:MAX_BYTES].decode("utf-8", errors="replace")
+    fmt = guess_format(name, text)
+    if fmt is None:
+        raise DataError("Não deu para reconhecer o formato da entrada. Informe qual é")
+    return fmt
+
+
+def read_file(path: Path) -> bytes:
+    """Bytes do arquivo. Para logo depois do limite, sem trazer um arquivo enorme à memória."""
+    with path.open("rb") as stream:
+        data = stream.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise readers._too_big()
+    return data
+
+
+def describe(notice: Notice) -> str:
+    """O aviso em uma linha: se é perda, o que mudou, quantas vezes e onde."""
+    text = f"{'Perda' if notice.loss else 'Aviso'}: {_short(notice.message)}"
+    if notice.count > 1:
+        text += f" ({notice.count} vezes)"
+    return f"{text}. Onde: {_short(notice.path)}" if notice.path else f"{text}."
+
+
+def _short(text: str) -> str:
+    return text if len(text) <= _MAX_SHOWN else text[:_MAX_SHOWN] + "…"
 
 
 def convert(
