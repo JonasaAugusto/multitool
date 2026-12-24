@@ -386,6 +386,14 @@ def test_route_without_tool_and_long_query(fake_deepseek):
     assert len(fake_deepseek.requests) == 1
 
 
+@pytest.mark.parametrize("ask", [partial(search_ai.route, manifests=MANIFESTS), search_ai.plan])
+def test_phrase_with_a_password_is_not_sent(fake_deepseek, ask):
+    phrase = "abrir o cofre com a senha: Inventada-Qx71!"
+    with pytest.raises(DeepSeekError, match="não foi enviada") as refused:
+        asyncio.run(ask(client_for(fake_deepseek), query=phrase))
+    assert not fake_deepseek.requests and "Inventada" not in str(refused.value)
+
+
 def test_plan(fake_deepseek):
     fake_deepseek.reply = json.dumps(
         {"nome": "OCR\nfalso", "funcao": "lê texto", "entrada": "imagem", "categoria": "Outra"}

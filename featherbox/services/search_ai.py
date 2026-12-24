@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from featherbox.core.log import redact
 from featherbox.core.manifest import CATEGORIES, ToolManifest
 from featherbox.core.params import validate_params
 from featherbox.services.deepseek import DeepSeekClient, DeepSeekError, DeepSeekModel
@@ -84,6 +85,8 @@ def _check_query(query: str) -> str:
         raise DeepSeekError("Digite o que você quer fazer.")
     if len(query) > MAX_QUERY:
         raise DeepSeekError(f"A frase passa de {MAX_QUERY} caracteres; resuma o pedido.")
+    if redact(query) != query:
+        raise DeepSeekError("A frase parece ter uma senha ou chave e não foi enviada.")
     return query
 
 
