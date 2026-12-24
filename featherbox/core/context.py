@@ -26,6 +26,7 @@ from featherbox.core.staging import Artifact, StagingError, TrashService
 from featherbox.core.tool import ToolService
 from featherbox.core.tooldata import ToolData
 from featherbox_kit.files import saving_to
+from featherbox_kit.handoff import FileOffer, HandoffError
 
 if TYPE_CHECKING:
     from featherbox.core.smart_search import SmartSearch
@@ -179,6 +180,24 @@ class ToolContext:
         """Chame depois que o usuário confirmar uma mudança de configuração (gera backup)."""
         self.app.hub.config_confirmed.emit()
 
+    def can_send(self, kind: str) -> bool:
+        """Se outra ferramenta recebe este tipo de arquivo. Não importa nenhuma delas."""
+        return not self._released and self.app.file_receiver(kind, self.tool_id) is not None
+
+    def send_file(self, kind: str, path: Path, name: str) -> None:
+        """Abre a ferramenta que recebe este tipo de arquivo e o entrega a ela.
+
+        Chame só em resposta a um clique. HandoffError, com a mensagem pronta para mostrar, se
+        ninguém receber ou se for recusado; a tela de origem continua à vista. Depois que a tela
+        de origem é descartada, não faz nada.
+        """
+        if self._released:
+            return
+        receiver = self.app.file_receiver(kind, self.tool_id)
+        if receiver is None:
+            raise HandoffError("Nenhuma ferramenta disponível recebe este tipo de arquivo.")
+        self.app.deliver_file(receiver, FileOffer(kind, path, name))
+
     def run_async(
         self,
         coroutine: Coroutine[Any, Any, Any],
@@ -234,6 +253,7 @@ class AppServices:
         self._contexts: dict[str, ToolContext] = {}
         self._services: dict[str, ToolService] = {}
         self._tasks: set[asyncio.Task] = set()
+        self._deliver: Callable[[str, FileOffer], None] | None = None
         self.settings.changed.subscribe(self._on_settings_changed)
 
     @cached_property
@@ -277,6 +297,28 @@ class AppServices:
 
     def loaded_service(self, tool_id: str) -> ToolService | None:
         return self._services.get(tool_id)
+
+    def set_file_delivery(self, deliver: Callable[[str, FileOffer], None]) -> Callable[[], None]:
+        """A janela informa como entregar um arquivo a uma tela. Devolve a função que desfaz."""
+        self._deliver = deliver
+
+        def remove() -> None:
+            if self._deliver is deliver:  # outra janela pode ter assumido
+                self._deliver = None
+
+        return remove
+
+    def file_receiver(self, kind: str, origin: str) -> str | None:
+        """Ferramenta que recebe o arquivo, só pelos manifestos: a primeira na ordem do app."""
+        if self._deliver is None:
+            return None
+        manifests = self.registry.manifests.values()
+        return next((m.id for m in manifests if kind in m.accepts and m.id != origin), None)
+
+    def deliver_file(self, tool_id: str, offer: FileOffer) -> None:
+        if self._deliver is None:
+            raise HandoffError("A janela do app não está aberta.")
+        self._deliver(tool_id, offer)
 
     def run_async(
         self,
