@@ -1,14 +1,19 @@
 import asyncio
 import subprocess
 import sys
+import time
 
 import pytest
 
 from featherbox.ui import dialogs
+from featherbox_kit.outgoing import sending
 from featherbox_kit.qt.host import StandaloneContext
 
-from .. import ui
+from .. import digest, spending, ui
+from .test_blocks import make_document
+from .test_digest import FACTS, Scripted, honest
 from .test_logic import REPLY, ChatOnly, make_pdf
+from .test_pages import lines, pdf
 
 
 @pytest.fixture
@@ -16,95 +21,259 @@ def loop():
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     yield loop
+    for task in asyncio.all_tasks(loop):
+        task.cancel()
+    loop.run_until_complete(asyncio.sleep(0))
+    loop.run_until_complete(loop.shutdown_default_executor())
     loop.close()
     asyncio.set_event_loop(None)
 
 
 @pytest.fixture
-def make_page(qtbot, make_services, fake_deepseek):
+def until(loop):
+    """Roda o laço até a condição valer."""
+
+    def wait(condition, seconds=30):
+        async def poll():
+            limit = time.monotonic() + seconds
+            while not condition():
+                assert time.monotonic() < limit, "a condição não chegou"
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0)
+
+        loop.run_until_complete(poll())
+
+    return wait
+
+
+@pytest.fixture
+def make_page(loop, qtbot, make_services, fake_deepseek):
+    pages = []
+
     def factory(key: str = "chave-de-teste"):
         services = make_services(deepseek_base_url=fake_deepseek.url, deepseek_api_key=key)
         page = services.registry.page_class("pdf_summary")(services.tool_context("pdf_summary"))
         qtbot.addWidget(page)
+        pages.append(page)
         return page
 
-    return factory
+    yield factory
+    for page in pages:
+        page.shutdown()
 
 
-def test_page_summarizes_file_and_saves(loop, make_page, fake_deepseek, tmp_path, monkeypatch):
-    source = tmp_path / "edital.pdf"
-    source.write_bytes(make_pdf())
+@pytest.fixture
+def make_standalone(loop, qtbot):
+    """A tela fora do app, com a IA falsa do teste."""
+    created = []
+
+    def factory(client=None):
+        context = StandaloneContext("pdf_summary", ai=client, ai_model="deepseek-flash")
+        page = ui.PdfSummaryPage(context)
+        qtbot.addWidget(page)
+        created.append((page, context))
+        return page
+
+    yield factory
+    for page, context in created:
+        page.shutdown()
+        loop.run_until_complete(context.cancel_tasks())
+        context.close()
+
+
+@pytest.fixture
+def five(monkeypatch):
+    """Documento de cinco páginas, uma por pedido."""
+    split = digest.split_blocks
+    monkeypatch.setattr(digest, "split_blocks", lambda pages: split(pages, 200))
+    return make_document(*FACTS)
+
+
+def write(folder, data, name="edital.pdf"):
+    (folder / name).write_bytes(data)
+    return folder / name
+
+
+def open_file(page, until, path):
+    page.set_file(path)
+    until(lambda: not page.reading.busy)
+
+
+def preview(page, until):
+    """Clica em Resumir e espera a prévia."""
+    page.digest.panel.run_button.click()
+    until(lambda: not page.digest.panel.preview_box.isHidden())
+
+
+def send(page, until):
+    page.digest.panel.send_button.click()
+    until(lambda: page.digest._sending is None and page.digest.panel.run_button.isEnabled())
+
+
+def test_reading_and_preview_send_nothing(make_page, until, fake_deepseek, tmp_path):
     page = make_page()
-    page.set_file(source)
+    open_file(page, until, write(tmp_path, make_pdf()))
+    assert page.reading.status.text() == "1 página lida."
+    preview(page, until)
+    panel = page.digest.panel
+    assert "documento de teste" in panel.preview.toPlainText()
+    assert "1 pedido" in panel.summary.text()
+    assert "Custo máximo estimado: até US$ 0,0" in panel.summary.text()
+    page.digest.focus.setText("prazos")  # a prévia ficou velha
+    assert panel.preview_box.isHidden() and panel.send_now() is None
     assert fake_deepseek.requests == []
+
+
+def test_summarizes_and_saves(make_page, until, fake_deepseek, tmp_path, monkeypatch):
+    page = make_page()
+    open_file(page, until, write(tmp_path, make_pdf()))
     fake_deepseek.reply = REPLY
-    page.summarize()
-    loop.run_until_complete(asyncio.wait([page.task]))
-    text = page.output.toPlainText()
+    preview(page, until)
+    shown = page.digest.panel.preview.toPlainText()
+    send(page, until)
+    text = page.digest.output.toPlainText()
     assert "# Edital de exemplo" in text and "- um só" in text and "Requisitos" not in text
-    assert "documento de teste" in fake_deepseek.requests[0]["messages"][1]["content"]
-    assert fake_deepseek.requests[0]["model"] == "deepseek-flash"
+    (request,) = fake_deepseek.requests
+    assert request["messages"][1]["content"] == shown
+    assert request["model"] == "deepseek-flash" and request["max_tokens"] == spending.MAX_REPLY
     target = tmp_path / "saida" / "resumo.md"
     monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: str(target))
-    assert page.save_button.save() == target
+    assert page.digest.save_button.save() == target
     assert "ponto A" in target.read_text("utf-8")
 
 
-def test_page_blocks_local_link_before_anything(make_page, fake_deepseek):
+@pytest.mark.parametrize("masked", [True, False])
+def test_every_request_is_in_the_preview(make_standalone, until, five, masked):
+    secret = "Abc" + "12345!"
+    document = make_document(*FACTS, f"Contato ana@exemplo.com.br e senha: {secret} no portal.")
+    client = Scripted(honest_or_empty)
+    page = make_standalone(client)
+    page.digest.set_document(document)
+    page.digest.panel.mask_box.setChecked(masked)
+    preview(page, until)
+    panel = page.digest.panel
+    shown, rules = panel.preview.toPlainText(), panel.instructions.toPlainText()
+    assert f"{len(document.pages)} pedidos" in panel.summary.text() and not client.calls
+    send(page, until)
+    assert len(client.calls) == 6
+    assert sending(client.calls).text == shown
+    assert sending(client.calls).instructions == rules
+    assert secret not in shown and ("ana@exemplo.com.br" in shown) == (not masked)
+
+
+def honest_or_empty(text):
+    return REPLY if "portal" in text else honest(text)
+
+
+def test_cancel_keeps_what_arrived_and_resumes_the_rest(make_standalone, until, five):
+    client = Slow(honest, stop_at=3)
+    page = make_standalone(client)
+    card = page.digest
+    card.set_document(five)
+    preview(page, until)
+    card.panel.send_button.click()
+    until(lambda: len(client.calls) == 3)
+    assert card.panel.status.text() == "2 de 5 partes prontas…"
+    card.panel.cancel_button.click()
+    until(lambda: card.result is not None)
+    assert "Cancelado" in card.panel.status.text() and "página 3" in card.panel.status.text()
+    assert card.output.toPlainText().count("## Página") == 2 and card.save_button.isEnabled()
+
+    client.stop_at = 0
+    preview(page, until)
+    assert "2 de 5 partes já chegaram" in card.panel.summary.text()
+    assert "3 pedidos" in card.panel.summary.text()
+    assert FACTS[0] not in card.panel.preview.toPlainText()
+    send(page, until)
+    assert len(client.calls) == 6 and card.result.complete
+    assert card.output.toPlainText().count("## Página") == 5
+
+
+class Slow(Scripted):
+    """Prende o pedido ``stop_at`` até ser cancelado."""
+
+    def __init__(self, answer, stop_at):
+        super().__init__(answer)
+        self.stop_at = stop_at
+
+    async def chat(self, messages, **options):
+        result = await super().chat(messages, **options)
+        if len(self.calls) == self.stop_at:
+            await asyncio.Event().wait()
+        return result
+
+
+def test_new_file_drops_everything(make_standalone, until, five, tmp_path):
+    client = Slow(honest, stop_at=2)
+    page = make_standalone(client)
+    open_file(page, until, write(tmp_path, pdf(*[lines(fact) for fact in FACTS])))
+    preview(page, until)
+    page.digest.panel.send_button.click()
+    until(lambda: len(client.calls) == 2)
+    page.set_file(write(tmp_path, make_pdf(), "outro.pdf"))
+    until(lambda: not page.reading.busy)
+    assert page.digest.result is None and page.digest.output.toPlainText() == ""
+    assert page.digest.document.source == "outro.pdf" and len(client.calls) == 2
+
+
+def test_blocks_local_link_before_anything(make_page, fake_deepseek):
     page = make_page()
-    page.apply_params({"url": "http://localhost/admin"})
-    page.summarize()
-    assert page.task is None and "bloqueados" in page.status.text()
+    page.apply_params({"url": "http://localhost/admin", "foco": "prazos"})
+    assert page.reading.task is None and page.digest.focus.text() == "prazos"
+    page.reading.read_button.click()
+    assert page.reading.task is None and "bloqueados" in page.reading.status.text()
     assert fake_deepseek.requests == []
 
 
-def test_page_without_key_or_source(make_page, fake_deepseek):
+def test_without_source_or_key(make_page, until, fake_deepseek, tmp_path):
     page = make_page(key="")
-    page.summarize()
-    assert "Escolha" in page.status.text()
-    page.url.setText("https://site.test")
-    page.summarize()
-    assert "chave" in page.status.text() and page.task is None
+    page.reading.read_button.click()
+    assert "Escolha" in page.reading.status.text()
+    page.digest.panel.run_button.click()
+    assert "Escolha e leia" in page.digest.panel.status.text()
+    open_file(page, until, write(tmp_path, make_pdf()))
+    page.digest.panel.run_button.click()
+    assert "chave" in page.digest.panel.status.text()
     assert fake_deepseek.requests == []
 
 
-@pytest.mark.parametrize(
-    "content,status,expected",
-    [(b"lixo", 200, "ler o PDF"), (make_pdf(), 401, "inválida"), (make_pdf(), 200, "JSON")],
-)
-def test_page_errors(loop, make_page, fake_deepseek, tmp_path, content, status, expected):
-    source = tmp_path / "a.pdf"
-    source.write_bytes(content)
+@pytest.mark.parametrize("status,expected", [(401, "inválida"), (200, "JSON")])
+def test_ai_errors(make_page, until, fake_deepseek, tmp_path, status, expected):
     page = make_page()
     fake_deepseek.status, fake_deepseek.reply = status, "não é json"
-    page.set_file(source)
-    page.summarize()
-    loop.run_until_complete(asyncio.wait([page.task]))
-    assert expected in page.status.text()
-    assert page.run_button.isEnabled() and page.ctx.app.trash.count_pending() == 0
+    open_file(page, until, write(tmp_path, make_pdf()))
+    preview(page, until)
+    send(page, until)
+    assert expected in page.digest.panel.status.text()
+    assert page.digest.output.toPlainText() == ""
+    assert page.ctx.app.trash.count_pending() == 0
+    assert len(fake_deepseek.requests) == 1
 
 
-def test_pypdf_is_imported_lazily():
-    code = f"import sys, {ui.__name__}; print('pypdf' in sys.modules)"
+def test_unreadable_file(make_page, until, tmp_path):
+    page = make_page()
+    open_file(page, until, write(tmp_path, b"lixo"))
+    assert "ler o PDF" in page.reading.status.text() and page.digest.document is None
+
+
+def test_libraries_are_imported_lazily():
+    code = (
+        f"import sys, {ui.__name__}; print([m for m in ('pypdf', 'pypdfium2') if m in sys.modules])"
+    )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
-    assert result.stdout.strip() == "False", result.stderr
+    assert result.stdout.strip() == "[]", result.stderr
 
 
-def test_page_outside_the_app(loop, qtbot, tmp_path):
-    source = tmp_path / "edital.pdf"
-    source.write_bytes(make_pdf())
-    page = ui.PdfSummaryPage(StandaloneContext("pdf_summary"))
-    qtbot.addWidget(page)
-    page.set_file(source)
-    page.summarize()
-    assert "Nenhuma IA configurada" in page.status.text() and page.task is None
+def test_page_outside_the_app(make_standalone, until, tmp_path):
+    source = write(tmp_path, make_pdf())
+    page = make_standalone()
+    open_file(page, until, source)
+    page.digest.panel.run_button.click()
+    assert "Nenhuma IA configurada" in page.digest.panel.status.text()
 
-    context = StandaloneContext("pdf_summary", ai=ChatOnly(), ai_model="outro")
-    page = ui.PdfSummaryPage(context)
-    qtbot.addWidget(page)
-    page.set_file(source)
-    page.summarize()
-    loop.run_until_complete(asyncio.wait([page.task]))
-    assert "# Edital de exemplo" in page.output.toPlainText()
-    assert context.ai.calls[0][1] == "outro" and page.save_button.isEnabled()
-    context.close()
+    page = make_standalone(ChatOnly())
+    open_file(page, until, source)
+    preview(page, until)
+    send(page, until)
+    assert "# Edital de exemplo" in page.digest.output.toPlainText()
+    assert page.ctx.ai.calls[0][1] == "deepseek-flash" and page.digest.save_button.isEnabled()

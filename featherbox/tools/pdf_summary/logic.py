@@ -170,7 +170,7 @@ def _decode(data: bytes, charset: str) -> str:
     return data.decode("cp1252", "replace")
 
 
-def _public_name(url: str) -> str:
+def public_name(url: str) -> str:
     """Endereço sem parâmetros, que podem conter tokens."""
     parts = urlsplit(url)
     return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
@@ -193,7 +193,7 @@ def extract_content(source: str, data: bytes, kind: str = "", charset: str = "")
 
 def extract_download(download: Download) -> Document:
     return extract_content(
-        _public_name(download.url), download.data, download.content_type, download.charset
+        public_name(download.url), download.data, download.content_type, download.charset
     )
 
 
