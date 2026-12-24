@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import time
 import tomllib
 from xml.parsers import expat
 
@@ -454,6 +455,18 @@ def test_xml_keeps_declared_namespaces():
     }
     assert same_xml(value)
     assert "campo" in body({"a": {"@xmlns:n": "", "b": "1"}})
+    sibling = {"r": {"a": {"@xmlns:n": "urn:n", "n:b": "1"}, "c": {"n:d": "1"}}}
+    assert notices(sibling, "xml") == {"nome-invalido": (False, 1, "r.c.n:d")}
+
+
+@pytest.mark.parametrize("fmt", ["json", "xml"])
+def test_long_keys_and_many_prefixes_do_not_stall(fmt):
+    start = time.perf_counter()
+    many = {f"@xmlns:n{index}": "urn:n" for index in range(5000)}
+    many |= {f"n{index}:a": {"b": BIG} for index in range(5000)}
+    assert text({"r": many}, fmt)
+    assert text({"k" * 1_000_000: {f"t{index}": BIG for index in range(5000)}}, fmt)
+    assert time.perf_counter() - start < 10  # o custo não pode crescer com o quadrado
 
 
 def test_xml_empty_and_nested_lists():

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -180,10 +181,14 @@ class _Adapter:
         return moment
 
     def note(self, code: str, message: str, loss: bool = False) -> None:
-        self.notices.append(Notice(loss, code, message, _path(self._path)))
+        self.notices.append(Notice(loss, code, message, self._place()))
+
+    def _place(self) -> str:
+        # Só o começo aparece; examinar uma chave de megabytes a cada aviso travaria a conversão.
+        return _path([part if isinstance(part, int) else part[:41] for part in self._path])
 
     def refuse(self, message: str) -> DataError:
-        place = _SURROGATE.sub("\ufffd", _path(self._path))
+        place = _SURROGATE.sub("\ufffd", self._place())
         return DataError(f"{message}: {place}" if place else message)
 
     def _check_depth(self) -> None:
@@ -594,15 +599,19 @@ def _declared(value: Value) -> frozenset[str]:
 class _XmlAdapter(_TextAdapter):
     """Segue a convenção do leitor: ``@nome`` é atributo, ``#text`` é texto, lista se repete."""
 
+    def __init__(self, options: WriteOptions) -> None:
+        super().__init__(options)
+        self._prefixes: Counter[str] = Counter()  # de namespace, declarados até este elemento
+
     def root(self, value: Value) -> Value:
         if isinstance(value, dict) and len(value) == 1:
             [(name, item)] = value.items()
-            if not isinstance(item, list) and self._is_name(name, _declared(item)):
+            if not isinstance(item, list) and self._is_name(name, item):
                 self._path.append(name)
-                return {name: self._element(item, frozenset(), False)}
+                return {name: self._element(item, False)}
         message = 'O XML precisa de um único elemento raiz: o conteúdo foi para o elemento "raiz"'
         self.note("elemento-raiz", message)
-        return {"raiz": self._element(value, frozenset(), False)}
+        return {"raiz": self._element(value, False)}
 
     def text(self, text: str) -> str:
         if _XML_ILLEGAL.search(text):
@@ -613,11 +622,14 @@ class _XmlAdapter(_TextAdapter):
         self.note("nulo-vazio", "Nulo virou vazio, igual a um texto vazio", loss=True)
         return ""
 
-    def _is_name(self, name: str, prefixes: frozenset[str]) -> bool:
+    def _is_name(self, name: str, item: Value = None) -> bool:
+        """Prefixo só vale se este elemento (``item``) ou um dos que o contêm o declarou."""
         prefix, colon, local = name.rpartition(":")
-        return _is_xml_name(local) and (not colon or prefix in prefixes)
+        if not _is_xml_name(local):
+            return False
+        return not colon or prefix in self._prefixes or prefix in _declared(item)
 
-    def _is_attribute(self, key: str, item: Value, prefixes: frozenset[str], own: Any) -> bool:
+    def _is_attribute(self, key: str, item: Value, own: frozenset[str]) -> bool:
         if not key.startswith("@") or isinstance(item, dict | list):
             return False
         name = key[1:]
@@ -625,11 +637,11 @@ class _XmlAdapter(_TextAdapter):
             return name[6:] in own
         if name == "xmlns":
             return isinstance(item, str) and item not in _XML_RESERVED
-        return self._is_name(name, prefixes | {"xml"})
+        if name.startswith("xml:"):
+            return _is_xml_name(name[4:])
+        return self._is_name(name)
 
-    def _element(
-        self, value: Value, prefixes: frozenset[str], preserve: bool, label: str | None = None
-    ) -> Value:
+    def _element(self, value: Value, preserve: bool, label: str | None = None) -> Value:
         """O elemento como o leitor o devolve. ``label``: nome original, que não cabe no XML."""
         result: dict[str, Value] = {} if label is None else {"@nome": label}
         is_list = isinstance(value, list)
@@ -648,7 +660,7 @@ class _XmlAdapter(_TextAdapter):
         if not value:
             return self._empty_object(result)
         own = _declared(value)
-        prefixes |= own
+        self._prefixes.update(own)
         if not isinstance(value.get("@xml:space", []), dict | list):
             preserve = value["@xml:space"] == "preserve"
         text = None
@@ -657,15 +669,19 @@ class _XmlAdapter(_TextAdapter):
         for key, item in value.items():
             if not is_list:  # o caminho dos avisos é o do dado original, sem o "item"
                 self._path.append(key)
-            if key not in result and self._is_attribute(key, item, prefixes, own):
+            if key not in result and self._is_attribute(key, item, own):
                 result[key] = self.scalar(item)
                 order.append(key)
             elif key == "#text" and not isinstance(item, dict | list):
                 text = self.scalar(item)
             else:
-                self._children(key, item, prefixes, preserve, children)
+                self._children(key, item, preserve, children)
             if not is_list:
                 self._path.pop()
+        for prefix in own:
+            self._prefixes[prefix] -= 1
+            if not self._prefixes[prefix]:
+                del self._prefixes[prefix]
         for name, items in children.items():
             result[name] = items[0][1] if len(items) == 1 else [item for _, item in items]
             order += dict.fromkeys(key for key, _ in items)
@@ -679,13 +695,12 @@ class _XmlAdapter(_TextAdapter):
         self,
         key: str,
         item: Value,
-        prefixes: frozenset[str],
         preserve: bool,
         children: dict[str, list[tuple[str, Value]]],
     ) -> None:
         items = item if isinstance(item, list) and item else [item]
         name, label = key, None
-        if not all(self._is_name(key, prefixes | _declared(each)) for each in items):
+        if not all(self._is_name(key, each) for each in items):
             message = 'Nome que o XML não aceita foi para o atributo "nome" de um elemento "campo"'
             self.note("nome-invalido", message)
             name, label = "campo", self.text(key)
@@ -698,7 +713,7 @@ class _XmlAdapter(_TextAdapter):
                 self._path.append(index)
             if isinstance(each, list) and (each or items is item):
                 self.note("lista-em-lista", 'Lista dentro de lista virou elementos "item"')
-            found.append((key, self._element(each, prefixes, preserve, label)))
+            found.append((key, self._element(each, preserve, label)))
             if items is item:
                 self._path.pop()
 
