@@ -10,7 +10,9 @@ import asyncio
 import importlib
 import io
 import json
+import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -19,15 +21,19 @@ import pytest
 from PIL import Image
 from PySide6.QtWidgets import QLabel
 
+from featherbox.core.context import ToolContext
 from featherbox.services.backup import BackupManager
 from featherbox.tools.interview_simulator import logic as interview
-from featherbox.tools.interview_simulator import microphone
+from featherbox.tools.interview_simulator import microphone, voice
 from featherbox.tools.ocr import logic as ocr
+from featherbox.tools.paleta_site import fetch
+from featherbox.tools.paleta_site import logic as colors
 from featherbox.tools.pdf_summary import digest_ui
 from featherbox.tools.pdf_summary.saving import DROP
 from featherbox.tools.renomear_lote.ui import RenamePage
 from featherbox_kit import cli_ai
 from featherbox_kit.ocr.layout import Item
+from featherbox_kit.transcription import model as whisper
 from tests.test_ia_fase6 import (
     BACKUP,
     CPF,
@@ -46,6 +52,7 @@ from tests.test_ia_fase6 import (
 )
 from tests.test_ia_fase6 import app as opened_app  # noqa: F401  (fixture)
 
+ROOT = Path(__file__).parents[1]
 # Um nome de arquivo do Windows não aceita dois-pontos.
 FILE_NAME = f"{MARK} {ORDER} CPF {CPF} token {TOKEN}.txt"
 
@@ -394,3 +401,154 @@ def test_the_command_line_also_waits_for_a_yes(monkeypatch, tmp_path, capsys, na
     err = capsys.readouterr().err
     assert all(message["content"] in err for message in request)
     assert_private(request)
+
+
+# -- microfone e arquivos ----------------------------------------------------------
+def test_the_microphone_only_opens_after_a_click(app, microphones, monkeypatch, tmp_path):
+    """Abrir, preencher, fazer a entrevista e restaurar não ligam nada; o clique liga."""
+    case = CASES["interview_simulator"]
+    app.ai.reply = case.reply
+    page, panel = app.preview(case)
+    app.send(page, panel)
+    page.answer.setPlainText("Uma resposta escrita.")
+    page.on_show()
+    BackupManager(app.services).restore(BACKUP.read_bytes(), PASSWORD)
+    app.settle()
+    assert microphones == [] and not page.voice.busy
+    monkeypatch.setattr(voice, "locate_model", lambda *a: tmp_path)
+    monkeypatch.setattr(whisper, "locate", lambda *a: (tmp_path, tmp_path))
+    monkeypatch.setattr(voice, "load_detector", lambda folder: object())
+    page.voice.speak()
+    app.settle()
+    assert len(microphones) == 1  # o substituto está mesmo no caminho
+
+
+@pytest.mark.parametrize("tool", ["image_batch", "paleta_site"])
+def test_these_tools_never_call_the_ai(app, monkeypatch, tool):
+    """Só esta tela recebe uma IA que falha ao ser tocada; o trabalho termina mesmo assim."""
+    touched = []
+
+    def refuse(self):
+        touched.append(self.tool_id)
+        raise AssertionError("a ferramenta procurou a IA")
+
+    page = app.window.open_tool(tool)
+    monkeypatch.setattr(ToolContext, "ai", property(refuse))
+    if tool == "image_batch":
+        picture = _entry(page) / "foto.png"
+        Image.new("RGB", (40, 20), "red").save(picture)
+        page.add_files([picture])
+        page.apply_params({"largura": 20, "formato": "jpg"})
+        page.process_all()
+    else:
+
+        async def styles(url):
+            return colors.analyze(["body{background:#fff} a{color:#123456}"])
+
+        monkeypatch.setattr(fetch, "extract", styles)
+        page.apply_params({"url": "exemplo.test"})
+        page.extract()
+    app.settle()
+    if tool == "image_batch":
+        assert page.save.artifact.name == "foto_editado.jpg"
+    else:
+        assert page.colors.rowCount() == 2
+    assert touched == [] and app.ai.requests == []
+
+
+# Outro processo, com o banco cifrado do app, morto no meio: os._exit não executa "finally".
+KILLED = """
+import os, sys
+from pathlib import Path
+from conftest import FakeProtector, make_env
+from featherbox.core.context import create_services
+from featherbox.tools.renomear_lote import apply, journal, moves, plan
+
+data, folder, point = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
+services = create_services(data, protector=FakeProtector(), env=make_env())
+book = journal.Journal(services.tool_context("renomear_lote").data)
+real, count = moves.move, 0
+
+def move(*args):
+    global count
+    real(*args)
+    count += 1
+    if count == point:
+        os._exit(9)
+
+moves.move = move
+items, _ = plan.collect([folder])
+names = {folder / a: b for a, b in (("a.txt", "b.txt"), ("b.txt", "c.txt"), ("c.txt", "a.txt"))}
+apply.rename(plan.build(items, names), book)
+"""
+
+
+def born(folder: Path) -> dict[str, str]:
+    """Nome atual e nome de nascença, pelo conteúdo."""
+    return {path.name: path.read_text("utf-8") for path in folder.iterdir()}
+
+
+@pytest.fixture
+def open_renamer(qtbot, make_services, tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+
+    def opened():
+        services = make_services("app")
+        page = RenamePage(services.tool_context("renomear_lote"))
+        qtbot.addWidget(page)
+        qtbot.waitUntil(lambda: page._worker.waiting == 0, timeout=20_000)
+        return services, page
+
+    return opened
+
+
+@pytest.mark.parametrize("point", [1, 3, 5])
+def test_a_rename_killed_halfway_is_undone_after_reopening(open_renamer, qtbot, tmp_path, point):
+    folder = tmp_path / "Pasta de ação"
+    folder.mkdir()
+    before = {name: name for name in ("a.txt", "b.txt", "c.txt")}
+    for name in before:
+        (folder / name).write_text(name, "utf-8")
+    done = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", KILLED, tmp_path / "app", folder, str(point)],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        capture_output=True,
+        timeout=60,
+    )
+    assert done.returncode == 9, done.stderr.decode("utf-8", "replace")
+    assert born(folder) != before
+    halfway = born(folder)
+    services, page = open_renamer()
+    assert born(folder) == halfway  # nada é recuperado sozinho
+    assert not page.pending_card.isHidden() and page.pending is not None
+    page.pending_undo.click()
+    qtbot.waitUntil(lambda: page._worker.waiting == 0, timeout=20_000)
+    assert born(folder) == before and page.pending_card.isHidden()
+    page.shutdown()
+    services.shutdown()
+    stored = b"".join(p.read_bytes() for p in (tmp_path / "app").rglob("*") if p.is_file())
+    for encoding in ("utf-8", "utf-16-le"):  # os nomes ficam cifrados no banco
+        assert "Pasta de ação".encode(encoding) not in stored
+
+
+def test_a_finished_rename_is_undone_after_reopening(open_renamer, qtbot, tmp_path):
+    folder = tmp_path / "fotos"
+    folder.mkdir()
+    (folder / "a.txt").write_text("a.txt", "utf-8")
+    services, page = open_renamer()
+    page.add_paths([folder])
+    qtbot.waitUntil(lambda: page._worker.waiting == 0, timeout=20_000)
+    page.prefix.setText("novo ")
+    page.fill_with_rules()
+    qtbot.waitUntil(lambda: page._worker.waiting == 0, timeout=20_000)
+    page.rename()
+    qtbot.waitUntil(lambda: page._worker.waiting == 0, timeout=20_000)
+    assert born(folder) == {"novo a.txt": "a.txt"}
+    page.shutdown()
+    services.shutdown()
+    _, page = open_renamer()
+    assert born(folder) == {"novo a.txt": "a.txt"}
+    page.undo(page.last)
+    qtbot.waitUntil(lambda: page._worker.waiting == 0, timeout=20_000)
+    assert born(folder) == {"a.txt": "a.txt"}
