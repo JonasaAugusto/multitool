@@ -3,10 +3,14 @@
 import hashlib
 import os
 import subprocess
+import threading
+import time
+from array import array
 
 import pytest
 
 from featherbox_kit import media
+from featherbox_kit.files import saving_to
 
 from .. import logic
 
@@ -203,3 +207,179 @@ def test_ass_and_ssa(video, subtitle, shot, keep):
 def test_preview_after_the_end(video, subtitle, work):
     with pytest.raises(logic.BurnError, match="Não há imagem"):
         logic.preview(video, subtitle(), logic.Style(), 60, work, tools=TOOLS)
+
+
+# -- queima -------------------------------------------------------------------
+@pytest.fixture
+def burn(tmp_path, work):
+    def make_output(video, subtitle, name="saida.mp4", *, cancel=None, status=None, **style):
+        output = tmp_path / name
+        with saving_to(output) as partial:
+            result = logic.burn(
+                video,
+                subtitle,
+                logic.Style(**style),
+                partial,
+                work,
+                quality="baixa",
+                tools=TOOLS,
+                status=status,
+                cancel=cancel,
+            )
+        return output, result
+
+    return make_output
+
+
+def at(path, seconds):
+    return pixels(path, "-ss", seconds)
+
+
+def test_burn_with_hard_names(video, subtitle, burn):
+    status = logic.Status()
+    output, result = burn(video, subtitle(), f"saída {HARD}.mp4", status=status)
+    assert result.notes == () and abs(result.duration - 3) < 0.1 and status.fraction == 1
+    assert letters(at(output, 0.5)) is None and letters(at(output, 2.2)) is None
+    assert letters(at(output, 1.5))[2] > 0.8
+    info = media.probe(TOOLS, output)
+    assert [s.codec for s in info.streams] == ["h264", "aac"] and info.video.pix_fmt == "yuv420p"
+    data = output.read_bytes()
+    assert data.index(b"moov") < data.index(b"mdat")
+
+
+@pytest.mark.parametrize("turn, name", [(90, "a.mp4"), (270, "b.mkv")])
+def test_phone_rotation(tmp_path, subtitle, burn, shot, turn, name):
+    lying = make(tmp_path / "deitado.mp4", sound=())
+    phone = tmp_path / "celular.mp4"
+    ffmpeg("-display_rotation", turn, "-i", lying, "-c", "copy", phone)
+    line = subtitle(SRT.replace(PHRASE, f"{PHRASE} e uma frase longa, que não cabe numa linha"))
+    output, _ = burn(phone, line, name)
+    shown = media.probe(TOOLS, output).video
+    assert (shown.width, shown.height, shown.rotation) == (HEIGHT, WIDTH, 0)
+    for image in (at(output, 1.5), shot(phone, line)[0]):
+        assert image[:2] == (HEIGHT, WIDTH)
+        left, right, top, bottom = letters(image)
+        assert left > 0.04 and right < 0.96 and top > 0.8 and 0.9 < bottom < 0.98
+
+
+def test_odd_size_and_late_line(tmp_path, subtitle, burn):
+    odd = tmp_path / "impar.mkv"
+    ffmpeg("-f", "lavfi", "-i", "color=c=gray:s=321x241:d=3", "-c:v", "ffv1", odd)
+    late = f"{SRT}\n2\n00:00:59,000 --> 00:01:00,000\nTarde\n"
+    output, result = burn(odd, subtitle(late))
+    assert media.probe(TOOLS, output).video.width == 320 and abs(result.duration - 3) < 0.1
+    assert result.notes == ("Falas que começam depois do fim do vídeo não aparecem: 1.",)
+
+
+@pytest.mark.parametrize(
+    "source, target, codec, expected",
+    [
+        ("a.mkv", "b.mp4", "flac", "aac"),
+        ("a.mkv", "b.mkv", "flac", "flac"),
+        ("a.mkv", "b.mp4", "libmp3lame", "mp3"),
+        ("a.avi", "b.mkv", "pcm_s16le", "pcm_s16le"),
+        ("a.ts", "b.mp4", "aac", "aac"),
+    ],
+)
+def test_sound_is_copied_when_possible(tmp_path, subtitle, burn, source, target, codec, expected):
+    video = make(tmp_path / source, sound=("-c:a", codec))
+    output, result = burn(video, subtitle(), target)
+    assert [s.codec for s in media.probe(TOOLS, output).audios] == [expected]
+    assert bool(result.notes) == (codec == "flac" and expected == "aac")
+    assert letters(at(output, 1.5)) and not letters(at(output, 0.8))
+
+
+def flash_and_beep(path) -> tuple[float, float]:
+    """Instantes em que a imagem clareia e em que o tom começa.
+
+    As duas faixas são lidas nas duas vezes: em TS, o ffmpeg conta o tempo só das que usa.
+    """
+    text = ffmpeg("-i", path, "-map", "0:v:0", "-vf",
+                  "signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-",
+                  "-f", "null", "-", "-map", "0:a:0", "-f", "null", "-").decode()  # fmt: skip
+    flash = None
+    for line in text.splitlines():
+        if line.startswith("frame:"):
+            now = float(line.rpartition("pts_time:")[2])
+        elif flash is None and float(line.partition("=")[2]) > 150:
+            flash = now
+    raw = ffmpeg("-i", path, "-map", "0:a:0", "-af", "aresample=async=1:first_pts=0",
+                 "-ac", "1", "-ar", "8000", "-f", "s16le", "-",
+                 "-map", "0:v:0", "-c", "copy", "-f", "null", "-")  # fmt: skip
+    beep = next(n for n, value in enumerate(array("h", raw)) if abs(value) > 1500) / 8000
+    return flash, beep
+
+
+@pytest.mark.parametrize(
+    "source, target",
+    [("a.mp4", "b.mp4"), ("a.mp4", "b.mkv"), ("a.mkv", "b.mp4"), ("a.ts", "b.mp4")],
+)
+def test_sound_stays_in_sync(tmp_path, subtitle, burn, source, target):
+    """O som começa 0,4 s depois da imagem; o clarão e o tom são em 2 s."""
+    video = tmp_path / source
+    tone = "aevalsrc='if(gte(t,1.6),sin(2764*t)/2,0)':s=48000:d=2.6"
+    ffmpeg("-f", "lavfi", "-i", "color=c=gray:s=160x90:r=30000/1001:d=3",
+           "-itsoffset", "0.4", "-f", "lavfi", "-i", tone,
+           "-vf", "drawbox=c=white:t=fill:enable='gte(t,2)'", *X264, "-bf", "2", "-c:a", "aac",
+           video)  # fmt: skip
+    output, _ = burn(video, subtitle(), target)
+    before, after = flash_and_beep(video), flash_and_beep(output)
+    assert abs(before[0] - before[1]) < 0.06
+    assert abs((after[0] - after[1]) - (before[0] - before[1])) < 0.01
+
+
+def test_other_tracks(tmp_path, subtitle, burn):
+    text = tmp_path / "dentro.srt"
+    text.write_text(SRT, encoding="utf-8")
+    video = tmp_path / "faixas.mkv"
+    sound = ["-f", "lavfi", "-i", "sine=d=3"]
+    ffmpeg("-f", "lavfi", "-i", "color=c=gray:s=320x180:d=3", *sound, *sound, "-i", text,
+           "-map", 0, "-map", 1, "-map", 2, "-map", 3, *X264, "-c:a:0", "aac", "-c:a:1", "flac",
+           "-c:s", "srt", video)  # fmt: skip
+    output, result = burn(video, subtitle())
+    assert [s.codec for s in media.probe(TOOLS, output).streams] == ["h264", "aac", "aac"]
+    assert len(result.notes) == 2 and "faixa separada" in result.notes[1]
+
+
+def test_cancel_leaves_nothing(tmp_path, subtitle, burn, work):
+    video = make(tmp_path / "longo.mp4", size="1280x720", seconds=30, sound=())
+    before, status, cancel = digest(video), logic.Status(), threading.Event()
+    seen = []
+
+    def watch():
+        while not status.fraction and time.monotonic() < limit:
+            time.sleep(0.01)
+        seen.append(status.fraction)
+        cancel.set()
+
+    limit = time.monotonic() + 30
+    watcher = threading.Thread(target=watch)
+    watcher.start()
+    with pytest.raises(logic.Cancelled):
+        burn(video, subtitle(), status=status, cancel=cancel)
+    watcher.join()
+    assert 0 < seen[0] < 1 and digest(video) == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
+        [work.name, "longo.mp4", f"{HARD}.srt"]
+    )
+    video.unlink()  # no Windows, falharia com o ffmpeg ainda aberto
+
+
+def test_refused_outputs(tmp_path, video, subtitle, work):
+    for target, options, reason in (
+        (video, {}, "nunca é alterado"),
+        (tmp_path / "a.avi", {}, ".mp4 ou .mkv"),
+        (tmp_path / "a.mp4", {"quality": "ótima"}, "qualidade"),
+    ):
+        with pytest.raises(logic.BurnError, match=reason):
+            logic.burn(video, subtitle(), logic.Style(), target, work, tools=TOOLS, **options)
+
+
+def test_not_a_video(tmp_path, subtitle, work):
+    song = tmp_path / "som.m4a"
+    ffmpeg("-f", "lavfi", "-i", "sine=d=1", song)
+    fake = tmp_path / "lista.mp4"
+    fake.write_text("ffconcat version 1.0\nfile som.m4a\n")
+    for path in (song, fake, tmp_path / "nada.mp4"):
+        with pytest.raises(logic.BurnError):
+            logic.burn(path, subtitle(), logic.Style(), tmp_path / "a.mp4", work, tools=TOOLS)

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from featherbox_kit import media
+from featherbox_kit.files import same_file
 
 from . import subtitles
 from .subtitles import Subtitle
@@ -26,6 +27,16 @@ PREVIEW_SIDE = 1280
 _FONT_FILE = Path(__file__).with_name("fontes") / "NotoSans-Regular.ttf"
 _BURN = "subtitles=filename=legenda.ass:fontsdir=fontes"
 _EVEN = "scale=trunc(iw/2)*2:trunc(ih/2)*2"  # o yuv420p não aceita lado ímpar
+QUALITIES = {"alta": "18", "media": "21", "baixa": "25"}  # crf do x264
+OUTPUTS = {".mp4": ("-movflags", "+faststart", "-f", "mp4"), ".mkv": ("-f", "matroska")}
+_MP4_SOUND = ("aac", "mp3", "ac3", "eac3")
+_COPIED = {  # som que cada formato guarda sem converter
+    ".mp4": _MP4_SOUND,
+    ".mkv": (
+        *(*_MP4_SOUND, "opus", "vorbis", "flac", "alac", "mp2", "dts", "truehd"),
+        *("pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le"),
+    ),
+}
 _MAX_FONT_NOTES = 5
 _FONT_LINE = re.compile(r"\] fontselect: \((.*), (\d+), (\d+)\) -> ([^,]+),")
 _GLYPH_LINE = re.compile(r"\] Glyph 0x([0-9A-Fa-f]+) not found, selecting one more font")
@@ -200,3 +211,105 @@ def preview(
     if not any(start <= seconds + 0.001 < end for start, end in subtitle.cues):
         notes.append("Não há fala neste instante.")
     return data, tuple(notes)
+
+
+# -- queima -------------------------------------------------------------------
+@dataclass
+class Status:
+    stage: str = ""
+    fraction: float = 0.0
+
+
+@dataclass(frozen=True)
+class Result:
+    path: Path
+    duration: float
+    notes: tuple[str, ...]
+
+
+def burn(
+    video: Path,
+    subtitle: Subtitle,
+    style: Style,
+    partial: Path,
+    folder: Path,
+    *,
+    quality: str = "alta",
+    tools: media.Tools | None = None,
+    status: Status | None = None,
+    cancel: threading.Event | None = None,
+) -> Result:
+    """Grava em ``partial``, .mp4 ou .mkv, o vídeo com a legenda desenhada na imagem.
+
+    ``partial`` deve vir de ``files.saving_to``: em erro ele pode ter conteúdo que não presta.
+    ``folder`` é uma pasta temporária de quem chama. ``tools`` vem de ``check_support``.
+    """
+    partial, status = Path(partial), status or Status()
+    suffix = partial.suffix.lower()
+    if suffix not in OUTPUTS:
+        raise BurnError("O resultado precisa ser .mp4 ou .mkv.")
+    if quality not in QUALITIES:
+        raise BurnError("A qualidade precisa ser alta, media ou baixa.")
+    if same_file(partial, video):
+        raise BurnError("O arquivo original nunca é alterado. Escolha outro destino.")
+
+    def progress(fraction: float) -> None:
+        status.fraction = fraction
+
+    status.stage, status.fraction = "Preparando", 0.0
+    with _readable_errors():
+        tools = tools or check_support()
+        info = _video(tools, video, cancel)
+        media.check_space(partial.parent, info.size * 2)  # recodificado, pode ficar maior
+        sound, notes = _sound(info, suffix)
+        with _workspace(folder, info, subtitle, style) as work:
+            status.stage = "Gravando a legenda"
+            log = media.run(
+                tools,
+                [
+                    *media.input_arguments(info.path),
+                    *("-map", "0:V:0", *sound, "-vf", f"{_EVEN},{_BURN}"),
+                    *("-c:v", "libx264", "-preset", "medium", "-crf", QUALITIES[quality]),
+                    *("-pix_fmt", "yuv420p", *OUTPUTS[suffix], str(partial.resolve())),
+                ],
+                total=info.duration,
+                on_progress=progress,
+                cancel=cancel,
+                cwd=work,
+                verbose=True,
+            )
+        result = media.probe(tools, partial, cancel)
+    if result.video is None:
+        raise BurnError("O ffmpeg não gravou a imagem; nada foi salvo.")
+    if result.duration < info.duration - 1:
+        notes.append("O resultado ficou mais curto que o original, que pode estar danificado.")
+    late = sum(start >= info.duration for start, _ in subtitle.cues)
+    if late:
+        notes.append(f"Falas que começam depois do fim do vídeo não aparecem: {late}.")
+    return Result(partial, result.duration, (*subtitle.notes, *_font_notes(log), *notes))
+
+
+def _sound(info: media.Info, suffix: str) -> tuple[list[str], list[str]]:
+    """Faixas de som, copiadas sem perda quando o formato aceita, e os avisos da conversão."""
+    options: list[str] = []
+    notes: list[str] = []
+    kept = converted = 0
+    for stream in info.audios:
+        if stream.codec in ("", "unknown", "none"):
+            continue  # o ffmpeg não sabe ler esta faixa, como o som espacial de alguns celulares
+        options += ["-map", f"0:{stream.index}"]
+        if stream.codec in _COPIED[suffix]:
+            options += [f"-c:a:{kept}", "copy"]
+        else:
+            options += [f"-c:a:{kept}", "aac", f"-b:a:{kept}", "192k"]
+            converted += 1
+        kept += 1
+    if converted:
+        notes.append(f"O som foi convertido para AAC, porque o {suffix} não aceita o original.")
+    if kept < len(info.audios):
+        notes.append("Uma faixa de som em formato desconhecido ficou de fora.")
+    if any(stream.kind == "subtitle" for stream in info.streams):
+        notes.append("As legendas que já vinham no vídeo, em faixa separada, ficaram de fora.")
+    if info.video and info.video.hdr:
+        notes.append("O vídeo é HDR: as cores mudam no resultado.")
+    return options, notes
