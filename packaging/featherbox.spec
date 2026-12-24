@@ -116,6 +116,8 @@ UNUSED = (
     "rapidocr/inference_engine/",
     # Classificador de linhas invertidas: o OCR roda com ele desligado.
     "ch_ppocr_mobile_v2.0_cls",
+    # Compilados soltos entre os dados de um pacote: levariam o caminho da pasta de quem gera.
+    "__pycache__/",
     # Runtime C universal: já faz parte do Windows 10 e 11.
     "api-ms-win-",
     "ucrtbase.dll",
