@@ -7,7 +7,7 @@ entry = "ui:PingPage"
 service = "service:PingService"
 tray_toggle = "Ping"
 order = 20
-keywords = ["ping", "uptime", "api", "servidor", "http", "acordar", "cold start", "status"]
+keywords = ["ping", "uptime", "api", "servidor", "http", "acordar", "cold start", "status", "não deixar parar", "fora do ar", "caiu"]
 output_types = ["texto"]
 
 [params]
