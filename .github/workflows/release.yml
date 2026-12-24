@@ -1,0 +1,162 @@
+# Publica uma versão: Actions > Publicar versão > Run workflow, na main. Passo a passo e o que fazer
+# quando algo dá errado: docs/PUBLICAR.md.
+#
+# São dois trabalhos porque montar roda código de dezenas de pacotes: ele não recebe segredo nem pode
+# gravar no repositório. A chave que assina só existe no segundo, num único passo.
+name: Publicar versão
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag da versão, como v0.3.0. Precisa ser a versão do código."
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: publicar
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag }}
+
+jobs:
+  montar:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read # para conferir se a CI deste commit passou
+    outputs:
+      sha256: ${{ steps.instalador.outputs.sha256 }}
+      installed_size: ${{ steps.instalador.outputs.installed_size }}
+    steps:
+      # Ações fixadas por commit (cadeia de suprimentos).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Conferir branch, versão, chaves, notas, CI e releases
+        run: python scripts/publicar.py antes
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Conferir o espaço em disco
+        run: |
+          # Compila-se num disco e instala-se no outro, onde também fica a pasta temporária.
+          foreach ($drive in @((Get-Location).Drive.Name, $env:SystemDrive[0]) | Select-Object -Unique) {
+            $free = (Get-PSDrive $drive).Free / 1GB
+            "Livres em ${drive}: {0:N1} GB" -f $free
+            if ($free -lt 6) { throw "São precisos 6 GB livres em cada disco." }
+          }
+      - name: Baixar o código-fonte das bibliotecas LGPL
+        run: python scripts/fontes.py baixar --pasta saida
+      - name: Instalar dependências travadas
+        run: python -m pip install --require-hashes -r requirements-dev.txt
+      - name: Montar o programa e rodar o autoteste
+        run: |
+          .\scripts\build.ps1 -Python (Get-Command python).Source
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/fontes.py pacote dist/Featherbox
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Gerar o instalador
+        id: instalador
+        run: |
+          $ErrorActionPreference = "Stop"
+          $output = powershell -NoProfile -ExecutionPolicy Bypass -File scripts\instalador.ps1 -Pacote dist\Featherbox -Saida saida
+          if ($LASTEXITCODE) { $output; exit $LASTEXITCODE }
+          $output
+          $measures = @($output)[-1] | ConvertFrom-Json
+          "sha256=$($measures.sha256)" >> $env:GITHUB_OUTPUT
+          "installed_size=$($measures.installed_size)" >> $env:GITHUB_OUTPUT
+      # A forma que as pessoas recebem, numa máquina descartável: instala, confere, instala por
+      # cima e desinstala, com dados inventados que não podem mudar.
+      - name: Provar o instalador
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setup = (Resolve-Path saida\Featherbox-Setup.exe).Path
+          $root = "$env:LOCALAPPDATA\Programs\Featherbox"
+          $data = "$env:LOCALAPPDATA\Featherbox"
+          $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Featherbox"
+          function Invoke-Program([string]$file, [string[]]$arguments) {
+            $process = Start-Process -FilePath $file -ArgumentList $arguments -PassThru -Wait
+            if ($process.ExitCode) { throw "$(Split-Path $file -Leaf) saiu com $($process.ExitCode)." }
+          }
+          function Get-DataState {
+            (Get-ChildItem $data -Recurse -File | Get-FileHash | ForEach-Object { "$($_.Path) $($_.Hash)" }) -join "`n"
+          }
+          New-Item -ItemType Directory -Force "$data\blobs" | Out-Null
+          Set-Content "$data\featherbox.duckdb" "dados inventados"
+          Set-Content "$data\blobs\ação.txt" "mais dados inventados"
+          $before = Get-DataState
+          $version = $env:RELEASE_TAG.Substring(1)
+          foreach ($time in 1, 2) {
+            Invoke-Program $setup "/S"
+            Invoke-Program "$root\app\Featherbox.exe" "--conferir-instalacao"
+            if ((Get-Content "$root\instalado.json" -Raw | ConvertFrom-Json).version -ne $version) { throw "Versão instalada errada." }
+            if ((Get-ItemProperty $key).DisplayVersion -ne $version) { throw "Registro de desinstalação errado." }
+          }
+          Invoke-Program "$root\Desinstalar.exe" "/S"
+          $end = (Get-Date).AddSeconds(60)
+          while ((Test-Path $root) -and (Get-Date) -lt $end) { Start-Sleep 1 }
+          if ((Test-Path $root) -or (Test-Path $key)) { throw "A desinstalação deixou restos." }
+          if ((Get-DataState) -ne $before) { throw "Os dados mudaram." }
+          "Instalação, atualização por cima e desinstalação conferidas."
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: versao
+          path: saida/*
+          if-no-files-found: error
+          compression-level: 0 # já está comprimido
+          retention-days: 3
+
+  publicar:
+    needs: montar
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release # guarda a chave e só aceita a main
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: versao
+          path: versao
+      - name: Conferir o que veio do outro trabalho
+        run: |
+          echo "$SHA256  versao/Featherbox-Setup.exe" | sha256sum --check --strict
+          python scripts/fontes.py conferir --pasta versao
+        env:
+          SHA256: ${{ needs.montar.outputs.sha256 }}
+      - name: Instalar só o que a assinatura usa
+        run: |
+          python scripts/publicar.py requisitos --saida "$RUNNER_TEMP/assinatura.txt"
+          python -m pip install --require-hashes --no-deps --only-binary :all: -r "$RUNNER_TEMP/assinatura.txt"
+      - name: Escrever a página e o resumo
+        run: python scripts/publicar.py textos --instalador versao/Featherbox-Setup.exe --saida "$RUNNER_TEMP/textos"
+      # O único passo que vê a chave. Ela não é gravada nem mostrada, e aqui não há token do GitHub.
+      - name: Assinar
+        run: |
+          python scripts/assinar.py latest --instalador versao/Featherbox-Setup.exe --versao "${RELEASE_TAG#v}" \
+            --notas "$RUNNER_TEMP/textos/resumo.txt" --tamanho-instalado "$INSTALLED_SIZE" --saida versao/latest.json
+        env:
+          FEATHERBOX_SIGNING_KEY: ${{ secrets.FEATHERBOX_SIGNING_KEY }}
+          INSTALLED_SIZE: ${{ needs.montar.outputs.installed_size }}
+      - name: Conferir a assinatura com as chaves do código
+        run: python scripts/assinar.py conferir --latest versao/latest.json --instalador versao/Featherbox-Setup.exe
+      - name: Enviar como rascunho, conferir e publicar
+        run: python scripts/publicar.py publicar --pasta versao --pagina "$RUNNER_TEMP/textos/pagina.md"
+        env:
+          GH_TOKEN: ${{ github.token }}
