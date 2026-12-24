@@ -524,3 +524,99 @@ def test_short_word_swapped_waits(original, returned):
 def test_name_at_the_start_still_waits(original, returned):
     result = fix(original, returned)
     assert result.text == original and "nome" in kinds(result)
+
+
+# --- máscara ---
+
+CPF, EMAIL = "529.982.247-25", "ana@exemplo.test"
+SECRET = "Xk9" + "#pq" + "72Lm"  # partida para não parecer uma senha real a um varredor
+PRIVATE = f"Nos vamos a reunião.\nCPF {CPF} e e-mail {EMAIL}.\nsenha: {SECRET}\nObrigado."
+
+
+def reply_to(request, change):
+    """Resposta da IA feita a partir do texto mascarado, que é o que ela recebe."""
+    return logic.parse({"texto_corrigido": change(request.outgoing.text)}, request)
+
+
+def marker(request, kind):
+    return re.search(rf"\[\[{kind}-\w+-\d+\]\]", request.outgoing.text)[0]
+
+
+def test_private_data_stays_here_and_comes_back():
+    request = logic.prepare(PRIVATE, f"resposta para {EMAIL}")
+    sent = json.dumps(request.messages, ensure_ascii=False)
+    assert not any(value in sent for value in (CPF, EMAIL, SECRET))
+    result = reply_to(request, lambda text: text.replace("Nos vamos a", "Nós vamos à"))
+    assert result.text == PRIVATE.replace("Nos vamos a", "Nós vamos à")
+    assert not result.alerts and "[[" not in result.full_text
+    assert request.goal.text in sent and request.outgoing.text in sent
+
+
+def test_personal_data_can_be_released_but_not_secrets():
+    sent = logic.prepare(PRIVATE, personal=False).messages[1]["content"]
+    assert CPF in sent and EMAIL in sent and SECRET not in sent
+
+
+@pytest.mark.parametrize("kind,value", [("CPF", CPF), ("EMAIL", EMAIL), ("SENHA", SECRET)])
+def test_erased_marker_waits(kind, value):
+    request = logic.prepare(PRIVATE)
+    result = reply_to(request, lambda text: text.replace(marker(request, kind), ""))
+    assert value in result.text and value not in result.full_text
+    assert value in message(result, "removido")
+    assert any(value in change.before and "apaga" in change.risk for change in result.changes)
+
+
+@pytest.mark.parametrize("position", range(3))
+def test_invented_marker_is_discarded(position):
+    request = logic.prepare("Um texto - com [sinais].\nOutra linha")
+    nonce = request.outgoing._nonce
+    fake = (f"[[CPF-{nonce}-7]]", f"CPF-{nonce}-1", "[[CPF-abcd1-9]]")[position]
+    result = reply_to(request, lambda text: text.replace(" com", f" {fake} com") + "s")
+    assert result.text == "Um texto - com [sinais].\nOutra linhas"
+    assert result.full_text == result.text and "mantido" in message(result, "marcador")
+
+
+def test_altered_marker_keeps_the_value():
+    request = logic.prepare(PRIVATE)
+    mark = marker(request, "CPF")
+    result = reply_to(request, lambda text: text.replace(mark, mark.strip("[]").lower()))
+    assert result.text == PRIVATE and kinds(result) == {"marcador"}
+
+
+def test_moved_marker_waits():
+    request = logic.prepare(PRIVATE)
+    one, two = marker(request, "CPF"), marker(request, "EMAIL")
+    swap = {one: two, two: one}
+    result = reply_to(
+        request, lambda t: re.sub(r"\[\[(?:CPF|EMAIL).*?\]\]", lambda m: swap[m[0]], t)
+    )
+    assert result.text == PRIVATE and result.alerts
+
+
+def test_marker_typed_by_the_user_is_text():
+    text = "Use [[CPF-ab12-1]] no modelo"
+    assert reply_to(logic.prepare(text), str).text == text
+
+
+def test_reasons_and_notes_get_the_values_back():
+    request = logic.prepare(PRIVATE)
+    note = f"Confirme {marker(request, 'EMAIL')}."
+    data = {"texto_corrigido": request.outgoing.text, "observacoes": [note]}
+    assert logic.parse(data, request).notes == (f"Confirme {EMAIL}.",)
+
+
+def test_preview_is_what_the_client_receives():
+    client = ChatOnly(json.dumps({"texto_corrigido": "x"}), Usage(3, 2, 5))
+    request = logic.prepare(PRIVATE, f"resposta para {EMAIL}")
+    shown = logic.preview(request)
+    asyncio.run(logic.correct(client, None, request))
+    system, user = client.calls[0][0]
+    assert (shown.instructions, shown.text) == (system["content"], user["content"])
+    assert shown.masked == {"EMAIL": 2, "CPF": 1, "SENHA": 1} and shown.requests == 1
+
+
+def test_refused_reply_still_reports_the_usage():
+    client = ChatOnly('{"texto_corrigido": " "}', Usage(3, 2, 5))
+    with pytest.raises(logic.ResponseError) as failure:
+        asyncio.run(logic.correct(client, None, logic.prepare("x")))
+    assert failure.value.usage == Usage(3, 2, 5)

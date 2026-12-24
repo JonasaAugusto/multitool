@@ -6,14 +6,16 @@ import re
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import Any
 
 from featherbox_kit import textdiff
-from featherbox_kit.ai import AIClient, AIError, Usage, ask_json
+from featherbox_kit.ai import AIClient, AIResponseError, ChatResult, Usage, ask_json
+from featherbox_kit.outgoing import Outgoing, Sending, personal_spans, protect, sending
 from featherbox_kit.prompts import Isolation, as_text, as_texts
+from featherbox_kit.sensitive import secret_spans
 
 MAX_CHARS = 12_000
 MAX_GOAL_CHARS = 300
@@ -37,6 +39,8 @@ Corrija ortografia, acentuação, pontuação, concordância, regência e crase,
 objetivo. Preserve sentido, voz, idioma, quebras de linha e formatação (Markdown, blocos de
 código, comandos, links e nomes próprios). Não acrescente informações. Apagar conteúdo não é
 correção: devolva o texto inteiro, com todos os parágrafos, números e negações, na mesma ordem.
+Trechos como [[EMAIL-0a1b-1]] são marcadores no lugar de dados que ficaram ocultos: devolva cada um
+exatamente igual e no mesmo lugar, e não crie outros.
 A lista "alteracoes" serve só para dizer o motivo de cada correção feita no texto.
 Responda somente com um objeto JSON neste formato:
 {{"texto_corrigido": "texto completo",
@@ -48,15 +52,17 @@ class InputError(ValueError):
     pass
 
 
-class ResponseError(AIError):
+class ResponseError(AIResponseError):
     pass
 
 
 @dataclass(frozen=True)
 class Request:
-    original: str
+    original: str  # o texto do usuário, sem máscara
     nonce: str
-    messages: list[dict[str, str]]
+    messages: list[dict[str, str]]  # o que sai do computador, já mascarado
+    outgoing: Outgoing  # o texto mascarado e a volta dos marcadores
+    goal: Outgoing
 
 
 @dataclass(frozen=True)
@@ -98,9 +104,11 @@ class Correction:
     notes: tuple[str, ...]
     modified: bool  # a IA devolveu algo diferente do original
     usage: Usage = Usage()
+    model: str = ""  # o que respondeu, para calcular o custo
 
 
-def prepare(text: str, goal: str = "") -> Request:
+def prepare(text: str, goal: str = "", *, personal: bool = True) -> Request:
+    """Monta o pedido. ``personal=False`` envia os dados pessoais; segredos são sempre ocultos."""
     text = text.strip("\n").rstrip()
     if not text.strip():
         raise InputError("Cole o texto que você quer corrigir.")
@@ -111,15 +119,28 @@ def prepare(text: str, goal: str = "") -> Request:
     goal = " ".join(goal.split())
     if len(goal) > MAX_GOAL_CHARS:
         raise InputError(f"Descreva o objetivo em até {MAX_GOAL_CHARS} caracteres.")
+    outgoing, hidden_goal = protect(text, personal=personal), _protect_goal(goal, personal)
     isolation = Isolation()
-    user = isolation.wrap("texto", text)
+    user = isolation.wrap("texto", outgoing.text)
     if goal:
-        user = f"{isolation.wrap('objetivo', goal)}\n{user}"
+        user = f"{isolation.wrap('objetivo', hidden_goal.text)}\n{user}"
     messages = [
         {"role": "system", "content": _SYSTEM.format(nonce=isolation.nonce)},
         {"role": "user", "content": user},
     ]
-    return Request(text, isolation.nonce, messages)
+    return Request(text, isolation.nonce, messages, outgoing, hidden_goal)
+
+
+def _protect_goal(goal: str, personal: bool) -> Outgoing:
+    """O objetivo quase nunca tem o que ocultar; sem isso, não precisa de código de marcador."""
+    if secret_spans(goal) or (personal and personal_spans(goal)):
+        return protect(goal, personal=personal)
+    return Outgoing(goal, {})
+
+
+def preview(request: Request) -> Sending:
+    """O que ``correct`` vai enviar, a partir das mesmas mensagens."""
+    return sending([request.messages], [request.goal, request.outgoing])
 
 
 def parse(data: Any, request: Request) -> Correction:
@@ -131,18 +152,29 @@ def parse(data: Any, request: Request) -> Correction:
     full = Isolation(request.nonce).strip(full).strip("\n").rstrip()
     if not full.strip():
         raise ResponseError("O texto corrigido veio vazio. Tente de novo.")
+    full, hole, unknown = _hide_unknown(full, request)
+    full = request.outgoing.restore(full)  # antes de comparar: a diferença é a do texto real
+    data = request.goal.restore_data(request.outgoing.restore_data(data))
     try:
         edits = textdiff.diff(request.original, full)
     except textdiff.TextTooLargeError as error:
         raise ResponseError(f"Não foi possível conferir a resposta. {error}") from error
+    dropped = [edit for edit in edits if hole and hole in edit.after]
+    if dropped:
+        edits = [edit for edit in edits if hole not in edit.after]
+        full = textdiff.apply(request.original, edits)
     reasons, invented = _match_reasons(edits, data.get("alteracoes"))
-    risks, alerts = _Review(request.original, full, edits).run()
+    risks, alerts = _Review(request, full, edits, dropped).run()
     changes = tuple(map(Change, edits, reasons, risks))
     if invented:
         verb = "existe" if invented == 1 else "existem"
         counted = _count(invented, "mudança", "mudanças")
         message = f"A IA declarou {counted} que não {verb} no texto devolvido."
         alerts.append(Alert("inventada", message))
+    if unknown:
+        counted = _count(unknown, "marcador", "marcadores")
+        message = f"A IA criou ou alterou {counted} de dado oculto. O trecho original foi mantido."
+        alerts.append(Alert("marcador", message))
     safe = [index for index, change in enumerate(changes) if not change.risk]
     return Correction(
         compose(request.original, changes, safe),
@@ -163,8 +195,57 @@ def compose(original: str, changes: Sequence[Change], accepted: Collection[int])
 
 async def correct(client: AIClient, model: str | None, request: Request) -> Correction:
     """Envia o texto à IA. ``model`` None usa o modelo padrão do cliente."""
-    reply = await ask_json(client, request.messages, model=model)
-    return replace(parse(reply.data, request), usage=reply.usage)
+    recorder = _Recorder(client)
+    reply = await ask_json(recorder, request.messages, model=model)
+    try:
+        result = parse(reply.data, request)
+    except ResponseError as error:  # recusada, mas cobrada
+        raise ResponseError(str(error), usage=reply.usage) from error
+    return replace(result, usage=reply.usage, model=recorder.model)
+
+
+class _Recorder:
+    """Guarda o nome do modelo que respondeu, que ``ask_json`` não devolve."""
+
+    def __init__(self, client: AIClient) -> None:
+        self._client = client
+        self.model = ""
+
+    async def chat(self, messages: Sequence[Mapping[str, str]], **options: Any) -> ChatResult:
+        result = await self._client.chat(messages, **options)
+        self.model = result.model
+        return result
+
+
+def _hide_unknown(reply: str, request: Request) -> tuple[str, str, int]:
+    """Troca cada marcador que não foi enviado por um caractere só, que não está nos textos.
+
+    A comparação separa palavras e sinais: um marcador inteiro se espalharia por várias mudanças.
+    """
+    unknown = sorted(request.outgoing.check(reply).unknown, key=len, reverse=True)
+    if not unknown:
+        return reply, "", 0
+    used = {*reply, *request.original}
+    hole = next((c for c in map(chr, range(0xF0000, 0x10FFFE)) if c not in used), "\U000f0000")
+    pieces = _MARKER.split(reply)
+    for index, piece in enumerate(pieces):
+        if request.outgoing.restore(piece) == piece:
+            for mark in unknown:
+                piece = piece.replace(mark, hole)
+            pieces[index] = piece
+    return "".join(pieces), hole, len(unknown)
+
+
+def _masked_spans(outgoing: Outgoing) -> list[tuple[int, int, str]]:
+    """Posição, no texto original, de cada dado que foi trocado por um marcador."""
+    spans = []
+    position = 0
+    for piece in _MARKER.split(outgoing.text):
+        value = outgoing.restore(piece)
+        if value != piece:
+            spans.append((position, position + len(value), value))
+        position += len(value)
+    return spans
 
 
 def render_alerts(result: Correction) -> str:
@@ -274,6 +355,7 @@ _FACTS = {  # tipo do aviso: (risco, começo do aviso)
     "nome": ("pode mudar um nome", "Possíveis nomes alterados"),
 }
 
+_MARKER = re.compile(r"(\[\[[A-Z][A-Z0-9_]*-[0-9a-f]+-[0-9]+\]\])")  # os de ``protect``
 _WORD = re.compile(r"[\w\u0300-\u036f]+")
 _BREAK = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
 _NUMBER = re.compile(
@@ -570,8 +652,16 @@ class _Edit:
 class _Review:
     """Decide que mudanças esperam o usuário e o que ele precisa saber."""
 
-    def __init__(self, original: str, full: str, edits: Sequence[textdiff.Edit]) -> None:
-        self.old, self.new = _Side(original), _Side(full)
+    def __init__(
+        self,
+        request: Request,
+        full: str,
+        edits: Sequence[textdiff.Edit],
+        dropped: Sequence[textdiff.Edit] = (),
+    ) -> None:
+        self.old, self.new = _Side(request.original), _Side(full)
+        self.masked = _Spans(_masked_spans(request.outgoing))
+        self.dropped = dropped  # já descartadas: o resto da linha não pode entrar pela metade
         self.edits = []
         shift = 0
         for edit in edits:
@@ -589,6 +679,7 @@ class _Review:
         self._find_moves()
         for item in self.edits:
             self._check_text(item)
+            self._check_masked(item)
             self._check_facts(item)
             self._check_sense(item)
         self._hold_neighbours()
@@ -661,6 +752,18 @@ class _Review:
             item.risks.append(_BREAKS)
             self.breaks += 1
 
+    def _check_masked(self, item: _Edit) -> None:
+        """Senha, CPF ou e-mail que a IA nem viu: sair ou mudar é sempre perda."""
+        start, end = item.new_range
+        lost = [
+            value
+            for value in self.masked.touched(*item.old_range)
+            if value not in self.new.text[max(0, start - len(value)) : end + len(value)]
+        ]
+        if lost and _DELETES not in item.risks:
+            item.risks.append(_DELETES)
+            self.gone += lost
+
     def _check_facts(self, item: _Edit) -> None:
         sides = {
             kind: (spans.touched(*item.old_range), self.new.facts[kind].touched(*item.new_range))
@@ -715,7 +818,11 @@ class _Review:
         """Numa linha reescrita, aplicar só parte das trocas deixaria a frase quebrada."""
         starts = self.old.lines.starts
         structural = {_DELETES, _ADDS, _MOVES, _SWAPS}
-        rewritten = set()
+        rewritten = {
+            bisect_right(starts, place)
+            for edit in self.dropped
+            for place in (edit.start, max(edit.start, edit.end - 1))
+        }
         for item in self.edits:
             if structural.intersection(item.risks):
                 rewritten.add(bisect_right(starts, item.edit.start))
