@@ -18,6 +18,7 @@ As opções de IA ficam em ``featherbox_kit.cli_ai``, para não trazer httpx a q
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import threading
 from collections.abc import Callable
@@ -26,6 +27,13 @@ from pathlib import Path
 from .files import FileError, check_destination, saving_to
 
 _POLL = 0.2  # segundos entre as leituras do andamento
+# Comandos do terminal e marcas que invertem a ordem do texto na tela.
+_CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
+def visible(text: str) -> str:
+    r"""Mostra como ``\x1b`` o que o terminal obedeceria em vez de escrever."""
+    return _CONTROLS.sub(lambda match: ascii(match[0])[1:-1], text)
 
 
 def setup_streams() -> None:
@@ -59,8 +67,13 @@ def check_output(args: argparse.Namespace) -> None:
 
 
 def write_output(args: argparse.Namespace, data: bytes | str) -> None:
-    """Grava em ``--saida`` ou, sem ela, na saída padrão. Texto sai em UTF-8, sem mudar nada."""
+    """Grava em ``--saida`` ou, sem ela, na saída padrão, sempre em UTF-8.
+
+    O texto só muda no terminal, onde passa por ``visible``.
+    """
     if isinstance(data, str):
+        if args.saida is None and sys.stdout.isatty():
+            data = visible(data.replace("\r\n", "\n"))
         data = data.encode("utf-8", errors="replace")
     if args.saida is None:
         sys.stdout.buffer.write(data)
@@ -107,7 +120,7 @@ def follow[T](
 
 def fail(message: str) -> int:
     """Mostra o erro no stderr e devolve o código de saída."""
-    print(f"Erro: {message}", file=sys.stderr)
+    print(f"Erro: {visible(message)}", file=sys.stderr)
     return 1
 
 

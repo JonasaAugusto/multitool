@@ -264,3 +264,23 @@ def test_follow_cancels_and_waits_on_interruption():
     with pytest.raises(KeyboardInterrupt):
         cli.follow(work, cancel, interrupted)
     assert stopped.is_set()
+
+
+# -- o que aparece no terminal ---------------------------------------------------
+@pytest.mark.parametrize("terminal", [True, False])
+def test_text_cannot_command_the_terminal(monkeypatch, terminal, tmp_path):
+    text = "Ana\x1b[2J\x9b1m\u202efim\tpão 👨‍👩‍👧\r\n"
+    output = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+    monkeypatch.setattr(output, "isatty", lambda: terminal, raising=False)
+    monkeypatch.setattr(sys, "stdout", output)
+    cli.write_output(argparse.Namespace(saida=None, substituir=False), text)
+    shown = output.buffer.getvalue().decode()
+    assert shown == ("Ana\\x1b[2J\\x9b1m\\u202efim\tpão 👨‍👩‍👧\n" if terminal else text)
+    target = tmp_path / "a.txt"
+    cli.write_output(argparse.Namespace(saida=target, substituir=False), text)
+    assert target.read_bytes().decode() == text
+
+
+def test_error_cannot_command_the_terminal(capsys):
+    assert cli.fail("arquivo\x1b[2J.txt") == 1
+    assert capsys.readouterr().err == "Erro: arquivo\\x1b[2J.txt\n"
