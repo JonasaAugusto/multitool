@@ -286,7 +286,7 @@ class TechTranslatorPage(ToolPage):
         if missing:
             blocks = f"{missing} de {len(result.blocks)} blocos"
             self.result_status.show_message(
-                f"Tradução parcial: falta traduzir {blocks}. Eles estão no original, entre "
+                f"Tradução parcial: falta traduzir {blocks}. O que falta está no original, entre "
                 f"“{logic.UNTRANSLATED}” e “{logic.UNTRANSLATED_END}”.",
                 "warn",
             )
