@@ -9,6 +9,15 @@ from .. import logic, table
 EXCEL = "id;comentario;nota\r\n1;Entrega rápida, ótima;5\r\n2;Não gostei;1\r\n"
 
 
+def cells(data):
+    return [tuple(row) for row in csv.reader(io.StringIO(data.decode("utf-8-sig")), delimiter=";")]
+
+
+def report_for(selection, labels=None, **options):
+    labels = labels or ("neutro",) * len(selection.reviews)
+    return logic.Report(selection.reviews, tuple(labels), **options)
+
+
 # -- leitura -------------------------------------------------------------------
 @pytest.mark.parametrize("encoding", ["cp1252", "utf-8", "utf-8-sig"])
 def test_reads_what_excel_writes(encoding):
@@ -104,3 +113,81 @@ def test_a_big_file_does_not_multiply_in_memory(tmp_path):
         assert tracemalloc.get_traced_memory()[1] < 60_000_000
     finally:
         tracemalloc.stop()
+
+
+# -- gravação ------------------------------------------------------------------
+def test_export_keeps_order_columns_and_text():
+    data = (
+        'nota;texto;data\r\n5;"Bom;\r\n""ótimo""";01/02\r\n;;\r\n\r\n'
+        "1; Ruim ;03/04;extra\r\n1;Bom\r\n"
+    )
+    source = table.read(data.encode()).select(1)
+    labels = ("positivo", None, "neutro")
+    themes = (logic.Theme("Preço", (1, 3)),)
+    report = report_for(source, labels, positives=themes, negatives=(logic.Theme("Cor", (1,)),))
+    assert cells(table.write(report, source)) == [
+        ("nota", "texto", "data", "Coluna 4", "sentimento", "temas"),
+        ("5", 'Bom;\r\n"ótimo"', "01/02", "", "positivo", "Preço | Cor"),
+        ("", "", "", "", "sem classificação", ""),
+        ("", "", "", "", "sem classificação", ""),
+        ("1", " Ruim ", "03/04", "extra", "sem classificação", ""),
+        ("1", "Bom", "", "", "neutro", "Preço"),
+    ]
+
+
+def test_every_line_keeps_its_own_label():
+    lines = [f"{n};{'nota ' + str(n) if n % 7 else ''}" for n in range(1_500)]
+    source = table.read(("id;texto\n" + "\n".join(lines)).encode()).select(1)
+    labels = [logic.SENTIMENTS[int(text.split()[1]) % 3] for text in source.reviews]
+    out = cells(table.write(report_for(source, labels), source))[1:]
+    assert [row[0] for row in out] == [str(n) for n in range(1_500)]
+    for number, row in enumerate(out):
+        expected = logic.SENTIMENTS[number % 3] if number % 7 else "sem classificação"
+        assert row[2] == expected
+
+
+def test_export_opens_in_portuguese_excel_and_can_be_read_again():
+    source = table.read(EXCEL.encode()).select(1)
+    out = table.write(report_for(source), source)
+    assert out.startswith(b"\xef\xbb\xbfid;comentario;nota;sentimento;temas\r\n")
+    again = table.read(out)
+    assert [row[:3] for row in again.rows] == list(source.table.rows)
+    second = table.write(report_for(again.select(1)), again.select(1))
+    assert table.read(second).columns[-2:] == ("sentimento 2", "temas 2")
+
+
+@pytest.mark.parametrize(
+    "cell", ["=1+1", "+cmd|'/c calc'!A1", "-2+3", "@SUM(A1)", "\t=1", " =1+1", "＝1+1", "=1;=2"]
+)
+def test_formula_gets_an_apostrophe_wherever_it_is(cell):
+    buffer = io.StringIO(newline="")
+    csv.writer(buffer, delimiter=";").writerows([(cell, "texto"), (cell, "bom"), ("a", cell)])
+    source = table.read(buffer.getvalue().encode()).select(1)
+    report = report_for(source, positives=(logic.Theme(cell, (1,)),))
+    out = cells(table.write(report, source))
+    safe = "'" + cell
+    assert out[0][0] == safe and out[1] == (safe, "bom", "neutro", safe) and out[2][1] == safe
+
+
+def test_signed_numbers_are_not_changed():
+    source = table.read(b"valor;texto\n-5;bom\n+1.234,56;bom\n-3%;bom\n").select(1)
+    assert [row[0] for row in cells(table.write(report_for(source), source))[1:]] == [
+        "-5",
+        "+1.234,56",
+        "-3%",
+    ]
+
+
+def test_pasted_comments_become_a_table_too():
+    report = logic.Report(("bom", "=1"), ("positivo", None))
+    assert cells(table.write(report)) == [
+        ("id", "comentario", "sentimento", "temas"),
+        ("1", "bom", "positivo", ""),
+        ("2", "'=1", "sem classificação", ""),
+    ]
+
+
+def test_a_report_from_another_file_is_refused():
+    source = table.read(EXCEL.encode()).select(1)
+    with pytest.raises(ValueError, match="não é deste arquivo"):
+        table.write(logic.Report(("x",), (None,)), source)

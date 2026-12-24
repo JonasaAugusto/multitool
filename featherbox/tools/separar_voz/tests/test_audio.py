@@ -11,6 +11,7 @@ import hashlib
 import json
 import subprocess
 import threading
+import wave
 from pathlib import Path
 
 import numpy as np
@@ -582,6 +583,75 @@ def test_volume_of_mono_counts_the_saved_channel(tmp_path, work, out):
 )
 def test_note_tells_how_much(gain, text):
     assert text in audio._gain_note(gain)[0]
+
+
+# -- amostra --
+def synthetic(folder: Path, music: np.ndarray, voice: np.ndarray, mono=False):
+    """Música e voz cruas feitas aqui, sem ffmpeg."""
+    path, vocals = folder / "musica.f32", folder / "voz.f32"
+    music.astype("<f4").tofile(path)
+    voice.astype("<f4").tofile(vocals)
+    info = media.Info(folder / "a.wav", "wav", 0.0, len(music) / RATE, 1, ())
+    return audio.Song(path, len(music), info, mono, (), False), vocals
+
+
+def heard(path: Path) -> np.ndarray:
+    with wave.open(str(path), "rb") as file:
+        assert (file.getframerate(), file.getsampwidth()) == (RATE, 2)
+        data = np.frombuffer(file.readframes(file.getnframes()), "<i2")
+        return data.reshape(-1, file.getnchannels()) / 32_767
+
+
+def noise(seconds: float) -> np.ndarray:
+    size = (int(seconds * RATE), 2)
+    return np.random.default_rng(7).uniform(-0.9, 0.9, size).astype(np.float32)
+
+
+def test_sample_of_each_sound(work, out):
+    music = noise(3)
+    song, vocals = synthetic(work, music, music * 0.25)
+    for name, gain in [("musica", 1), ("voz", 0.25), ("instrumental", 0.75)]:
+        path = audio.sample(song, vocals, name, out / f"{name}.wav", start=1, seconds=1)
+        assert np.abs(heard(path) - music[RATE : 2 * RATE] * gain).max() <= 2e-5
+    with pytest.raises(ValueError, match="outra"):
+        audio.sample(song, vocals, "outra", out / "x.wav")
+
+
+def test_loud_sample_keeps_the_proportion_between_sounds(work, out):
+    music = noise(0.1) * 2
+    song, vocals = synthetic(work, music, music * 0.5, mono=True)
+    parts = {name: heard(audio.sample(song, vocals, name, out / name)) for name in audio.SOUNDS}
+    assert parts["musica"].shape[1] == 1 and np.abs(parts["musica"]).max() == 1
+    assert np.abs(parts["voz"] + parts["instrumental"] - parts["musica"]).max() <= 1e-4
+
+
+def test_sample_limits(work, out):
+    song, vocals = synthetic(work, np.zeros((31 * RATE, 2)), np.zeros((31 * RATE, 2)))
+    assert len(heard(audio.sample(song, vocals, "voz", out / "1.wav", seconds=99))) == 30 * RATE
+    assert len(heard(audio.sample(song, vocals, "voz", out / "2.wav", start=30))) == RATE
+    for start, seconds in [(-1, 1), (0, 0), (float("nan"), 1), (31, 1)]:
+        with pytest.raises(audio.AudioError, match="trecho"):
+            audio.sample(song, vocals, "voz", out / "3.wav", start=start, seconds=seconds)
+    assert not (out / "3.wav").exists()
+
+
+def test_sample_never_overwrites_and_leaves_no_partial(work, out, monkeypatch):
+    song, vocals = synthetic(work, noise(0.1), noise(0.1))
+    busy = out / "1.wav"
+    busy.write_bytes(b"de outra pessoa")
+    for path in (busy, song.path, vocals):
+        before = digest(path)
+        with pytest.raises(audio.AudioError, match="já existe"):
+            audio.sample(song, vocals, "voz", path)
+        assert digest(path) == before
+
+    def full(*_):
+        raise OSError(errno.ENOSPC, "No space left", str(out))
+
+    monkeypatch.setattr(wave.Wave_write, "writeframes", full)
+    with pytest.raises(audio.AudioError, match="Libere espaço"):
+        audio.sample(song, vocals, "voz", out / "2.wav")
+    assert list(out.iterdir()) == [busy]
 
 
 # -- nomes --
