@@ -1,0 +1,235 @@
+"""Cortes com o ffmpeg de verdade; sem ele na máquina, esses casos são pulados.
+
+A prova decodifica a saída inteira, inclusive o que uma lista de edição esconde, e procura no
+arquivo os bytes de tudo que está fora do trecho.
+"""
+
+import hashlib
+import math
+import subprocess
+import threading
+from array import array
+from pathlib import Path
+
+import pytest
+
+from featherbox_kit import media
+from featherbox_kit.files import saving_to
+
+from .. import logic
+
+try:
+    TOOLS = media.find_tools()
+except media.MediaError:
+    TOOLS = None
+pytestmark = pytest.mark.skipif(TOOLS is None, reason="ffmpeg não instalado")
+
+LENGTH, START, END = 9, 5.0, 7.0  # o quadro-chave anterior a 5 s fica perto de 4 s
+RATE = 8000
+INSIDE, OUTSIDE = 440, 1500  # tons do trecho e do resto
+EDIT_LISTS = (".mp4", ".mov")
+H264 = ("-c:v", "libx264", "-preset", "veryfast", "-bf", "3", "-sc_threshold", "0", "-c:a", "aac")
+VP9 = ("-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-c:a", "libopus")
+HEVC = ("-c:v", "libx265", "-preset", "ultrafast", "-c:a", "aac", "-x265-params")
+HEVC += ("log-level=none:open-gop=1:keyint=60:min-keyint=60:scenecut=0:bframes=3",)
+MPEG2 = ("-c:v", "mpeg2video", "-bf", "2", "-sc_threshold", "1000000000", "-c:a", "aac")
+CASES = {  # nome: (extensão, codificadores, legenda)
+    "mp4": (".mp4", H264, "mov_text"),
+    "mov": (".mov", H264, "mov_text"),
+    "mkv": (".mkv", H264, "srt"),
+    "webm": (".webm", VP9, "webvtt"),
+    "ts": (".ts", H264, ""),
+    "gop-aberto-mp4": (".mp4", HEVC, ""),
+    "gop-aberto-mkv": (".mkv", HEVC, ""),
+    "gop-aberto-ts": (".ts", HEVC, ""),
+    "mpeg2-mp4": (".mp4", MPEG2, ""),
+}
+
+
+def ffmpeg(*arguments) -> bytes:
+    command = [TOOLS.ffmpeg, "-nostdin", "-v", "error", "-y", *map(str, arguments)]
+    return subprocess.run(command, check=True, capture_output=True).stdout
+
+
+def digest(path: Path) -> str:
+    return hashlib.md5(path.read_bytes()).hexdigest()
+
+
+def generate(path: Path, codecs: tuple[str, ...], subtitle: str = "") -> Path:
+    """Quadros todos diferentes; o som é de um tom dentro do trecho e de outro fora."""
+    tone = f"if(between(t,3.9,{END}),sin({INSIDE}*2*PI*t),sin({OUTSIDE}*2*PI*t))/4"
+    noise = "(random(0)-0.5)/200"  # sem ele, pacotes de som iguais confundiriam a busca
+    inputs = ["-f", "lavfi", "-i", f"testsrc2=s=160x120:r=30000/1001:d={LENGTH}"]
+    inputs += ["-f", "lavfi", "-i", f"aevalsrc='{tone}+{noise}':s=48000:d={LENGTH}"]
+    if subtitle:
+        text = path.with_suffix(".srt")
+        lines = [("01", "02", "SEGREDO-ANTES"), ("05", "06", "DENTRO"), ("08", "09", "DEPOIS-X")]
+        text.write_text(
+            "".join(
+                f"{n}\n00:00:{a},000 --> 00:00:{b},000\n{words}\n\n"
+                for n, (a, b, words) in enumerate(lines, start=1)
+            )
+        )
+        inputs += ["-i", text, "-c:s", subtitle]
+    ffmpeg(*inputs, "-g", "60", *codecs, path)
+    return path
+
+
+@pytest.fixture(scope="module")
+def videos(tmp_path_factory):
+    folder, made = tmp_path_factory.mktemp("videos"), {}
+
+    def get(name: str) -> Path:
+        if name not in made:
+            suffix, codecs, subtitle = CASES[name]
+            encoders = subprocess.run([TOOLS.ffmpeg, "-encoders"], capture_output=True, text=True)
+            if codecs[1] not in encoders.stdout:
+                pytest.skip(f"ffmpeg sem {codecs[1]}")
+            made[name] = generate(folder / f"{name}{suffix}", codecs, subtitle)
+        return made[name]
+
+    return get
+
+
+def cut(path: Path, output: Path, start=START, end=END, *, cancel=None, status=None, **options):
+    source = logic.open_source(path)
+    chosen = logic.plan(source, start, end, **options)
+    with saving_to(output) as partial:
+        logic.cut(source, chosen, partial, cancel=cancel, status=status)
+    return source, chosen
+
+
+def everything(path: Path) -> list:
+    """Opções para ler também o que a lista de edição esconde."""
+    return [*(("-ignore_editlist", "1") if path.suffix in EDIT_LISTS else ()), "-i", path]
+
+
+def frames(path: Path, *, hidden: bool = False) -> list[str]:
+    source = everything(path) if hidden else ["-i", path]
+    text = ffmpeg(*source, "-map", "0:v:0", "-fps_mode", "passthrough", "-f", "framemd5", "-")
+    return [line.split(b",")[-1].strip().decode() for line in text.splitlines() if line[:1] != b"#"]
+
+
+def loudness(path: Path, frequency: int) -> float:
+    """Maior amplitude de ``frequency`` em janelas de 20 ms do som inteiro da saída."""
+    raw = ffmpeg(*everything(path), "-map", "0:a:0", "-ac", "1", "-ar", RATE, "-f", "f32le", "-")
+    samples, size = array("f", raw), RATE // 50
+    angle = [2 * math.pi * frequency * n / RATE for n in range(size)]
+    cosine, sine = [math.cos(a) for a in angle], [math.sin(a) for a in angle]
+    best = 0.0
+    for begin in range(0, len(samples) - size + 1, size // 2):
+        window = samples[begin : begin + size]
+        real = sum(a * b for a, b in zip(window, cosine, strict=True))
+        other = sum(a * b for a, b in zip(window, sine, strict=True))
+        best = max(best, math.hypot(real, other) * 2 / size)
+    return best
+
+
+def pieces(path: Path, first: float, last: float) -> tuple[set[bytes], set[bytes]]:
+    """Um pedaço de cada pacote do original: os de dentro e os de fora do trecho."""
+    command = [TOOLS.ffprobe, "-v", "error", "-of", "csv=p=0"]
+    command += ["-show_entries", "packet=pts_time,size,pos", str(path)]
+    lines = subprocess.run(command, check=True, capture_output=True, text=True).stdout.split()
+    data, inside, outside = path.read_bytes(), set(), set()
+    for line in lines:
+        time, size, position = line.split(",")[:3]
+        if int(size) >= 72:  # 24 bytes para pular o cabeçalho que o MKV põe antes
+            piece = data[int(position) + 24 : int(position) + 64]
+            (inside if first - 0.002 <= float(time) < last else outside).add(piece)
+    return inside, outside - inside
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_nothing_from_outside_is_left(videos, tmp_path, name):
+    path, output = videos(name), tmp_path / f"corte{CASES[name][0]}"
+    before = digest(path)
+    source, chosen = cut(path, output)
+    assert digest(path) == before
+    assert 3.9 < chosen.start < 4.1 and END - 0.2 < chosen.end <= END
+
+    # Imagem: exatamente os quadros do trecho, na ordem, também contando os escondidos.
+    shown = sorted(t for t in source.times if 0 <= t < math.inf)
+    wanted = [n for n, t in enumerate(shown) if chosen.start - 0.001 <= t < chosen.end - 0.001]
+    original = frames(path)
+    assert len(original) == len(shown) and len(set(original)) == len(original)
+    expected = [original[n] for n in wanted]
+    assert frames(output, hidden=True) == expected
+    if output.suffix in EDIT_LISTS:
+        assert frames(output) == expected
+
+    # Som: nenhuma janela com o tom de fora.
+    assert loudness(path, OUTSIDE) > 0.2 and loudness(output, INSIDE) > 0.2
+    assert loudness(output, OUTSIDE) < 0.02
+
+    data = output.read_bytes()
+    if output.suffix != ".ts":  # em TS, cada pacote é partido em pedaços de 184 bytes
+        inside, outside = pieces(path, chosen.start, chosen.end)
+        assert len(outside) > 100 and sum(piece in data for piece in inside) > 50
+        assert not any(piece in data for piece in outside)
+    if CASES[name][2]:
+        assert b"DENTRO" in data and b"SEGREDO" not in data and b"DEPOIS-X" not in data
+
+
+@pytest.mark.parametrize("name", ["mp4", "ts", "gop-aberto-mp4"])
+def test_from_the_beginning_and_to_the_end(videos, tmp_path, name):
+    path = videos(name)
+    original = frames(path)
+    source, first = cut(path, tmp_path / f"a{path.suffix}", 0, 3)
+    kept = frames(tmp_path / f"a{path.suffix}", hidden=True)
+    assert first.start == 0 and kept == original[: len(kept)] and 80 <= len(kept) <= 90
+    cut(path, tmp_path / f"b{path.suffix}", 5, source.info.duration, snap="seguinte")
+    kept = frames(tmp_path / f"b{path.suffix}", hidden=True)
+    assert kept == original[-len(kept) :] and 80 <= len(kept) <= 95
+
+
+def test_original_that_hides_only_sound(videos, tmp_path):
+    hiding = tmp_path / "som.mp4"
+    key = logic.plan(logic.open_source(videos("mp4")), START, END).start
+    ffmpeg(
+        "-ss", f"{key:.6f}", "-i", videos("mp4"), "-map", "0:v", "-map", "0:a", "-c", "copy", hiding
+    )
+    source = logic.open_source(hiding)
+    output = tmp_path / "corte.mp4"
+    cut(hiding, output, 0, 2)
+    sound = media.packets(TOOLS, output, media.probe(TOOLS, output).audios[0])
+    before = media.packets(TOOLS, hiding, source.info.audios[0])
+    assert sum("D" in flags for _, flags in before) > 1
+    assert not any("D" in flags for _, flags in sound)
+
+
+def test_names_with_symbols(videos, tmp_path):
+    path = tmp_path / "vídeo d'água [1] 100%.mp4"
+    path.write_bytes(videos("mp4").read_bytes())
+    output = tmp_path / "saída d'água [2] %03d.mp4"
+    cut(path, output)
+    assert output.is_file() and len(list(tmp_path.iterdir())) == 2
+
+
+@pytest.mark.parametrize("stage", ["Cortando"])
+def test_cancel_leaves_nothing(videos, tmp_path, stage):
+    cancel = threading.Event()
+
+    class Watcher(logic.Status):
+        def __setattr__(self, name, value):
+            super().__setattr__(name, value)
+            if value == stage:
+                cancel.set()
+
+    before = digest(videos("mp4"))
+    with pytest.raises(logic.Cancelled):
+        cut(videos("mp4"), tmp_path / "a.mp4", cancel=cancel, status=Watcher())
+    assert not list(tmp_path.iterdir()) and digest(videos("mp4")) == before
+
+
+def test_original_is_never_the_destination(videos):
+    path = videos("mp4")
+    source, before = logic.open_source(path), digest(path)
+    with pytest.raises(logic.CutError, match="nunca é alterado"):
+        logic.cut(source, logic.plan(source, START, END), path)
+    assert digest(path) == before
+
+
+def test_sound_only_file(tmp_path):
+    ffmpeg("-f", "lavfi", "-i", "sine=d=1", tmp_path / "a.wav")
+    with pytest.raises(logic.CutError, match="não tem vídeo"):
+        logic.open_source(tmp_path / "a.wav")

@@ -9,11 +9,12 @@ from __future__ import annotations
 import contextlib
 import math
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from featherbox_kit import media
+from featherbox_kit.files import same_file
 
 SNAPS = ("anterior", "seguinte")
 _MARGIN = 0.001  # os tempos são mostrados em milésimos
@@ -40,6 +41,12 @@ class Cancelled(CutError):
     """Encerrado a pedido do usuário."""
 
 
+@dataclass
+class Status:
+    stage: str = ""
+    fraction: float = 0.0
+
+
 @dataclass(frozen=True)
 class Source:
     info: media.Info
@@ -57,6 +64,14 @@ class Plan:
     exact: bool
     earlier: float | None  # quadro-chave antes do pedido (ou nele)
     later: float | None  # quadro-chave depois do pedido (ou nele)
+    notes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Result:
+    path: Path
+    start: float
+    duration: float
     notes: tuple[str, ...]
 
 
@@ -229,3 +244,113 @@ def suggested_name(source: Source, plan: Plan) -> str:
         media.format_time(t).partition(",")[0].replace(":", "-") for t in (plan.start, plan.end)
     )
     return f"{source.info.path.stem} ({first} a {last}){output_suffix(source, plan.exact)}"
+
+
+# -- corte --------------------------------------------------------------------
+def cut(
+    source: Source,
+    plan: Plan,
+    partial: Path,
+    *,
+    tools: media.Tools | None = None,
+    status: Status | None = None,
+    cancel: threading.Event | None = None,
+) -> Result:
+    """Grava o trecho em ``partial``, que deve vir de ``files.saving_to``.
+
+    Em erro, inclusive na conferência, ``partial`` pode ter conteúdo: não o aproveite.
+    """
+    partial, status = Path(partial), status or Status()
+    if same_file(partial, source.info.path):
+        raise CutError("O arquivo original nunca é alterado. Escolha outro destino.")
+    if partial.suffix.lower() != output_suffix(source, plan.exact).lower():
+        raise CutError(f"O destino precisa terminar em {output_suffix(source, plan.exact)}.")
+    with _readable_errors():
+        tools = tools or media.find_tools()
+        share = (plan.end - plan.start) / source.info.duration
+        # Recodificado, o trecho pode ficar maior que o original.
+        needed = source.info.size * share * (2 if plan.exact else 1)
+        media.check_space(partial.parent, int(needed))
+        if plan.exact:
+            raise CutError("O corte exato ainda não está disponível.")
+        notes = _copy_cut(source, plan, partial, tools, status, cancel)
+        duration = media.probe(tools, partial, cancel).duration
+    return Result(partial, plan.start, duration, (*plan.notes, *notes))
+
+
+def _progress(status: Status, stage: str) -> Callable[[float], None]:
+    status.stage, status.fraction = stage, 0.0
+
+    def update(fraction: float) -> None:
+        status.fraction = fraction
+
+    return update
+
+
+def _maps(subtitles: bool) -> list[str]:
+    maps = ["-map", "0:V:0", "-map", "0:a?"]
+    return [*maps, "-map", "0:s?"] if subtitles else maps
+
+
+def _copy_cut(
+    source: Source,
+    plan: Plan,
+    partial: Path,
+    tools: media.Tools,
+    status: Status,
+    cancel: threading.Event | None,
+) -> tuple[str, ...]:
+    if source.copy_problem:
+        raise CutError(source.copy_problem)
+    subtitles = any(s.kind == "subtitle" for s in source.info.streams)
+    notes: tuple[str, ...] = ()
+    total = plan.end - plan.start
+    while True:
+        update = _progress(status, "Cortando")
+        try:
+            media.run(
+                tools,
+                [*_copy_arguments(source, plan, subtitles), str(partial.resolve())],
+                total=total,
+                on_progress=update,
+                cancel=cancel,
+            )
+            break
+        except media.MediaCancelled:
+            raise
+        except media.MediaError as error:
+            if not subtitles:
+                raise CutError(f"{error} Se continuar, use o corte exato.") from error
+            subtitles = False
+            notes = ("As legendas ficaram de fora: este formato não permite copiá-las.",)
+    return notes
+
+
+def _copy_arguments(source: Source, plan: Plan, subtitles: bool) -> list[str]:
+    """Copia desde o começo e descarta, um a um, os pacotes de fora do trecho.
+
+    Saltar até o início com ``-ss`` seria mais rápido, mas guarda som e imagem anteriores ou erra o
+    quadro-chave, conforme o formato.
+    """
+    shown = _shown_times(source, plan)
+    # Também saem os quadros gravados depois do quadro-chave que aparecem antes dele.
+    keep_video = f"between(pts*tb,{min(shown) - _MARGIN:.6f},{max(shown) + _MARGIN:.6f})"
+    keep_other = f"gte(pts*tb,{plan.start - _MARGIN:.6f})"
+    keep_audio = keep_other
+    if not _reaches_end(source, plan):
+        # O som de um pacote avança sobre o seguinte: o último precisa caber com folga no trecho.
+        keep_audio += f"*lte(pts*tb+max(2*duration*tb,0.05),{plan.end:.6f})"
+    return [
+        *media.input_arguments(source.info.path, "-to", f"{plan.end:.6f}"),
+        *_maps(subtitles),
+        *("-c", "copy", "-map_chapters", "-1"),
+        *("-bsf:v", f"noise=drop='not({keep_video})'"),
+        *("-bsf:a", f"noise=drop='not({keep_audio})'"),
+        *("-bsf:s", f"noise=drop='not({keep_other})'"),
+        *("-output_ts_offset", f"{-plan.start:.6f}"),
+        *("-f", _COPY[source.info.path.suffix.lower()][1]),
+    ]
+
+
+def _reaches_end(source: Source, plan: Plan) -> bool:
+    return plan.end >= source.info.duration - _MARGIN
