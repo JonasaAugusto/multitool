@@ -73,6 +73,9 @@ class Block:
     start: int
 
 
+_UNANSWERED = "O envio parou antes da resposta: ele pode ter saído, e ser cobrado."
+
+
 @dataclass
 class Received:
     """O que já voltou, por posição do bloco. Fica no pedido para não ser pago de novo."""
@@ -186,6 +189,7 @@ async def correct(
         async def ask() -> tuple[_Reply, Usage]:
             if on_progress:
                 on_progress(index + 1, total)
+            received.errors[index] = _UNANSWERED  # vale se cancelarem durante a espera
             usage = Usage()
             try:
                 result = await client.chat(block.messages, model=model, json_mode=True)
@@ -198,6 +202,7 @@ async def correct(
                 raise AIResponseError(str(error), usage=usage) from error
             received.usage += usage
             received.replies[index] = reply
+            del received.errors[index]
             return reply, usage
 
         return ask

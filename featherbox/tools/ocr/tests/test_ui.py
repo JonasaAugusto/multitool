@@ -369,6 +369,7 @@ def test_cancelling_shows_what_arrived_as_partial(cancelled, tmp_path, monkeypat
     card = cancelled.improve
     assert card.correction.missing == (2, 3) and "Cancelado" in card.ai.status.text()
     assert "incompleta: 2 blocos" in card.status.text()
+    assert "pode ter saído" in card.warnings.text() and "parou antes dele" in card.warnings.text()
     assert all(lines in card.status.text() for lines in card.correction.left_out)
     assert not card.retry_button.isHidden() and cancelled.text.toPlainText() == LONG
     card.apply_button.click()

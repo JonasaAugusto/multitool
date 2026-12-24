@@ -384,7 +384,7 @@ class ImproveCard(Card):
         if left:
             message += f" Por decidir, fora do texto: {left}."
         if self.correction.missing:
-            message += f" Correção incompleta: falta {', '.join(self.correction.left_out)}."
+            message += f" Correção incompleta, sem corrigir: {', '.join(self.correction.left_out)}."
         incomplete = bool(left or self.correction.missing)
         self.status.show_message(message, "warn" if incomplete else "ok")
 

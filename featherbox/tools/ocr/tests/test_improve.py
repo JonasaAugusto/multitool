@@ -347,6 +347,7 @@ def test_cancelling_keeps_what_arrived_and_only_the_rest_is_asked():
     assert len(partial.left_out) == 2
     assert all(lines in partial.partial_note for lines in partial.left_out)
     assert "incompleta" in partial.partial_note
+    assert "pode ter saído" in partial.warnings[0] and "parou antes" in partial.warnings[1]
 
     shown = improve.preview(request)
     client = FakeAI(fix)
