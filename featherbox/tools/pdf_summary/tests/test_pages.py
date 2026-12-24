@@ -139,6 +139,44 @@ def test_only_scans_is_accepted_and_only_blank_is_not():
         pages.read_pdf(pdf(b"", b" "), "a.pdf")
 
 
+def test_page_limit_says_what_was_left_out():
+    document = pages.read_pdf(pdf(lines("Primeira"), count=100_000), "a.pdf")
+    assert len(document.pages) == pages.MAX_PAGES
+    assert document.pages[0].text == "Primeira"
+    assert document.warnings == (
+        "O PDF passa do limite de 2.000 páginas. Ficaram de fora as páginas: 2.001 a 100.000.",
+        "Páginas que não puderam ser lidas: 2 a 2.000.",
+    )
+
+
+def test_character_limit_never_cuts_in_silence(monkeypatch):
+    data = pdf(*[lines("x" * 40)] * 5)
+    monkeypatch.setattr(pages, "MAX_CHARS", 100)
+    document = pages.read_pdf(data, "a.pdf")
+    assert [len(p.text) for p in document.pages] == [40, 40]
+    assert document.warnings == (
+        "O PDF passa do limite de 100 caracteres. Ficaram de fora as páginas: 3 a 5.",
+    )
+    monkeypatch.setattr(pages, "MAX_CHARS", 30)
+    with pytest.raises(logic.SummaryError, match="primeira página"):
+        pages.read_pdf(data, "a.pdf")
+
+
+def test_character_limit_survives_a_restart(monkeypatch):
+    left = []
+
+    def broken(task, on_message, cancel):
+        left.append(task["chars"])
+        if len(left) == 1:
+            on_message("info", {"total": 3, "form": 0})
+            on_message("page", (1, ("Lida", "texto", False)))
+            raise pages._Broken
+
+    monkeypatch.setattr(pages, "_run", broken)
+    pages.read_pdf(b"%PDF-", "a.pdf")
+    assert left == [pages.MAX_CHARS, pages.MAX_CHARS - 4]
+
+
 def test_page_that_hangs_is_skipped(monkeypatch):
     monkeypatch.setattr(pages, "PAGE_SECONDS", 4)
     document = pages.read_pdf(bomb(), "a.pdf")

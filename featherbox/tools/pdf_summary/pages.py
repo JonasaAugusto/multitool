@@ -22,6 +22,8 @@ from featherbox_kit import inference, processes
 from . import logic
 from .logic import SummaryError
 
+MAX_PAGES = 2000
+MAX_CHARS = 3_000_000
 PAGE_SECONDS = 45  # sem notícia por esse tempo, a página é dada como perdida
 MAX_BREAKS = 3  # páginas que podem travar ou derrubar a leitura antes de desistir das seguintes
 MIN_LETTERS = 200  # com menos que isso, imagem em metade da página é digitalização
@@ -75,22 +77,34 @@ def read_pdf(
     cancel: threading.Event | None = None,
     on_progress: Progress | None = None,
 ) -> Document:
-    """O texto de cada página. A que não pôde ser lida vem como "falhou" e entra nos avisos."""
+    """O texto de cada página. A que não pôde ser lida vem como "falhou" e entra nos avisos.
+
+    As que passam dos limites não vêm em ``pages``: os avisos dizem quais ficaram de fora.
+    """
     _check_size(data)
     pages: list[PageText] = []
     info: dict[str, Any] = {}
+    options = {"max_pages": MAX_PAGES, "chars": MAX_CHARS}
 
     def on_page(number: int, value: Any) -> None:
+        options["chars"] -= len(value[0]) if value else 0
         pages.append(PageText(number, *(value or ("", "falhou"))))
         if on_progress is not None:
-            on_progress(len(pages), info["total"])
+            on_progress(len(pages), min(info["total"], MAX_PAGES))
 
-    _run_pages(data, "read", None, {}, info, on_page, cancel)
+    _run_pages(data, "read", None, options, info, on_page, cancel)
+    total, cut = info["total"], info.get("cut")
+    if not pages:
+        raise SummaryError(f"A primeira página passa do limite de {_number(MAX_CHARS)} caracteres.")
     if all(page.origin == "falhou" for page in pages):
         raise SummaryError("Não foi possível ler nenhuma página do PDF.")
     if all(page.origin == "vazia" and not page.scanned for page in pages):
         raise SummaryError("O PDF não tem texto: todas as páginas estão em branco.")
     notes = []
+    if total > len(pages):
+        limit = f"{_number(MAX_CHARS)} caracteres" if cut else f"{_number(MAX_PAGES)} páginas"
+        missing = _span(len(pages) + 1, total)
+        notes.append(f"O PDF passa do limite de {limit}. Ficaram de fora as páginas: {missing}.")
     if info["form"]:
         notes.append(
             "O PDF tem formulário: o que foi preenchido nos campos pode não ter sido lido."
@@ -124,10 +138,11 @@ def _ranges(numbers: Iterable[int]) -> str:
             groups[-1][1] = number
         else:
             groups.append([number, number])
-    return ", ".join(
-        _number(first) if first == last else f"{_number(first)} a {_number(last)}"
-        for first, last in groups
-    )
+    return ", ".join(_span(first, last) for first, last in groups)
+
+
+def _span(first: int, last: int) -> str:
+    return _number(first) if first == last else f"{_number(first)} a {_number(last)}"
 
 
 def _page_warnings(pages: Iterable[PageText]) -> tuple[str, ...]:
@@ -205,7 +220,10 @@ def _run_pages(
         if kind == "info":
             info.update(value)
             if pending is None:
-                pending = list(range(1, value["total"] + 1))
+                pending = list(range(1, min(value["total"], MAX_PAGES) + 1))
+        elif kind == "cut":  # o limite de caracteres acabou nesta página
+            info["cut"] = value
+            pending.clear()
         elif kind == "page":
             pending.remove(value[0])
             on_page(*value)
@@ -228,6 +246,10 @@ def _run_pages(
 
 # -- processo separado: lado de dentro ---------------------------------------
 class _Refused(Exception):
+    pass
+
+
+class _Full(Exception):
     pass
 
 
@@ -266,23 +288,29 @@ def _open(data: bytes) -> Any:
 def _read(queue: Any, document: Any, task: dict[str, Any]) -> None:
     import pypdfium2 as pdfium
 
-    total = len(document)
+    total, left = len(document), task["chars"]
     queue.put(("info", {"total": total, "form": bool(document.get_formtype())}))
-    for number in task["numbers"] or range(1, total + 1):
+    for number in task["numbers"] or range(1, min(total, task["max_pages"]) + 1):
         try:
             page = document[number - 1]
             try:
-                value = _read_page(page)
+                value = _read_page(page, left)
             finally:
                 page.close()
         except (pdfium.PdfiumError, MemoryError):
             value = None
+        except _Full:
+            queue.put(("cut", number))
+            return
+        left -= len(value[0]) if value else 0
         queue.put(("page", (number, value)))
 
 
-def _read_page(page: Any) -> tuple[str, str, bool]:
+def _read_page(page: Any, limit: int) -> tuple[str, str, bool]:
     textpage = page.get_textpage()
     try:
+        if textpage.count_chars() > limit:
+            raise _Full
         text = _clean(textpage.get_text_range())
     finally:
         textpage.close()
