@@ -13,10 +13,14 @@ e-mail disfarçado ("ana arroba...") e senha solta no texto. Por isso, mostre se
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
-from dataclasses import dataclass
+import secrets
+from collections import Counter, deque
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
 
-from .sensitive import merge_spans, without_invisible
+from .chunks import split_text
+from .sensitive import merge_spans, secret_spans, without_invisible
 
 
 @dataclass(frozen=True)
@@ -156,3 +160,161 @@ def _emails(text: str) -> list[tuple[int, int, str]]:
             spans.append((start, match.end(), "EMAIL"))
         last = match.end()
     return spans
+
+
+# -- máscara -------------------------------------------------------------------
+_KIND = re.compile(r"[A-Z][A-Z0-9_]{0,30}")
+_MARKER = re.compile(r"\[\[[A-Z][A-Z0-9_]{0,30}-[0-9a-f]{4,32}-[0-9]{1,9}\]\]")
+_ACCENT = "\u0301"  # split_text nunca separa um acento da letra
+_recent: deque[str] = deque(maxlen=1000)  # dois textos no mesmo pedido não repetem o marcador
+
+
+@dataclass(frozen=True)
+class Integrity:
+    """Marcadores que não voltaram como foram. Nenhum campo traz o valor original."""
+
+    missing: tuple[str, ...] = ()  # voltou menos vezes do que foi
+    repeated: tuple[str, ...] = ()  # voltou mais vezes
+    unknown: tuple[str, ...] = ()  # alterado ou inventado: não vira valor nenhum
+
+    @property
+    def ok(self) -> bool:
+        return not (self.missing or self.repeated or self.unknown)
+
+
+@dataclass(frozen=True)
+class Outgoing:
+    """Texto pronto para enviar e o caminho de volta. Crie com ``protect``."""
+
+    text: str
+    counts: Mapping[str, int]  # trechos mascarados por tipo, contando as repetições
+    _values: Mapping[str, str] = field(default_factory=dict, repr=False)
+    _nonce: str = ""
+
+    def restore(self, reply: str) -> str:
+        """Troca cada marcador intacto pelo valor; um alterado fica como veio (veja ``check``).
+
+        Um valor pode ter aspas ou quebras de linha: em resposta JSON, leia antes o JSON e use
+        ``restore_data``.
+        """
+        return _MARKER.sub(lambda match: self._values.get(match[0], match[0]), reply)
+
+    def restore_data(self, data: Any) -> Any:
+        """``restore`` em cada texto de um JSON já lido, inclusive nas chaves dos dicionários.
+
+        Se duas chaves ficariam iguais, a segunda mantém o marcador, para nada se perder.
+        """
+        if isinstance(data, str):
+            return self.restore(data)
+        if isinstance(data, list):
+            return [self.restore_data(item) for item in data]
+        if not isinstance(data, dict):
+            return data
+        restored: dict[Any, Any] = {}
+        for key, value in data.items():
+            name = self.restore(key) if isinstance(key, str) else key
+            if name != key and (name in restored or name in data):
+                name = key
+            restored[name] = self.restore_data(value)
+        return restored
+
+    def check(self, reply: str) -> Integrity:
+        """Confere se cada marcador voltou igual e o mesmo número de vezes.
+
+        Com mais de um texto no pedido, restaure os outros antes: ``a.check(b.restore(reply))``.
+        """
+        sent = Counter(self._own(self.text))
+        back = Counter(self._own(reply))
+        rest = _MARKER.sub(lambda match: "\n" if match[0] in self._values else match[0], reply)
+        unknown = [mark for mark in _MARKER.findall(rest) if mark not in self.text]
+        if self._nonce:
+            altered = re.compile(
+                r"(?i)(?:(?<!\[)\[{1,3}[^\[\]\r\n]{0,60}|[\w-]{0,60})(?<![0-9a-z])"
+                + self._nonce
+                + r"(?![0-9a-z])(?:[^\[\]\r\n]{0,60}\]{1,3}|[\w-]{0,20})"
+            )
+            unknown += altered.findall(rest)
+        return Integrity(
+            tuple(mark for mark in sent if back[mark] < sent[mark]),
+            tuple(mark for mark in back if back[mark] > sent[mark]),
+            tuple(dict.fromkeys(unknown)),
+        )
+
+    def parts(self, limit: int) -> list[Outgoing]:
+        """Divide como ``split_text``, sem cortar marcador; cada parte só conhece os seus.
+
+        Divida sempre depois de proteger: um dado cortado ao meio não seria reconhecido.
+        """
+        if limit < max(map(len, self._values), default=1):
+            raise ValueError("O limite é menor que um marcador.")
+        shadow = _MARKER.sub(
+            lambda match: (
+                "[" + _ACCENT * (len(match[0]) - 1) if match[0] in self._values else match[0]
+            ),
+            self.text,
+        ).replace("\u200d[" + _ACCENT, "x[" + _ACCENT)
+        parts = []
+        start = 0
+        for chunk in split_text(shadow, limit):
+            text = self.text[start : start + len(chunk)]
+            start += len(chunk)
+            own = self._own(text)
+            values = {mark: self._values[mark] for mark in own}
+            parts.append(Outgoing(text, _count(own), values, self._nonce))
+        return parts
+
+    def _own(self, text: str) -> list[str]:
+        return [mark for mark in _MARKER.findall(text) if mark in self._values]
+
+
+def protect(text: str, *, personal: bool = True, extra: Sequence[Span] = ()) -> Outgoing:
+    """Troca segredos, dados pessoais e os trechos de ``extra`` por marcadores ``[[TIPO-xxxx-n]]``.
+
+    Valores iguais recebem o mesmo marcador. ``personal=False`` libera só os dados pessoais: os
+    segredos são sempre mascarados. Trechos que se cruzam viram um só, com o tipo do segredo, do
+    dado pessoal ou do extra, nessa ordem. Para mascarar um JSON, gere-o com ``ensure_ascii=False``.
+    """
+    spans = [(start, end, _secret_kind(kind)) for start, end, kind in secret_spans(text)]
+    if personal:
+        spans += [(span.start, span.end, span.kind) for span in personal_spans(text)]
+    for span in extra:
+        if not (0 <= span.start < span.end <= len(text) and _KIND.fullmatch(span.kind)):
+            raise ValueError("Trecho a mascarar inválido.")
+        spans.append((span.start, span.end, span.kind))
+
+    nonce = _new_nonce(text)
+    pieces, marks = [], {}  # valor original -> marcador
+    last = 0
+    for start, end, kind in merge_spans(spans):
+        value = text[start:end]
+        mark = marks.setdefault(value, f"[[{kind}-{nonce}-{len(marks) + 1}]]")
+        pieces += (text[last:start], mark)
+        last = end
+    pieces.append(text[last:])
+    return Outgoing(
+        "".join(pieces), _count(pieces[1::2]), {mark: value for value, mark in marks.items()}, nonce
+    )
+
+
+def _secret_kind(kind: str) -> str:
+    if "senha" in kind:
+        return "SENHA"
+    return "CHAVE" if "chave" in kind else "TOKEN"
+
+
+def _count(marks: Sequence[str]) -> dict[str, int]:
+    return dict(Counter(mark[2:].partition("-")[0] for mark in marks))
+
+
+def _new_nonce(text: str) -> str:
+    """Código que não está no texto; com letra e número, para não parecer uma palavra ou valor."""
+    lowered = text.lower()
+    attempt = 0
+    while True:
+        attempt += 1
+        # Um texto feito para conter todos os códigos curtos só consegue deixá-los mais longos.
+        nonce = secrets.token_hex(2 + attempt // 100)
+        mixed = not (nonce.isdigit() or nonce.isalpha())
+        if mixed and nonce not in lowered and nonce not in _recent:
+            _recent.append(nonce)
+            return nonce

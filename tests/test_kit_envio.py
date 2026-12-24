@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import logging
+import random
+import re
 import time
 
 import pytest
 
-from featherbox_kit.outgoing import Span, personal_spans
+from featherbox_kit import outgoing
+from featherbox_kit.outgoing import Integrity, Span, personal_spans, protect
 
 UUID4 = "3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b"
 PIX_CODE = "00020126580014BR.GOV.BCB.PIX0136" + UUID4 + "5204000053039865802BR5903ANA6304A1B2"
@@ -135,3 +140,176 @@ def test_spans_are_in_order_and_do_not_cross():
         Span(16, 30, "CPF"),
         Span(31, 46, "TELEFONE"),
     ]
+
+
+# -- máscara e volta -----------------------------------------------------------
+TOKEN = "gh" + "p_" + "Ficticio0" * 4
+KEY = "\n".join(
+    ("-----BEGIN" + " PRIVATE KEY-----", "Ficticio0" * 4, "-----END" + " PRIVATE KEY-----")
+)
+PERSONAL = "Ana <ana@exemplo.com>, CPF 529.982.247-25, (11) 98765-4321"
+
+
+def marks(text: str) -> list[str]:
+    return re.findall(r"\[\[[A-Z]+-[0-9a-f]{4}-\d+\]\]", text)
+
+
+def test_values_leave_and_come_back():
+    text = f"{PERSONAL}\r\nsenha=abc123 {TOKEN}\n{KEY}\nana@exemplo.com"
+    sent = protect(text)
+    for value in ("ana@", "529", "98765", "abc123", TOKEN, "PRIVATE", "Ficticio"):
+        assert value not in sent.text
+    assert sent.counts == {"EMAIL": 2, "CPF": 1, "TELEFONE": 1, "SENHA": 1, "TOKEN": 1, "CHAVE": 1}
+    first, *_, last = marks(sent.text)
+    assert first == last  # o mesmo e-mail, o mesmo marcador
+    assert len(set(marks(sent.text))) == 6
+    assert sent.restore(sent.text) == text
+    assert sent.check(sent.text) == Integrity() and sent.check(sent.text).ok
+
+
+def test_round_trip_of_random_texts():
+    rng = random.Random(6)
+    pieces = [
+        "é", "🎉", "👩\u200d👧", " ", "\r\n", "\n", "[[", "]]", "[[EMAIL-ab12-1]]", "\u200b", "-",
+        "1", "ana@exemplo.com", "bia@exemplo.com", "529.982.247-25", "52998224725",
+        "(11) 98765-4321", "01310-100", "senha=abc123", 'token: "x1y2z3"', TOKEN, KEY, "@",
+        UUID4, "\ud800",
+    ]  # fmt: skip
+    for _ in range(300):
+        text = "".join(rng.choices(pieces, k=rng.randrange(40)))
+        sent = protect(text)
+        assert sent.restore(sent.text) == text
+        assert sent.check(sent.text).ok
+        for limit in (30, 60):
+            parts = sent.parts(limit)
+            assert "".join(part.text for part in parts) == sent.text
+            assert "".join(part.restore(part.text) for part in parts) == text
+            assert all(len(part.text) <= limit and part.check(part.text).ok for part in parts)
+
+
+def test_many_values_are_never_swapped():
+    """O marcador 1 não pode ser confundido com o 10, nem um valor com outro marcador."""
+    emails = [f"pessoa{number}@exemplo.com" for number in range(150)]
+    sent = protect(" ".join(emails))
+    shuffled = marks(sent.text)
+    random.Random(1).shuffle(shuffled)
+    back = sent.restore(" ".join(shuffled)).split()
+    assert sorted(back) == sorted(emails)
+    assert back == [emails[int(mark[2:-2].rsplit("-")[-1]) - 1] for mark in shuffled]
+
+
+def test_two_texts_in_the_same_request_do_not_mix(monkeypatch):
+    codes = iter(["ab12", "ab12", "cd34"])
+    monkeypatch.setattr(outgoing.secrets, "token_hex", lambda _size: next(codes))
+    monkeypatch.setattr(outgoing, "_recent", outgoing.deque(maxlen=5))
+    first, second = protect("ana@exemplo.com"), protect("bia@exemplo.com")
+    reply = f"{second.text} e {first.text}"
+    assert second.restore(first.restore(reply)) == "bia@exemplo.com e ana@exemplo.com"
+    assert first.check(second.restore(reply)).ok
+
+
+def test_data_as_dictionary_key():
+    data = {"529.982.247-25": {"ana@exemplo.com": ["(11) 98765-4321", 1, None]}, "senha": "abc123"}
+    sent = protect(json.dumps(data, ensure_ascii=False))
+    assert "529" not in sent.text and "ana@" not in sent.text and "abc123" not in sent.text
+    assert sent.restore_data(json.loads(sent.text)) == data
+
+
+def test_restored_keys_never_overwrite_each_other():
+    sent = protect("ana@exemplo.com")
+    data = {sent.text: 1, "ana@exemplo.com": 2, 3: sent.text}
+    assert sent.restore_data(data) == {sent.text: 1, "ana@exemplo.com": 2, 3: "ana@exemplo.com"}
+
+
+def test_data_on_the_boundary_between_parts():
+    text = "x" * 25 + " " + "ana.maria.de.souza@exemplo.com" + "y" * 3
+    for limit in range(20, 60):
+        parts = protect(text).parts(limit)
+        assert not any("ana" in part.text or "exemplo" in part.text for part in parts)
+        assert "".join(part.restore(part.text) for part in parts) == text
+    joined = protect("\u200d" * 9 + "ana@exemplo.com").parts(20)
+    assert sum(part.counts.get("EMAIL", 0) for part in joined) == 1
+    with pytest.raises(ValueError, match="menor que um marcador"):
+        protect(text).parts(5)
+
+
+def test_part_only_restores_its_own_values():
+    first, second = protect("ana@exemplo.com bia@exemplo.com").parts(20)
+    assert first.restore(second.text) == second.text
+    assert first.check(first.text + second.text).unknown == (second.text,)
+
+
+def test_text_that_already_has_a_marker():
+    text = "[[EMAIL-ab12-1]] ana@exemplo.com"
+    sent = protect(text)
+    assert "-ab12-2]]" not in sent.text
+    assert sent.restore(sent.text) == text and sent.check(sent.text).ok
+
+
+def test_text_with_every_short_code_gets_a_longer_one():
+    every = " ".join(f"{number:04x}" for number in range(16**4))
+    sent = outgoing._new_nonce(every)
+    assert len(sent) > 4 and sent not in every
+
+
+def test_changed_markers_are_reported_and_never_become_a_value():
+    sent = protect("ana@exemplo.com 529.982.247-25")
+    email, cpf = marks(sent.text)
+    code = email.split("-")[1]
+    for changed in (
+        email.replace("EMAIL", "CORREIO"),
+        email.replace("EMAIL", "e-mail"),
+        email.replace("-1]]", "-7]]"),
+        email[1:-1],
+        email.replace("-", " - "),
+        email.upper() if email.upper() != email else email.lower(),
+        f"EMAIL-{code}-1",
+    ):
+        result = sent.check(f"{changed} {cpf}")
+        assert result.missing == (email,) and not result.repeated, changed
+        assert len(result.unknown) == 1 and code in result.unknown[0].lower(), changed
+        assert "ana@" not in sent.restore(changed)
+    assert sent.check(cpf) == Integrity(missing=(email,))
+    assert sent.check(f"{email} {email} {cpf}") == Integrity(repeated=(email,))
+    invented = "[[EMAIL-0a0b-1]]" if code != "0a0b" else "[[EMAIL-0a0c-1]]"
+    assert sent.check(f"{sent.text} {invented}") == Integrity(unknown=(invented,))
+    assert sent.restore(invented) == invented
+
+
+def test_personal_false_still_hides_secrets():
+    sent = protect(f"{PERSONAL} senha=abc123", personal=False)
+    assert PERSONAL in sent.text and sent.counts == {"SENHA": 1}
+
+
+def test_crossed_spans_leave_nothing_out():
+    text = "fale com ana@exemplo.com hoje"
+    sent = protect(text, extra=[Span(5, 12, "CODIGO"), Span(25, 29, "CODIGO")])
+    assert re.fullmatch(r"fale \[\[EMAIL-\w+-1\]\] \[\[CODIGO-\w+-2\]\]", sent.text)
+    assert sent.restore(sent.text) == text
+    url = "postgres://ana:" + "p4ssw0rd" + "@db.exemplo.com/x"
+    assert protect(url).counts == {"SENHA": 1}
+
+
+@pytest.mark.parametrize("span", [(0, 0, "A"), (-1, 2, "A"), (0, 99, "A"), (0, 1, "a b")])
+def test_invalid_extra_span_is_refused(span):
+    with pytest.raises(ValueError, match="inválido"):
+        protect("texto", extra=[Span(*span)])
+
+
+def test_original_value_is_not_in_repr_or_log(caplog):
+    caplog.set_level(logging.DEBUG)
+    sent = protect(f"{PERSONAL} senha=abc123")
+    logging.getLogger("teste").info("%s %r", sent, sent.parts(200))
+    logging.getLogger("teste").info("%r", sent.check("[[X-0a0b-1]]"))
+    for value in ("ana@exemplo.com", "529.982", "98765", "abc123"):
+        assert value not in caplog.text
+
+
+@pytest.mark.parametrize("piece", [*ADVERSE, "[[", "[[EMAIL-ab12-1]]", "senha=", "senha=abc123 "])
+def test_mask_is_fast_with_adverse_text(piece):
+    text = (piece * 100_000)[:100_000]
+    begin = time.perf_counter()
+    sent = protect(text)
+    assert sent.check(sent.text).ok
+    assert sent.restore(sent.text) == text
+    assert time.perf_counter() - begin < 2
