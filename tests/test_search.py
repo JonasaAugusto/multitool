@@ -6,6 +6,7 @@ aponte FEATHERBOX_TESTE_MODELO para uma pasta com model.onnx e sentencepiece.bpe
 
 import asyncio
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -265,6 +266,14 @@ def file_server(tmp_path):
     (folder / "m.bin").write_bytes(b"abc")
 
     class Quiet(SimpleHTTPRequestHandler):
+        def send_head(self):
+            """Fecha o arquivo antes de responder: aberto, o Windows não deixa o teste apagá-lo."""
+            source = super().send_head()
+            if source is None:
+                return None
+            with source:
+                return io.BytesIO(source.read())
+
         def log_message(self, *args):
             pass
 
