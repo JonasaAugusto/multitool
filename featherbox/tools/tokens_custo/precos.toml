@@ -1,0 +1,136 @@
+# Preços oficiais em dólar por 1 milhão de tokens, modalidade padrão, lidos na página de cada provedor.
+# Valores em texto, para virarem Decimal sem arredondamento. Preço ausente é desconhecido, nunca zero.
+# "acima_de": a linha vale quando a entrada passa deste número de tokens.
+
+[provedores.deepseek]
+fonte = "https://api-docs.deepseek.com/quick_start/pricing"
+conferido_em = 2026-12-24
+
+[provedores.anthropic]
+fonte = "https://platform.claude.com/docs/en/about-claude/pricing"
+conferido_em = 2026-12-24
+
+[provedores.openai]
+fonte = "https://developers.openai.com/api/docs/pricing"
+conferido_em = 2026-12-24
+
+[provedores.google]
+fonte = "https://aistudio.google.com/docs/pricing"
+conferido_em = 2026-12-24
+
+[[modelos]]
+id = "deepseek/deepseek-flash"
+nome = "DeepSeek Flash"
+nota = "Pico: das 01:00 às 04:00 e das 06:00 às 10:00 UTC, de segunda a sexta, menos feriados chineses."
+precos = [
+  { faixa = "fora_do_pico", entrada = "0.15", cache_lido = "0.003", saida = "0.60" },
+  { faixa = "pico", entrada = "0.30", cache_lido = "0.006", saida = "1.20" },
+]
+
+[[modelos]]
+id = "deepseek/deepseek-v4-pro"
+nome = "DeepSeek V4 Pro"
+nota = "Pico: das 01:00 às 04:00 e das 06:00 às 10:00 UTC, de segunda a sexta, menos feriados chineses."
+precos = [
+  { faixa = "fora_do_pico", entrada = "0.66", cache_lido = "0.022", saida = "1.98" },
+  { faixa = "pico", entrada = "1.32", cache_lido = "0.044", saida = "3.96" },
+]
+
+[[modelos]]
+id = "anthropic/claude-fable-5-2"
+nome = "Claude Fable 5.2"
+nota = "Cache gravado: preço do cache de 5 minutos."
+precos = [
+  { faixa = "padrao", entrada = "8", cache_lido = "0.20", cache_gravado = "10", saida = "40" },
+]
+
+[[modelos]]
+id = "anthropic/claude-opus-5-6"
+nome = "Claude Opus 5.6"
+nota = "Cache gravado: preço do cache de 5 minutos."
+precos = [
+  { faixa = "padrao", entrada = "4", cache_lido = "0.20", cache_gravado = "5", saida = "20" },
+]
+
+[[modelos]]
+id = "anthropic/claude-sonnet-5-6"
+nome = "Claude Sonnet 5.6"
+nota = "Cache gravado: preço do cache de 5 minutos."
+precos = [
+  { faixa = "padrao", entrada = "2", cache_lido = "0.10", cache_gravado = "2.50", saida = "10" },
+]
+
+[[modelos]]
+id = "anthropic/claude-haiku-5-5"
+nome = "Claude Haiku 5.5"
+nota = "Cache gravado: preço do cache de 5 minutos."
+precos = [
+  { faixa = "padrao", entrada = "0.10", cache_lido = "0.01", cache_gravado = "0.125", saida = "0.50" },
+  { faixa = "padrao", acima_de = 100000, entrada = "0.50", cache_lido = "0.05", cache_gravado = "0.625", saida = "2.50" },
+]
+
+[[modelos]]
+id = "openai/gpt-6.3-astra"
+nome = "GPT-6.3 Astra"
+nota = "Cache gravado: preço do cache de 30 minutos."
+precos = [
+  { faixa = "padrao", entrada = "8", cache_lido = "0.40", cache_gravado = "10", saida = "40" },
+  { faixa = "padrao", acima_de = 272000, entrada = "16", cache_lido = "0.80", cache_gravado = "20", saida = "60" },
+]
+
+[[modelos]]
+id = "openai/gpt-6.2-sol"
+nome = "GPT-6.2 Sol"
+nota = "Cache gravado: preço do cache de 30 minutos."
+precos = [
+  { faixa = "padrao", entrada = "2", cache_lido = "0.10", cache_gravado = "2.50", saida = "10" },
+  { faixa = "padrao", acima_de = 272000, entrada = "4", cache_lido = "0.20", cache_gravado = "5", saida = "15" },
+]
+
+[[modelos]]
+id = "openai/gpt-6.1-terra"
+nome = "GPT-6.1 Terra"
+nota = "Cache gravado: preço do cache de 30 minutos."
+precos = [
+  { faixa = "padrao", entrada = "1", cache_lido = "0.05", cache_gravado = "1.25", saida = "5" },
+  { faixa = "padrao", acima_de = 272000, entrada = "2", cache_lido = "0.10", cache_gravado = "2.50", saida = "7.50" },
+]
+
+[[modelos]]
+id = "openai/gpt-6-luna"
+nome = "GPT-6 Luna"
+nota = "Cache gravado: preço do cache de 30 minutos."
+precos = [
+  { faixa = "padrao", entrada = "0.10", cache_lido = "0.01", cache_gravado = "0.125", saida = "0.50" },
+  { faixa = "padrao", acima_de = 272000, entrada = "0.20", cache_lido = "0.02", cache_gravado = "0.25", saida = "0.75" },
+]
+
+[[modelos]]
+id = "openai/gpt-4o"
+nome = "GPT-4o"
+precos = [
+  { faixa = "padrao", entrada = "2.50", cache_lido = "1.25", saida = "10" },
+]
+
+[[modelos]]
+id = "google/gemini-4-carbon"
+nome = "Gemini Carbon"
+nota = "O Google anuncia cobrança de cache gravado nos modelos Gemini 4 a partir de 12/01/2027."
+precos = [
+  { faixa = "padrao", entrada = "4", cache_lido = "0.20", saida = "20" },
+]
+
+[[modelos]]
+id = "google/gemini-4-neon"
+nome = "Gemini Neon"
+nota = "O Google anuncia cobrança de cache gravado nos modelos Gemini 4 a partir de 12/01/2027."
+precos = [
+  { faixa = "padrao", entrada = "3", cache_lido = "0.15", saida = "15" },
+]
+
+[[modelos]]
+id = "google/gemini-helium"
+nome = "Gemini Helium"
+precos = [
+  { faixa = "padrao", entrada = "1.50", cache_lido = "0.075", saida = "7.50" },
+]
