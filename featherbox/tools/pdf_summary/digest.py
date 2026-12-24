@@ -36,7 +36,7 @@ from .proof import (
 MAX_POINTS = 60  # por parte
 NOT_ASKED = "ainda não foi pedida"
 _FORMAT = 1  # do andamento salvo; mude se a divisão ou a leitura da resposta mudar
-_KINDS = tuple(key for key, _ in SECTIONS)
+KINDS = tuple(key for key, _ in SECTIONS)
 
 _SYSTEM = """Você resume documentos em português do Brasil, um pedaço por vez.
 {rules}
@@ -147,7 +147,7 @@ def prepare_digest(document: Document, focus: str = "", *, personal: bool = True
     if not blocks:
         raise SummaryError("Não encontrei texto para resumir.")
     frame = Frame.new(document.paged)
-    system = _SYSTEM.format(rules=frame.rules, kinds=", ".join(_KINDS))
+    system = _SYSTEM.format(rules=frame.rules, kinds=", ".join(KINDS))
     parts = []
     for block in blocks:
         text = "Resuma o documento abaixo."
@@ -217,7 +217,7 @@ def _read(data: Any, request: Request) -> Reply:
     if raw is None:  # formato antigo: listas de textos, sem citação
         raw = [
             {"tipo": kind, "texto": str(text)}
-            for kind in _KINDS
+            for kind in KINDS
             for text in (data[kind] if isinstance(data.get(kind), list) else [data.get(kind)])
             if isinstance(text, str | int | float)
         ]
@@ -286,7 +286,7 @@ def _part(part: Part, reply: Reply, document: Document) -> PartDigest:
 
 
 def _kind(kind: str) -> str:
-    return kind if kind in _KINDS else _KINDS[0]
+    return kind if kind in KINDS else KINDS[0]
 
 
 # -- andamento -----------------------------------------------------------------
