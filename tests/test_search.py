@@ -339,6 +339,26 @@ def test_params_are_validated_against_the_manifest():
     assert validate_params(MANIFESTS["snippets"], {"rodar": "format c:"})[0] == {}
 
 
+@pytest.mark.parametrize(
+    "value,accepted",
+    [
+        ("https://exemplo.com.br/saude", True),
+        ("https://Exemplo.com.br/saude/", True),
+        ("http://exemplo.com.br/saude", False),  # a pessoa pediu https
+        ("https://exemplo.com", False),  # começo do que foi digitado: outro servidor
+        ("https://lo.com.br/saude", False),  # fim do que foi digitado
+        ("https://exemplo.com.br/s", False),
+        ("https://painel.test", True),  # digitado sem o esquema
+        ("http://painel.test/", True),
+        ("https://ainel.test", False),
+    ],
+)
+def test_address_is_the_whole_word_the_user_typed(value, accepted):
+    query = "monitorar (https://exemplo.com.br/saude), e também painel.test."
+    found = validate_params(MANIFESTS["ping"], {"url": value}, query)[0]
+    assert found == ({"url": value} if accepted else {})
+
+
 def test_addresses_must_come_from_the_user():
     ping = MANIFESTS["ping"]
     query = "monitorar https://example.com/saude"

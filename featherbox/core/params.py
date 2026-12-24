@@ -86,5 +86,10 @@ def _address(value: Any, query: str) -> str | None:
         return None
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return None
-    typed = value.split("://", 1)[1].rstrip("/")
-    return value if typed.casefold() in query.casefold() else None
+    # A palavra inteira, e não um pedaço dela: "lo.com" não é o "exemplo.com.br" digitado.
+    wanted = value.rstrip("/").casefold()
+    for word in query.split():
+        word = word.strip("\"'“”‘’()[]<>,;!?.").rstrip("/").casefold()
+        if word == wanted or ("://" not in word and word == wanted.split("://", 1)[1]):
+            return value
+    return None
