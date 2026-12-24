@@ -306,7 +306,7 @@ class YoutubePage(ToolPage):
         self._end()
         self.result_label.setText(
             f"{artifact.name}\n{logic.describe(outcome)}\nNão foi salvo na sua pasta. "
-            f"{self.ctx.unsaved_note} Ao enviar outro, este é apagado."
+            f"{self.ctx.unsaved_note} Se for entregue, é apagado quando você enviar outro."
         )
         if self.isVisible():
             self.send()
