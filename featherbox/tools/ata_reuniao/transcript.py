@@ -15,6 +15,8 @@ from dataclasses import dataclass, replace
 MAX_CHARS = 5_000_000
 MAX_BYTES = 4 * MAX_CHARS
 MAX_LINES = 200_000
+# As marcas de horário alongam o texto: o que coube na leitura tem de caber na edição.
+MAX_EDIT_CHARS = MAX_CHARS + 20 * MAX_LINES
 MAX_WARNINGS = 20
 MAX_SECONDS = 1000 * 3600
 NO_TIME = "sem horário"
@@ -176,7 +178,7 @@ def from_editable(text: str, original: Transcript | None = None) -> Transcript:
     A marca só tem segundos. Com `original`, a fala que mantém a marca recupera os
     milésimos e o fim. O `original` não muda: serve para desfazer a edição.
     """
-    if len(text) > MAX_CHARS:
+    if len(text) > MAX_EDIT_CHARS:
         raise TranscriptError(_too_big())
     warnings = _Warnings()
     cues = [_edited_cue(number, row, warnings) for number, row in enumerate(_rows(text), 1) if row]

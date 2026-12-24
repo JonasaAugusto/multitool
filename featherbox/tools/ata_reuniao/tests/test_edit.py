@@ -127,7 +127,12 @@ def test_empty_text_has_no_lines_and_huge_text_is_refused():
     assert from_editable("").lines == ()
     assert to_editable(from_segments([])) == ""
     with pytest.raises(TranscriptError, match="grande demais"):
-        from_editable("a" * (transcript.MAX_CHARS + 1))
+        from_editable("a" * (transcript.MAX_EDIT_CHARS + 1))
+
+
+def test_file_at_the_size_limit_can_still_be_edited():
+    before = parse("a" * transcript.MAX_CHARS)
+    assert from_editable(to_editable(before), before).lines == before.lines
 
 
 def test_many_lines_in_the_same_second():
