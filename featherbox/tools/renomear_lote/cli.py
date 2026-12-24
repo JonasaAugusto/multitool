@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import csv
 import io
 import os
@@ -12,10 +13,13 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from featherbox_kit import cli
+from featherbox_kit.ai import AIClient, AIError
+from featherbox_kit.cli_ai import add_ai, add_preview, client_or_env, show_sending, show_usage
 from featherbox_kit.data import JsonData
 from featherbox_kit.files import same_file
+from featherbox_kit.outgoing import sending
 
-from . import apply, names, plan, rules
+from . import apply, names, plan, rules, suggest
 from .journal import Batch, Journal, RenameError
 
 _SIDES = {"antes": "before", "depois": "after"}
@@ -60,6 +64,16 @@ def _parser() -> argparse.ArgumentParser:
     group.add_argument(
         "--permitir-extensao", action="store_true", help="aceita mudar a extensão (com --csv)"
     )
+
+    group = parser.add_argument_group("nomes sugeridos pela IA")
+    group.add_argument(
+        "--pedir",
+        metavar="TEXTO",
+        help="diz à IA como você quer os nomes. Só os nomes dos arquivos são enviados, e ela não "
+        "sabe o que há dentro deles. Com --aplicar, a prévia aparece e é preciso digitar sim",
+    )
+    add_preview(parser)
+    add_ai(parser, "com --pedir, os nomes dos arquivos, sem a pasta e sem o conteúdo, e o pedido")
 
     group = parser.add_argument_group("desfazer e recuperar")
     actions = group.add_mutually_exclusive_group()
@@ -120,26 +134,50 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     ruled = _rules(args) != rules.Rules(start=args.inicio, digits=min(args.digitos, 20))
     if args.so_possivel and not args.desfazer:
         parser.error("--so-possivel só vale com --desfazer")
+    asked = args.pedir is not None
+    if (args.ver_envio or args.sem_mascara or args.modelo or args.uso) and not asked:
+        parser.error("--ver-envio, --sem-mascara, --modelo e --uso só valem com --pedir")
+    if args.ver_envio and args.aplicar:
+        parser.error("--ver-envio só mostra; tire o --aplicar")
     if action:
-        if args.caminhos or args.aplicar or ruled or args.csv:
+        if args.caminhos or args.aplicar or ruled or args.csv or asked:
             parser.error("desfazer e recuperar não aceitam caminhos nem nomes novos")
     elif not args.caminhos:
         parser.error("informe os arquivos ou a pasta")
-    elif args.csv and ruled:
-        parser.error("use --csv ou as regras, não os dois")
-    elif not args.csv and not ruled:
-        parser.error("diga como ficam os nomes: use as regras ou --csv")
+    elif [ruled, bool(args.csv), asked].count(True) > 1:
+        parser.error("use as regras, --csv ou --pedir, um por vez")
+    elif not (ruled or args.csv or asked):
+        parser.error("diga como ficam os nomes: use as regras, --csv ou --pedir")
 
 
-def _history(args: argparse.Namespace) -> Path:
-    if args.historico is not None:
-        return args.historico
+def default_history() -> Path:
+    """Onde fica o histórico de quem não escolheu outro lugar. É o mesmo da tela avulsa."""
     base = os.environ.get("LOCALAPPDATA")
     if not base:
         raise RenameError(
             "LOCALAPPDATA não está definida; use --historico para escolher o arquivo."
         )
     return Path(base) / "renomear_lote" / "historico.json"
+
+
+def _ask(
+    items: Sequence[plan.Item], request: suggest.Request, args: argparse.Namespace, client: AIClient
+) -> plan.Plan:
+    def step(number: int, total: int) -> None:
+        print(f"Pedido {number} de {total}", file=sys.stderr, flush=True)
+
+    found = asyncio.run(suggest.suggest(client, args.modelo, request, on_progress=step))
+    if args.uso:
+        show_usage(found.usage, found.model)
+    for warning in found.warnings:
+        print(f"Aviso: {warning}", file=sys.stderr)
+    return suggest.review(items, found.names, found.notes)
+
+
+def _agreed() -> bool:
+    """A resposta da IA muda a cada vez: quem usa precisa ver esta prévia antes de renomear."""
+    print("Digite sim para renomear como na prévia acima: ", end="", file=sys.stderr, flush=True)
+    return sys.stdin.readline().strip().lower() == "sim"
 
 
 def _from_csv(name: str, items: Sequence[plan.Item]) -> dict[Path, str]:
@@ -256,14 +294,21 @@ def _recover(args: argparse.Namespace, journal: Journal) -> int:
     )
 
 
-def _rename(args: argparse.Namespace) -> int:
+def _rename(args: argparse.Namespace, client: AIClient | None) -> int:
     items, warnings = plan.collect(args.caminhos, recursive=args.recursivo)
     for warning in warnings:
         print(f"Aviso: {warning}", file=sys.stderr)
     if not items:
         raise RenameError("Nenhum arquivo para renomear.")
-    wanted = _from_csv(args.csv, items) if args.csv else rules.apply_rules(items, _rules(args))
-    preview = plan.build(items, wanted, allow_extension=args.permitir_extensao)
+    if args.pedir is not None:
+        request = suggest.prepare(items, args.pedir, personal=not args.sem_mascara)
+        if args.ver_envio:
+            show_sending(sending(request.conversations, request.protected))
+            return 0
+        preview = _ask(items, request, args, client_or_env(client))
+    else:
+        wanted = _from_csv(args.csv, items) if args.csv else rules.apply_rules(items, _rules(args))
+        preview = plan.build(items, wanted, allow_extension=args.permitir_extensao)
     _show(preview)
     if not args.aplicar:
         print("Nada foi renomeado. Use --aplicar para renomear.", file=sys.stderr)
@@ -273,10 +318,13 @@ def _rename(args: argparse.Namespace) -> int:
             print("Não há o que mudar.")
             return 0
         raise RenameError("Há nomes bloqueados. Nada foi renomeado.")
-    history = _history(args)
+    history = args.historico or default_history()
     for row in preview.rows:
         if row.status == plan.CHANGES and same_file(row.item.path, history):
             raise RenameError("O histórico está entre os arquivos do lote. Nada foi renomeado.")
+    if args.pedir is not None and not _agreed():
+        print("Nada foi renomeado.", file=sys.stderr)
+        return 0
     journal = _journal(history)
     code = _follow(
         "Renomeando",
@@ -295,7 +343,7 @@ def _journal(path: Path) -> Journal:
     return journal
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
     cli.setup_streams()
     parser = _parser()
     args = parser.parse_args(argv)
@@ -303,10 +351,10 @@ def main(argv: list[str] | None = None) -> int:
 
     def action() -> int:
         if any(getattr(args, name) for name in _ACTIONS):
-            return _recover(args, _journal(_history(args)))
-        return _rename(args)
+            return _recover(args, _journal(args.historico or default_history()))
+        return _rename(args, client)
 
-    return cli.run(action, RenameError)
+    return cli.run(action, RenameError, AIError)
 
 
 if __name__ == "__main__":

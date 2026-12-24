@@ -1,4 +1,5 @@
 import _thread
+import io
 import os
 import subprocess
 import sys
@@ -7,6 +8,7 @@ import pytest
 
 from .. import apply, cli, journal, plan
 from .test_apply import before_step, born, preview, write
+from .test_suggest import FakeAI, renamed
 
 
 @pytest.fixture(autouse=True)
@@ -262,3 +264,89 @@ def test_runs_as_a_module_without_the_app_or_qt(folder, tmp_path):
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
     assert "ação.txt -> acao.txt" in done.stdout.decode("utf-8")
     assert plan.collect([folder])[0][0].path.name == "ação.txt"
+
+
+# -- com IA -----------------------------------------------------------------
+
+
+def ask(ai, *args):
+    return cli.main([str(arg) for arg in args], client=ai)
+
+
+def typing(monkeypatch, text):
+    monkeypatch.setattr("sys.stdin", io.StringIO(text))
+
+
+def test_asking_only_shows_the_suggestions(folder, local, capsys):
+    write(folder, "a.txt", "b.txt")
+    ai = FakeAI(renamed(lambda name: f"novo {name}"))
+    assert ask(ai, folder, "--pedir", "ponha novo antes", "--uso") == 0
+    out, err = capsys.readouterr()
+    assert "  a.txt -> novo a.txt" in out and "Mudam: 2." in out
+    assert "Nada foi renomeado" in err and "Tokens: entrada 10" in err
+    assert born(folder) == {"a.txt": "a.txt", "b.txt": "b.txt"} and not local.exists()
+
+
+@pytest.mark.parametrize("answer", ["", "\n", "s\n", "não\n"])
+def test_applying_a_suggestion_needs_a_typed_yes(folder, local, monkeypatch, capsys, answer):
+    write(folder, "a.txt")
+    typing(monkeypatch, answer)
+    ai = FakeAI(renamed(lambda name: f"novo {name}"))
+    assert ask(ai, folder, "--pedir", "x", "--aplicar") == 0
+    out, err = capsys.readouterr()
+    assert "a.txt -> novo a.txt" in out and "Nada foi renomeado." in err
+    assert born(folder) == {"a.txt": "a.txt"} and not local.exists()
+
+
+def test_a_confirmed_suggestion_can_be_undone(folder, monkeypatch):
+    write(folder, "a.txt")
+    typing(monkeypatch, "Sim\n")
+    ai = FakeAI(renamed(lambda name: f"novo {name}"))
+    assert ask(ai, folder, "--pedir", "x", "--aplicar") == 0 and len(ai.received) == 1
+    assert born(folder) == {"novo a.txt": "a.txt"}
+    assert run("--desfazer") == 0 and born(folder) == {"a.txt": "a.txt"}
+
+
+def test_a_blocked_suggestion_is_not_applied(folder, monkeypatch, capsys):
+    write(folder, "a.txt", "b.txt")
+    typing(monkeypatch, "sim\n")
+    assert ask(FakeAI(renamed(lambda _: "x")), folder, "--pedir", "x", "--aplicar") == 1
+    assert "Há nomes bloqueados" in capsys.readouterr().err
+    assert born(folder) == {"a.txt": "a.txt", "b.txt": "b.txt"}
+
+
+def test_the_shown_text_is_what_would_go(folder, capsysbinary):
+    write(folder, "ata 529.982.247-25.txt")
+    ai = FakeAI(renamed(str))
+    assert ask(ai, folder, "--pedir", "traduza", "--ver-envio") == 0
+    out, err = capsysbinary.readouterr()
+    text = out.decode("utf-8")
+    assert ai.received == [] and "ata [[CPF-" in text and "529" not in text
+    assert folder.name not in text and "Mascarados: CPF 1." in err.decode("utf-8")
+    assert ask(ai, folder, "--pedir", "traduza", "--ver-envio", "--sem-mascara") == 0
+    assert "529.982.247-25" in capsysbinary.readouterr().out.decode("utf-8")
+
+
+def test_the_preview_needs_no_key_and_asking_does(folder, monkeypatch, capsys):
+    write(folder, "a.txt")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    assert run(folder, "--pedir", "x", "--ver-envio") == 0
+    assert run(folder, "--pedir", "x") == 1
+    assert "DEEPSEEK_API_KEY" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--pedir", "x", "--prefixo", "y"),
+        ("--pedir", "x", "--csv", "y.csv"),
+        ("--pedir", "x", "--ver-envio", "--aplicar"),
+        ("--prefixo", "y", "--ver-envio"),
+        ("--prefixo", "y", "--uso"),
+    ],
+)
+def test_options_that_do_not_go_together(folder, args):
+    write(folder, "a.txt")
+    with pytest.raises(SystemExit) as caught:
+        run(folder, *args)
+    assert caught.value.code == 2
