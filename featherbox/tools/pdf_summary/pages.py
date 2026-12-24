@@ -10,14 +10,17 @@ from __future__ import annotations
 
 import re
 import signal
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import islice
+from pathlib import Path
 from typing import Any
 
 from featherbox_kit import inference, processes
+from featherbox_kit.ocr import layout, runner
 
 from . import logic
 from .logic import SummaryError
@@ -27,8 +30,14 @@ MAX_CHARS = 3_000_000
 PAGE_SECONDS = 45  # sem notícia por esse tempo, a página é dada como perdida
 MAX_BREAKS = 3  # páginas que podem travar ou derrubar a leitura antes de desistir das seguintes
 MIN_LETTERS = 200  # com menos que isso, imagem em metade da página é digitalização
+_MAX_SIDE = 20_000  # pixels: uma página fininha não vira uma tira sem fim
 _MAX_OBJECTS = 2000  # desenhos olhados por página à procura de imagem
+OCR_BATCH = 10  # imagens no disco ao mesmo tempo
+OCR_DPI = 200
+MAX_PIXELS = 25_000_000  # por página
 MEMORY_LIMIT = 1536 * 1024 * 1024
+
+_STOPPED = "O reconhecimento das páginas digitalizadas parou:"
 
 Progress = Callable[[int, int], None]  # páginas prontas, total
 
@@ -119,6 +128,132 @@ def pages_to_ocr(document: Document) -> tuple[int, ...]:
 
 def _pending(pages: Iterable[PageText]) -> list[int]:
     return [p.number for p in pages if p.scanned and p.origin in ("texto", "vazia")]
+
+
+def read_scans(
+    data: bytes,
+    document: Document,
+    numbers: Iterable[int],
+    folder: Path,
+    *,
+    cancel: threading.Event | None = None,
+    on_progress: Progress | None = None,
+    extract: Callable[..., list[runner.Document]] = runner.extract,
+) -> Document:
+    """Reconhece, neste computador, o texto das páginas pedidas.
+
+    Cancelar não é erro: volta o documento com as páginas prontas, e as outras continuam em
+    ``pages_to_ocr``. As imagens ficam numa subpasta de ``folder``, apagada no fim.
+    """
+    _check_size(data)
+    pages = {page.number: page for page in document.pages}
+    wanted = sorted(set(numbers))
+    if not document.paged or any(number not in pages for number in wanted):
+        raise SummaryError("A página pedida não está neste documento.")
+    cancel = cancel or threading.Event()
+    left = MAX_CHARS - sum(len(page.text) for page in pages.values())
+    stopped, worked = "", False
+    for start in range(0, len(wanted), OCR_BATCH):
+        batch = wanted[start : start + OCR_BATCH]
+
+        def report(done: int, start: int = start) -> None:
+            if on_progress is not None:
+                on_progress(start + done, len(wanted))
+
+        try:
+            texts = _read_batch(data, batch, folder, cancel, report, extract, worked)
+        except (Cancelled, runner.Cancelled):
+            break
+        except (SummaryError, runner.OcrError) as error:
+            stopped = f"{_STOPPED} {error}"
+            break
+        worked = worked or any(text is not None for text in texts.values())
+        for number in batch:
+            page, text = pages[number], texts[number]
+            if text is None:
+                pages[number] = replace(page, origin="falhou")
+            elif not text:  # nada a reconhecer: fica o que o PDF já trazia
+                origin = "texto" if page.text else "vazia"
+                pages[number] = replace(page, origin=origin, scanned=False)
+            elif len(text) - len(page.text) > left:
+                stopped = f"{_STOPPED} limite de {_number(MAX_CHARS)} caracteres."
+                break
+            else:
+                left -= len(text) - len(page.text)
+                pages[number] = PageText(number, text, "ocr", page.scanned)
+        if stopped:
+            break
+        report(len(batch))
+    old = _page_warnings(document.pages)
+    notes = [w for w in document.warnings if w not in old and not w.startswith(_STOPPED)]
+    result = tuple(pages[page.number] for page in document.pages)
+    notes += [*_page_warnings(result), *([stopped] if stopped else [])]
+    return replace(document, pages=result, warnings=tuple(notes))
+
+
+def _read_batch(
+    data: bytes,
+    batch: list[int],
+    folder: Path,
+    cancel: threading.Event,
+    report: Callable[[int], None],
+    extract: Callable[..., list[runner.Document]],
+    worked: bool,
+) -> dict[int, str | None]:
+    """O texto de cada página; None é a que não pôde ser desenhada ou reconhecida.
+
+    Se o lote inteiro falha, tenta uma imagem por vez. ``worked`` diz se o OCR já leu alguma página:
+    sem isso, a falha pode ser do próprio OCR, e o erro sobe em vez de condenar as páginas.
+    """
+    texts: dict[int, str | None] = dict.fromkeys(batch)
+    with tempfile.TemporaryDirectory(
+        prefix="paginas-", dir=folder, ignore_cleanup_errors=True
+    ) as images:
+        files: dict[int, Path] = {}
+
+        def on_page(number: int, name: str | None) -> None:
+            if name:
+                files[number] = Path(images, name)
+
+        options = {"folder": images, "dpi": OCR_DPI, "pixels": MAX_PIXELS}
+        _run_pages(data, "draw", batch, options, {}, on_page, cancel)
+        if not files:
+            return texts
+        done = 0
+
+        def read(sources: list[Path]) -> list[runner.Document]:
+            return extract(
+                sources,
+                on_status=lambda status: report(done + int(status.fraction * len(sources))),
+                cancel=cancel,
+            )
+
+        def keep(number: int, found: runner.Document) -> None:
+            if not found.error:
+                texts[number] = "\n\n".join(layout.to_text(p.items) for p in found.pages).strip()
+
+        try:
+            for number, found in zip(files, read(list(files.values())), strict=True):
+                keep(number, found)
+            return texts
+        except runner.Cancelled:
+            raise
+        except runner.OcrError:
+            if len(files) == 1 and not worked:
+                raise
+        if len(files) == 1:
+            return texts
+        for number, file in files.items():
+            try:
+                keep(number, read([file])[0])
+                worked = True
+            except runner.Cancelled:
+                raise
+            except runner.OcrError:
+                if not worked and done + 1 >= min(3, len(files)):
+                    raise
+            done += 1
+    return texts
 
 
 def _check_size(data: bytes) -> None:
@@ -354,4 +489,36 @@ def _clean(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
-_JOBS = {"read": _read}
+def _draw(queue: Any, document: Any, task: dict[str, Any]) -> None:
+    """Uma imagem PNG por página, em ``folder``."""
+    import pypdfium2 as pdfium
+
+    queue.put(("info", {"total": len(document)}))
+    for number in task["numbers"]:
+        name = f"pagina-{number:04d}.png"
+        try:
+            page = document[number - 1]
+            try:
+                image = _image(page, task["dpi"] / 72, task["pixels"])
+                image.save(Path(task["folder"], name), "PNG", compress_level=1)
+            finally:
+                page.close()
+        except (pdfium.PdfiumError, MemoryError, ValueError):
+            name = None
+        queue.put(("page", (number, name)))
+
+
+def _image(page: Any, scale: float, pixels: int) -> Any:
+    """A página desenhada, em RGB; a escala diminui se a imagem passar do limite."""
+    width, height = page.get_size()
+    if not (width > 0 and height > 0):
+        raise ValueError("página sem tamanho")
+    scale = min(scale, (pixels / (width * height)) ** 0.5, _MAX_SIDE / max(width, height))
+    bitmap = page.render(scale=scale)
+    try:
+        return bitmap.to_pil().convert("RGB")
+    finally:
+        bitmap.close()
+
+
+_JOBS = {"read": _read, "draw": _draw}
