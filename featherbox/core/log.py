@@ -14,6 +14,7 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"sk-[A-Za-z0-9_\-]{8,}"), "sk-***"),
     (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-/+=]{8,}"), "Bearer ***"),
     (re.compile(r"ya29\.[A-Za-z0-9_\-.]+"), "ya29.***"),
+    (re.compile(r"AIza[A-Za-z0-9_\-]{20,}"), "AIza***"),
     (re.compile(r"1//[A-Za-z0-9_\-]{10,}"), "1//***"),
     (re.compile(r"GOCSPX-[A-Za-z0-9_\-]+"), "GOCSPX-***"),
     (

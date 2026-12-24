@@ -14,7 +14,7 @@ from loguru import logger
 from featherbox.core import credentials
 from featherbox.core.credentials import CredentialError, CredentialStore
 from featherbox.core.crypto import Cipher
-from featherbox.core.log import setup_logging
+from featherbox.core.log import redact, setup_logging
 
 # Inventados e montados por partes, para o verificador de segredos não os confundir com reais.
 AI_KEY = "-".join(("sk", "inventada", "0123456789"))
@@ -292,3 +292,9 @@ def test_closed_store_does_not_reopen(store):
     with pytest.raises(CredentialError):
         store.get("a")
     assert not store.available
+
+
+def test_log_hides_the_keys_of_every_service():
+    tail = "abcdefghij0123456789ABCDEFGHIJ01234"
+    for prefix in ("AIza", "sk-", "sk-proj-", "sk-ant-api03-", "sk-or-v1-", "GOCSPX-"):
+        assert tail[:12] not in redact(f"falhou com {prefix}{tail} no pedido")
