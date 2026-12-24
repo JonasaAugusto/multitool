@@ -1,4 +1,5 @@
 import io
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -105,3 +106,76 @@ def test_help_warns_about_sending(capsys):
     assert stop.value.code == 0
     text = " ".join(capsys.readouterr().out.split())
     assert "enviados à DeepSeek" in text and "DEEPSEEK_API_KEY" in text
+
+
+def test_adjust_sends_one_request_and_prints_the_new_prompt(source, client, capsysbinary):
+    assert cli.main([source, "--ajustar", "mais curto", "--uso"], client) == 0
+    out, err = capsysbinary.readouterr()
+    assert out == OUTPUT and "total 15" in err.decode("utf-8") and len(client.calls) == 1
+    sent = client.calls[0][0][1]["content"]
+    assert TEXT in sent and "\nmais curto\n" in sent
+
+
+def test_adjust_warns_on_stderr(tmp_path, client, capsys):
+    file = tmp_path / "prompt.md"
+    file.write_text("Revise [tom] para {{nome}}. " + "Mantenha os exemplos. " * 9, "utf-8")
+    assert cli.main([str(file), "--ajustar", "mude o tom"], client) == 0
+    out, err = capsys.readouterr()
+    assert out.encode() == OUTPUT
+    assert "Aviso: O prompt encolheu" in err and "[tom], {{nome}}" in err
+
+
+def test_adjust_that_changes_nothing(tmp_path, client, capsys):
+    file = tmp_path / "prompt.md"
+    file.write_bytes(OUTPUT)
+    assert cli.main([str(file), "--ajustar", "revise"], client) == 0
+    out, err = capsys.readouterr()
+    assert out.encode() == OUTPUT and "Nada mudou" in err
+
+
+@pytest.mark.parametrize("extra", [[], ["--ajustar", "mais curto"]])
+def test_preview_is_what_is_sent_and_needs_no_key(tmp_path, client, capsysbinary, extra):
+    file = tmp_path / "prompt.md"
+    email = "ana" + "@exemplo.com"
+    file.write_text(f"Fale com {email}", "utf-8")
+    assert cli.main([str(file), *extra, "--ver-envio"]) == 0
+    shown, err = (stream.decode("utf-8") for stream in capsysbinary.readouterr())
+    assert email not in shown and "nada foi enviado" in err and "EMAIL 1" in err
+    assert cli.main([str(file), *extra], client) == 0
+
+    def fixed(text):  # os códigos sorteados mudam a cada execução
+        return re.sub(r"-[0-9a-f]{4,16}(?=[->\]])", "-código", text)
+
+    assert fixed(client.calls[0][0][1]["content"]) == fixed(shown)
+    capsysbinary.readouterr()
+    assert cli.main([str(file), *extra, "--ver-envio", "--sem-mascara"]) == 0
+    assert email in capsysbinary.readouterr()[0].decode("utf-8")
+
+
+def test_compare_uses_no_ai(tmp_path, client, capsys):
+    old, new = tmp_path / "anterior.md", tmp_path / "atual.md"
+    old.write_text("Use dois exemplos.", "utf-8")
+    new.write_text("Use três exemplos.", "utf-8")
+    assert cli.main([str(new), "--comparar", str(old)], client) == 0
+    assert "retirado “dois”; incluído “três”" in capsys.readouterr().out
+    new.write_text("x" * 100_001, "utf-8")
+    assert cli.main([str(new), "--comparar", str(old)], client) == 1
+    assert "grande demais" in capsys.readouterr().err and not client.calls
+
+
+@pytest.mark.parametrize(
+    "args", [["a", "--ajustar", "b", "--comparar", "c"], ["-", "--comparar", "-"]]
+)
+def test_conflicting_options_are_a_usage_error(args, client):
+    with pytest.raises(SystemExit) as stop:
+        cli.main(args, client)
+    assert stop.value.code == 2 and not client.calls
+
+
+def test_cut_reply_writes_nothing_and_shows_the_cost(source, client, tmp_path, capsys):
+    client.finish_reason = "length"
+    target = tmp_path / "prompt.txt"
+    args = [source, "--ajustar", "mais curto", "--saida", str(target), "--uso"]
+    assert cli.main(args, client) == 1
+    err = capsys.readouterr().err
+    assert "cortada" in err and "total 15" in err and not target.exists()
