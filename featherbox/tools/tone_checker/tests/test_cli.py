@@ -60,7 +60,9 @@ def test_rewrite_sends_the_style(message, style, capsys):
 
 def test_standard_input(monkeypatch, capsys):
     client = ChatOnly()
-    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO("Olá, João".encode()), "cp1252"))
+    monkeypatch.setattr(
+        sys, "stdin", io.TextIOWrapper(io.BytesIO("Olá, João, de novo".encode()), "cp1252")
+    )
     assert cli.main(["-"], client) == 0
     assert "Olá, João" in _sent(client) and capsys.readouterr().out == ANALYSIS
 

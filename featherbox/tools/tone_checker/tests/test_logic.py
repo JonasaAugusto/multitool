@@ -1,9 +1,10 @@
 import asyncio
 import json
+from dataclasses import replace
 
 import pytest
 
-from featherbox_kit.ai import AIConnectionError, AIError, ChatResult, Usage
+from featherbox_kit.ai import AIConnectionError, AIError, ChatResult, IncompleteError, Usage
 
 from .. import logic
 
@@ -40,7 +41,12 @@ def test_style_only_leaves_on_rewrite():
 
 @pytest.mark.parametrize(
     "kwargs",
-    [{"text": " "}, {"text": "x" * 8001}, {"text": "x", "style": "y" * 8001, "rewrite": True}],
+    [
+        {"text": " "},
+        {"text": "x" * 8001},
+        {"text": "x", "style": "y" * 8001, "rewrite": True},
+        {"text": "x", "context": "z" * 501},
+    ],
 )
 def test_prepare_rejects(kwargs):
     with pytest.raises(logic.InputError):
@@ -91,3 +97,88 @@ def test_analysis_keeps_the_original_text():
 def test_failures_are_ai_errors(client, expected):
     with pytest.raises(AIError, match=expected):
         asyncio.run(logic.review(client, None, logic.prepare("oi")))
+
+
+def reviewed(message, *, rewrite=False, **reply):
+    data = {"tom": "ok", "explicacao": "", "pontos": [], **reply}
+    request = logic.prepare(message, rewrite=rewrite)
+    return asyncio.run(logic.review(ChatOnly(data), None, request))
+
+
+def quoted(message, quote):
+    point = {"trecho": quote, "problema": "é seco", "sugestao": "suavize"}
+    return reviewed(message, pontos=[point])
+
+
+@pytest.mark.parametrize(
+    "message,quote,shown",
+    [
+        ("Manda  isso\nDE NOVO, vai", "manda isso de novo", "Manda  isso\nDE NOVO"),
+        ("Você disse “já vai” ontem", '"Você disse "já vai""', "Você disse “já vai"),
+        ("Isso é sério — muito", "é sério - muito", "é sério — muito"),
+        ("Voce\u0302 atrasou", "você atrasou", "Voce\u0302 atrasou"),
+        ("Poxa... de novo?", "Poxa… de novo?", "Poxa... de novo?"),
+        ("Cadê o relatório? Preciso dele hoje.", "Cadê o ... hoje", "Cadê o […] hoje"),
+        ("Cadê o relatório? Preciso dele hoje.", "(...) Preciso dele", "Preciso dele"),
+        ("Cadê o relatório? Preciso dele hoje.", "hoje ... Cadê", None),
+        ("Cadê o relatório? Preciso dele hoje.", "Cadê ... amanhã", None),
+        ("Cadê o relatório?", "a ... o", None),
+        ("Devo 1.500 reais", "500 reais", None),
+        ("Relatórios atrasados", "Relatório", None),
+        ("Não concordo com isso", "concordo com isso", "Não concordo com isso"),
+        ("Anda logo!!!", "!!!", "!!!"),
+        ("oi", "NÃO EXISTE", None),
+        ("oi", ".*", None),
+    ],
+)
+def test_quote_is_checked_against_the_message(message, quote, shown):
+    result = quoted(message, quote)
+    (issue,) = result.issues
+    text = logic.render_analysis(result)
+    assert (issue.excerpt, issue.found) == (shown or "", shown is not None)
+    assert issue.problem == "é seco" and "é seco" in text and "suavize" in text
+    if shown is None:
+        assert "“" not in text and "não está na sua mensagem" in text and "não conferida" in text
+        assert quote not in text
+    else:
+        assert f"“{shown}”" in text and "não conferida" not in text
+
+
+def test_general_remark_has_no_quote():
+    result = quoted("oi", "")
+    assert result.issues[0].found and logic.render_analysis(result).startswith("• é seco")
+
+
+def test_quotes_inside_the_explanation_are_checked_too():
+    result = reviewed(
+        "Cadê o relatório?",
+        explicacao='O trecho "cadê o relatório" cobra; “seu inútil” ofende.',
+        pontos=[{"problema": "“anda logo” é ordem"}],
+    )
+    assert '"cadê o relatório" cobra' in result.explanation
+    assert "seu inútil (não está na sua mensagem)" in result.explanation
+    assert result.issues[0].problem == "anda logo (não está na sua mensagem) é ordem"
+
+
+def test_unreadable_remarks_are_reported():
+    assert "formato inesperado" in reviewed("oi", pontos=[3]).alerts[0]
+    assert "formato inesperado" in reviewed("oi", pontos="nada").alerts[0]
+    assert not reviewed("oi").alerts
+
+
+@pytest.mark.parametrize("reason", ["length", "content_filter"])
+def test_cut_reply_is_never_a_result(reason):
+    class Cut(ChatOnly):
+        async def chat(self, *args, **options):
+            result = await super().chat(*args, **options)
+            return replace(result, finish_reason=reason)
+
+    with pytest.raises(IncompleteError) as caught:
+        asyncio.run(logic.review(Cut(), None, logic.prepare("oi", rewrite=True)))
+    assert caught.value.usage == Usage(10, 5, 15)
+
+
+def test_refused_reply_still_reports_what_was_paid():
+    with pytest.raises(logic.ResponseError) as caught:
+        asyncio.run(logic.review(ChatOnly({"tom": "x"}), None, logic.prepare("oi")))
+    assert caught.value.usage == Usage(10, 5, 15)
