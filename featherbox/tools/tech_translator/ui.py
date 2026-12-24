@@ -253,8 +253,12 @@ class TechTranslatorPage(ToolPage):
         if not lines:
             self.loose_note.clear()
             return
-        count = "1 linha parece" if len(lines) == 1 else f"{len(lines)} linhas parecem"
-        end = "Não será enviado." if kept else "Será enviado e traduzido."
+        if len(lines) == 1:
+            count = "1 linha parece"
+            end = "Não será enviada." if kept else "Será enviada e traduzida."
+        else:
+            count = f"{len(lines)} linhas parecem"
+            end = "Não serão enviadas." if kept else "Serão enviadas e traduzidas."
         self.loose_note.show_message(
             f"{count} código fora de cercas (```) e crases: {logic.quote_lines(lines)}. {end}",
             "" if kept else "warn",

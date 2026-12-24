@@ -403,7 +403,7 @@ def test_loose_code_is_shown_in_the_preview_and_can_be_protected(loop, local_pag
     page.loose_box.click()
     assert not page.ai.preview_box.isHidden() and not client.sent
     assert "somar" not in page.ai.preview.toPlainText()
-    assert "Não será enviado" in page.loose_note.text()
+    assert "Não será enviada." in page.loose_note.text()
     confirm_sending(loop, page)
     assert "total = somar(1)" in page.output.toPlainText()
     page.text.setPlainText("Outro texto do serviço.")
