@@ -4,7 +4,7 @@ import time
 import pytest
 
 from .. import schema as schemas
-from ..schema import FakeDataError, parse_schema, to_dict
+from ..schema import FakeDataError, infer, parse_schema, to_dict
 
 
 def one(**options):
@@ -167,3 +167,54 @@ def test_hostile_texts_are_fast():
         with pytest.raises(FakeDataError):
             parse_schema(one(tipo="modelo", modelo=text + "{y}"))
     assert time.perf_counter() - start < 3
+
+
+def test_infer_keeps_only_names_and_types():
+    record = {
+        "id": 71234,
+        "nome": "Zuleica Real",
+        "email": "zuleica@empresa-real.com.br",
+        "cpf": "529.982.247-25",
+        "saldo": 98765.43,
+        "ativo": True,
+        "nascimento": "1987-03-21",
+        "criado": "1999-03-21T10:20:30",
+        "obs": "segredo-guardado",
+        "vazio": None,
+        "endereço": {"rua": "Rua Verdadeira", "uf": "PE"},
+        "tags": ["vip-real"],
+        "itens": [{"preco": 4321}],
+    }
+    schema = infer([record, {**record, "id": 71235}])
+    kinds = {field.name: field.type for field in schema.fields}
+    assert kinds == {
+        "id": "sequencia",
+        "nome": "nome",
+        "email": "email",
+        "cpf": "cpf",
+        "saldo": "decimal",
+        "ativo": "booleano",
+        "nascimento": "data",
+        "criado": "data_hora",
+        "obs": "texto",
+        "vazio": "texto",
+        "endereço": "objeto",
+        "tags": "lista",
+        "itens": "lista",
+    }
+    text = json.dumps(to_dict(schema), ensure_ascii=False)
+    for value in ("71234", "Zuleica", "empresa-real", "529", "98765", "1987", "1999", "segredo"):
+        assert value not in text
+    for value in ("Verdadeira", "PE", "vip", "4321"):
+        assert value not in text
+    assert parse_schema(json.loads(text)) == schema
+
+
+def test_infer_limits():
+    with pytest.raises(FakeDataError, match="60 campos"):
+        infer([{f"c{i}": 1 for i in range(61)}])
+    deep = {"a": 1}
+    for _ in range(8):
+        deep = {"a": deep}
+    schema = infer([deep])
+    assert parse_schema(to_dict(schema)) == schema

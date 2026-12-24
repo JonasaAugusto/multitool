@@ -7,6 +7,7 @@ dele é executado, e tamanho, quantidade e tipo de cada campo têm limite.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
@@ -491,3 +492,98 @@ def without_keep(item: Field) -> Field:
     if "campos" in options:
         options["campos"] = tuple(map(without_keep, options["campos"]))
     return replace(item, options=options, keep=False)
+
+
+# --- Inferência ---
+
+_FORMATS = {
+    "email": re.compile(r"[^\s@]+@[^\s@]+\.[^\s@.]+"),
+    "url": re.compile(r"https?://\S+"),
+    "uuid": re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"),
+    "data": re.compile(r"\d{4}-\d\d-\d\d"),
+    "data_hora": re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d\S{0,16}"),
+    "cpf": re.compile(r"\d{3}\.\d{3}\.\d{3}-\d\d"),
+    "cnpj": re.compile(r"\d\d\.\d{3}\.\d{3}/\d{4}-\d\d"),
+    "cep": re.compile(r"\d{5}-\d{3}"),
+    "telefone": re.compile(r"(?:\+\d\d ?)?\(?\d\d\)? ?9?\d{4}-?\d{4}"),
+}
+_BY_NAME = {
+    "nome": ("nome", "nome_completo", "cliente"),
+    "cidade": ("cidade", "municipio"),
+    "uf": ("uf", "estado"),
+    "endereco": ("endereco", "logradouro", "rua"),
+    "empresa": ("empresa", "razao_social", "nome_fantasia"),
+}
+
+
+def plain_name(name: str) -> str:
+    """O nome do campo sem acentos nem maiúsculas."""
+    text = unicodedata.normalize("NFD", name.lower())
+    return "".join(c for c in text if not unicodedata.combining(c))
+
+
+def infer(records: Sequence[Mapping[str, Any]]) -> Schema:
+    """Descreve um conjunto pelos nomes e tipos dos campos, sem copiar nenhum valor dele."""
+    fields = _infer_fields(records, 0, [0])
+    return Schema(fields, check_count(len(records)))
+
+
+def _infer_fields(records, depth: int, total: list[int]) -> tuple[Field, ...]:
+    names = dict.fromkeys(name for record in records for name in record)
+    result = []
+    for name in names:
+        total[0] += 1
+        label = check_name(name, f"número {total[0]} do conjunto anterior")
+        if label != name:
+            raise field_error(label, "o nome começa ou termina com espaço.")
+        if total[0] > MAX_FIELDS:
+            raise field_error(name, f"passa do limite de {MAX_FIELDS} campos.")
+        values = [record[name] for record in records if record.get(name) is not None]
+        result.append(_infer_field(name, values, depth, total))
+    return tuple(result)
+
+
+def _infer_field(name: str, values: list[Any], depth: int, total: list[int]) -> Field:
+    reader = _Reader()
+    options: dict[str, Any] = {}
+    kind = _infer_type(name, values)
+    if kind in CONTAINERS and depth >= MAX_DEPTH:
+        kind = "texto"
+    if kind == "objeto":
+        inner = _infer_fields(values, depth + 1, total)
+        kind, options = ("objeto", {"campos": inner}) if inner else ("texto", {})
+    elif kind == "lista":
+        items = [item for value in values for item in value if item is not None]
+        if items and all(isinstance(item, dict) and item for item in items):
+            inner = _infer_fields(items, depth + 1, total)
+        else:
+            total[0] += 1
+            inner = (_infer_field("", items, depth + 1, total),)
+        return Field(name, kind, {"minimo": 1, "maximo": 3, "campos": inner})
+    if kind in _PARSERS and kind != "objeto":
+        options = _PARSERS[kind](reader, name, {}, depth)
+    return Field(name, kind, options)
+
+
+def _infer_type(name: str, values: list[Any]) -> str:
+    if not values:
+        return "texto"
+    if all(isinstance(value, bool) for value in values):
+        return "booleano"
+    numbers = [v for v in values if isinstance(v, int | float) and not isinstance(v, bool)]
+    if len(numbers) == len(values):
+        if not all(isinstance(value, int) for value in values):
+            return "decimal"
+        steps = zip(values, values[1:], strict=False)
+        return "sequencia" if len(values) > 1 and all(b - a == 1 for a, b in steps) else "inteiro"
+    if all(isinstance(value, dict) for value in values):
+        return "objeto"
+    if all(isinstance(value, list) for value in values):
+        return "lista"
+    if not all(isinstance(value, str) for value in values):
+        return "texto"
+    for kind, pattern in _FORMATS.items():
+        if all(len(value) <= 300 and pattern.fullmatch(value) for value in values):
+            return kind
+    plain = plain_name(name)
+    return next((kind for kind, names in _BY_NAME.items() if plain in names), "texto")
