@@ -6,9 +6,9 @@ icon = "text"
 entry = "ui:MinutesPage"
 order = 165
 ai_model = "flash"
+# "transcrever" e "áudio" são da ferramenta de transcrição: repetidos aqui, a busca fica em dúvida.
 keywords = [
-    "ata", "reunião", "gravação", "áudio", "transcrição", "transcrever", "decisões", "tarefas",
-    "pendências", "responsável", "prazo", "resumo", "srt", "vtt", "ia",
+    "ata", "reunião", "decisões", "tarefas", "pendências", "responsável", "prazo", "resumo", "ia",
 ]
 output_types = ["texto", "arquivo:md", "arquivo:txt"]
 
