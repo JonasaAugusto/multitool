@@ -72,13 +72,11 @@ class Questions(QWidget):
             item.widget().deleteLater()
         self.fields = {}
         for question in list(dict.fromkeys(questions))[:MAX_QUESTIONS]:
-            label = muted(question)
-            label.setTextFormat(Qt.TextFormat.PlainText)
             field = QLineEdit(self._typed.get(question, ""))
             field.setPlaceholderText("Resposta (opcional)")
             field.setAccessibleName(question)
             field.textChanged.connect(self._changed)
-            self._layout.addWidget(label)
+            self._layout.addWidget(muted(question))
             self._layout.addWidget(field)
             self.fields[question] = field
         self.setVisible(bool(self.fields))
@@ -104,14 +102,14 @@ class Comparison(Card):
         self.old, self.new = QComboBox(), QComboBox()
         for combo, name in ((self.old, "Versão antiga"), (self.new, "Versão nova")):
             combo.setAccessibleName(name)
-            combo.setMinimumContentsLength(14)
+            combo.setMinimumContentsLength(9)
             policy = QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
             combo.setSizeAdjustPolicy(policy)
             combo.currentIndexChanged.connect(self.reset)
         self.button = button("Comparar")
         self.button.clicked.connect(self.compare)
-        choices = row(muted("De"), self.old, muted("para"), self.new, self.button)
-        self.body.addLayout(choices)
+        self.body.addLayout(row(muted("De"), self.old, muted("para"), self.new))
+        self.body.addLayout(row(self.button))
         self.status = StatusLabel()
         self.body.addWidget(self.status)
         self.result = QWidget()
@@ -253,9 +251,9 @@ class PromptAssistantPage(ToolPage):
         self.alerts = StatusLabel()
         self.notes = muted("")
         self.notes.hide()
-        for label in (self.alerts, self.notes):
-            label.setTextFormat(Qt.TextFormat.PlainText)
-            result.body.addWidget(label)
+        self.alerts.setTextFormat(Qt.TextFormat.PlainText)
+        result.body.addWidget(self.alerts)
+        result.body.addWidget(self.notes)
         self.body.addWidget(result)
         self.body.addWidget(self._build_adjust())
         self.body.addWidget(self._build_versions())
