@@ -361,6 +361,16 @@ def test_sound_only_file(tmp_path):
         logic.open_source(tmp_path / "a.wav")
 
 
+def test_location_is_found_and_stays_in_the_cut(videos, tmp_path):
+    assert not logic.open_source(videos("mp4")).has_location
+    path, output = tmp_path / "a.mp4", tmp_path / "b.mp4"
+    tags = ("-metadata", "location=-10.5-020.5/", "-metadata", "title=FICTICIO", "-sn")
+    ffmpeg("-i", videos("mp4"), "-map", "0:V", "-map", "0:a", "-c", "copy", *tags, path)
+    source, _ = cut(path, output)
+    assert source.has_location and logic.open_source(output).has_location
+    assert b"FICTICIO" in output.read_bytes()
+
+
 def test_the_check_has_real_progress(videos, tmp_path):
     seen = []
 

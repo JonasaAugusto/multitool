@@ -11,15 +11,17 @@ da interface.
 from __future__ import annotations
 
 import contextlib
+import json
 import math
 import tempfile
 import threading
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from featherbox_kit import media
 from featherbox_kit.files import same_file
+from featherbox_kit.programs import ProgramCancelled, ProgramError, run_program
 
 SNAPS = ("anterior", "seguinte")
 _MARGIN = 0.001  # os tempos são mostrados em milésimos
@@ -61,6 +63,7 @@ class Source:
     keyframes: tuple[float, ...]
     copy_problem: str  # vazio quando dá para cortar sem recodificar
     times: tuple[float, ...] = ()  # instante de cada pacote de vídeo, na ordem do arquivo
+    has_location: bool = False  # local da gravação nos metadados, que o corte mantém
 
 
 @dataclass(frozen=True)
@@ -103,7 +106,28 @@ def open_source(
         info = media.probe(tools, path, cancel)
         if info.video is None:
             raise CutError("O arquivo não tem vídeo para cortar.")
-        return _source(info, media.packets(tools, info.path, info.video, cancel))
+        source = _source(info, media.packets(tools, info.path, info.video, cancel))
+        return replace(source, has_location=_has_location(tools, info, cancel))
+
+
+def _has_location(tools: media.Tools, info: media.Info, cancel: threading.Event | None) -> bool:
+    """Se os metadados que passam para o corte dizem onde o vídeo foi gravado."""
+    command = [tools.ffprobe, "-v", "error", "-of", "json"]
+    command += ["-show_entries", "format_tags:stream=codec_type:stream_tags"]
+    try:
+        result = run_program(
+            [*command, *media.input_arguments(info.path)], cancel=cancel, timeout=60
+        )
+        data = json.loads(result.stdout.decode("utf-8", "replace"))
+    except ProgramCancelled:
+        raise Cancelled("Operação cancelada.") from None
+    except (ProgramError, ValueError) as error:
+        raise CutError("Não foi possível ler os metadados do vídeo.") from error
+    kept = [s for s in data.get("streams", ()) if s.get("codec_type") != "data"]
+    names = [
+        name.lower() for item in (data.get("format", {}), *kept) for name in item.get("tags", {})
+    ]
+    return any("location" in n or "gps" in n or n.endswith("xyz") for n in names)
 
 
 def _source(info: media.Info, packets: Sequence[tuple[float | None, str]]) -> Source:
