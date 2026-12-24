@@ -1,6 +1,9 @@
+import tomllib
+
 import pytest
 
-from ..logic import DataError, ReadOptions, WriteOptions, convert, guess_format
+from .. import writers
+from ..logic import FORMATS, DataError, ReadOptions, WriteOptions, convert, guess_format
 
 SAMPLES = {
     "json": '{"nome": "Ação 😀", "preco": 1.10, "id": 9007199254740993, "nada": null,'
@@ -77,3 +80,65 @@ def test_unknown_target_is_a_programming_error():
 def test_refusal_brings_the_reason():
     with pytest.raises(DataError, match="lista de objetos"):
         convert('{"a": 1}', "json", "csv")
+
+
+# Conferência
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_changed_digit_is_never_delivered(monkeypatch, fmt):
+    render = writers.render
+    monkeypatch.setattr(writers, "render", lambda *args: render(*args).replace("12345", "12346"))
+    data = '[{"nome": "a", "valor": 12345}]'
+    with pytest.raises(DataError, match=r"diferença em .*valor; nada foi gerado"):
+        convert(data, "json", fmt)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('"b": 1.10', '"b": 1.1000001'),
+        ('"b": 1.10', '"b": "1.10"'),
+        ('"b": 1.10', '"c": 1.10'),
+        ('"d": 2', '"d": 2.0'),
+        ('"d": 2', '"d": 2, "e": 3'),
+        ("[true, null]", "[true]"),
+        ("[true, null]", "[true, false]"),
+        ('"b": 1.10, "d": 2', '"d": 2, "b": 1.10'),
+        ("}", ""),
+    ],
+)
+def test_any_change_in_the_text_is_noticed(monkeypatch, old, new):
+    data = '{"a": [true, null], "b": 1.10, "d": 2}'
+    assert convert(data, "json", "json", write=WriteOptions(indent=0)).text == data + "\n"
+    render = writers.render
+    monkeypatch.setattr(writers, "render", lambda *args: render(*args).replace(old, new))
+    with pytest.raises(DataError, match="nada foi gerado"):
+        convert(data, "json", "json", write=WriteOptions(indent=0))
+
+
+def test_change_made_before_writing_without_a_notice_is_noticed(monkeypatch):
+    monkeypatch.setattr(writers, "prepare", lambda *_: ({"a": "outro"}, ()))
+    with pytest.raises(DataError, match="diferença em a; nada foi gerado"):
+        convert('{"a": "x"}', "json", "yaml")
+
+
+def test_same_moment_and_number_in_another_spelling_are_not_a_difference():
+    data = "a: 2026-12-23T10:00:00.500Z\nb: 2026-12-23 10:00:00-00:00\nc: 1e3\nd: -0\n"
+    result = convert(data, "yaml", "toml").text
+    assert tomllib.loads(result)["a"].microsecond == 500_000
+    assert convert(result, "toml", "yaml")
+
+
+def test_result_larger_than_the_reading_limit_is_still_checked():
+    data = "[" * 90 + ",".join(["1"] * 60_000) + "]" * 90
+    result = convert(data, "json", "json")
+    assert len(result.text) > 10_000_000
+    with pytest.raises(DataError, match="limite de 20 MB"):
+        convert(data, "json", "json", write=WriteOptions(indent=8))
+
+
+def test_result_deeper_than_the_limit_is_refused_with_the_reason():
+    data = "[" * 100 + "1" + "]" * 100
+    with pytest.raises(DataError, match="níveis"):
+        convert(data, "json", "xml")
