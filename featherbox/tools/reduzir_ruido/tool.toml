@@ -1,0 +1,12 @@
+id = "reduzir_ruido"
+name = "Reduzir ruído"
+description = "Diminua o ruído de fundo de uma fala, em áudio ou vídeo, neste computador."
+category = "Mídia"
+icon = "audio"
+entry = "ui:NoisePage"
+order = 180
+keywords = ["ruído", "chiado", "barulho", "limpar áudio", "denoise", "voz", "som", "microfone", "vídeo"]
+output_types = ["arquivo:wav", "arquivo:mp3", "arquivo:mp4"]
+
+[params]
+intensidade = { type = "integer", description = "Força da redução, de 0 (som original) a 100 (só o tratado)" }

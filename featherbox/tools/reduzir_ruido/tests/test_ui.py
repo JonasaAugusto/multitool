@@ -503,5 +503,27 @@ def test_closing_leaves_nothing(
     assert not (tmp_path / "saida.wav").exists() and not list(tmp_path.glob(".parcial-*"))
 
 
+@needs_ffmpeg
+def test_inside_the_app(qtbot, tool_context, loop, tmp_path, monkeypatch):
+    """Dentro do app, nada fica na Lixeira."""
+    context = tool_context("reduzir_ruido")
+    page = context.app.registry.page_class("reduzir_ruido")(context)
+    qtbot.addWidget(page)
+    choose(loop, page, tone(tmp_path))
+    page.methods["rapido"].setChecked(True)
+    page.treat()
+    assert context.app.hub.signals
+    finish(loop, page)
+    target = tmp_path / "saida.wav"
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *_a, **_k: str(target))
+    folder = page.whole.folder
+    page.save()
+    finish(loop, page)
+    assert target.is_file() and context.app.trash.count_pending() == 0
+    assert not context.app.hub.signals
+    page.shutdown()
+    assert not folder.exists()
+
+
 def test_time_is_rounded_up():
     assert ui.spent(3.2) == "4 s" and ui.spent(91) == "2 min"
