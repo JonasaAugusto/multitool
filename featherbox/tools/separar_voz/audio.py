@@ -15,13 +15,14 @@ import re
 import secrets
 import threading
 import unicodedata
+import wave
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from featherbox_kit import media
-from featherbox_kit.files import same_file
+from featherbox_kit.files import same_file, saving_to
 from featherbox_kit.programs import ProgramCancelled, ProgramError, run_program
 
 from .engine import RATE
@@ -31,9 +32,12 @@ if TYPE_CHECKING:
 
 MAX_SECONDS = 3600
 MAX_CHANNELS = 8
+MAX_SAMPLE_SECONDS = 30
+SOUNDS = ("musica", "voz", "instrumental")  # o que ``sample`` sabe tocar
 _FRAME = 2 * 4  # bytes de uma amostra dos dois canais, em float32
 _BLOCK = 10 * RATE  # amostras por canal lidas de cada vez
 _RAW = ("-f", "f32le")
+_INVALID = "O som tem valores inválidos. Converta-o para WAV e separe de novo."
 _NO_SPACE = "Não há espaço em disco suficiente. Libere espaço e tente de novo."
 
 Progress = Callable[[float], None]
@@ -383,9 +387,7 @@ def _subtract(
             voice = _read(vocals, start, count)
             rest = _read(song.path, start, count) - voice
             if not np.isfinite(rest).all():
-                raise AudioError(
-                    "O som tem valores inválidos. Converta-o para WAV e separe de novo."
-                )
+                raise AudioError(_INVALID)
             for track in (voice, rest):
                 heard = track.mean(axis=1) if song.mono else track
                 peak = max(peak, float(np.abs(heard).max()))
@@ -451,6 +453,54 @@ def _tags(tools: media.Tools, info: media.Info, cancel: threading.Event | None) 
         if found.get(key)
         for part in ("-metadata", f"{key}={found[key]}")
     ]
+
+
+# -- amostra ------------------------------------------------------------------
+def sample(
+    song: Song,
+    vocals: Path,
+    which: str,
+    destination: Path,
+    *,
+    start: float = 0.0,
+    seconds: float = 15.0,
+) -> Path:
+    """Grava em ``destination`` um WAV de 16 bits, de até 30 s, para ouvir uma de ``SOUNDS``.
+
+    ``start`` conta do começo de ``song``. No mesmo trecho, as três saem com o mesmo ganho, para a
+    comparação ser justa. Um arquivo que já existe é recusado.
+    """
+    import numpy as np
+
+    if which not in SOUNDS:
+        raise ValueError(which)
+    if not (math.isfinite(start) and math.isfinite(seconds)) or start < 0 or seconds <= 0:
+        raise AudioError("O trecho escolhido não é válido. Confira o início e a duração.")
+    first = int(start * RATE)
+    count = min(round(min(seconds, MAX_SAMPLE_SECONDS) * RATE), song.samples - first)
+    if count <= 0:
+        raise AudioError("O trecho começa depois do final da música.")
+    with _readable_errors():
+        _check_pair(song, vocals)
+        music, voice = _read(song.path, first, count), _read(vocals, first, count)
+        sounds = dict(zip(SOUNDS, (music, voice, music - voice), strict=True))
+        if song.mono:
+            sounds = {name: piece.mean(axis=1, keepdims=True) for name, piece in sounds.items()}
+        peak = max(float(np.abs(piece).max()) for piece in sounds.values())
+        if not math.isfinite(peak):
+            raise AudioError(_INVALID)
+        data = np.round(sounds[which] / max(1.0, peak) * 32_767).astype("<i2")
+        try:
+            with saving_to(destination) as partial, wave.open(str(partial), "wb") as file:
+                file.setnchannels(data.shape[1])
+                file.setsampwidth(2)
+                file.setframerate(RATE)
+                file.writeframes(data.tobytes())
+        except FileExistsError:
+            raise AudioError(
+                "O destino já existe e não foi alterado. Escolha outro nome."
+            ) from None
+    return Path(destination)
 
 
 # -- nomes --------------------------------------------------------------------
