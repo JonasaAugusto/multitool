@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import subprocess
+import tempfile
 from pathlib import Path
 
 from featherbox.core.media import INPUT_LIMITS
 from featherbox.tools.transcricao.system import NO_WINDOW
 
 SAMPLE_RATE = 16000
+_PART = 32 * 1024 * 1024  # blocos deste tamanho voltam ao sistema assim que são soltos
 EXTENSIONS = (
     "mp3",
     "wav",
@@ -67,13 +69,36 @@ def decode(ffmpeg: str, source: Path):
 
     if not source.is_file():
         raise AudioError("O arquivo não existe mais.")
-    result = subprocess.run(command(ffmpeg, source), capture_output=True, creationflags=NO_WINDOW)
-    if result.returncode != 0:
-        detail = result.stderr.decode("utf-8", "replace")
+    # Duas horas de áudio são 460 MB: a saída é lida em partes grandes, soltas uma a uma enquanto
+    # são copiadas, para que nunca existam duas cópias inteiras na memória.
+    parts: list[bytes | None] = []
+    with (
+        tempfile.TemporaryFile() as errors,
+        subprocess.Popen(
+            command(ffmpeg, source),
+            stdout=subprocess.PIPE,
+            stderr=errors,
+            creationflags=NO_WINDOW,
+        ) as process,
+    ):
+        while part := process.stdout.read(_PART):
+            parts.append(part)
+        process.wait()
+        errors.seek(0)
+        detail = errors.read(100_000).decode("utf-8", "replace")
+    if process.returncode != 0:
         if "matches no streams" in detail:
             raise AudioError("O arquivo não tem faixa de áudio.")
         raise AudioError("O ffmpeg não conseguiu ler o arquivo. Ele pode estar corrompido.")
-    samples = np.frombuffer(result.stdout, dtype=np.float32)
+    samples = np.empty(sum(map(len, parts)) // 4, dtype=np.float32)
     if samples.size == 0:
         raise AudioError("O arquivo não tem áudio.")
-    return np.nan_to_num(samples)
+    target = memoryview(samples).cast("B")
+    for index, part in enumerate(parts):
+        parts[index] = None
+        start = index * _PART
+        count = min(_PART, len(target) - start)
+        target[start : start + count] = memoryview(part)[:count]
+        # Por trecho: no vetor inteiro, a limpeza criaria temporários do tamanho dele.
+        np.nan_to_num(samples[start // 4 : (start + count) // 4], copy=False)
+    return samples

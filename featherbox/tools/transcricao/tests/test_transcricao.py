@@ -9,7 +9,9 @@ import hashlib
 import io
 import os
 import subprocess
+import sys
 import threading
+import tracemalloc
 import wave
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -68,7 +70,7 @@ def test_find_program_ignores_current_folder(tmp_path, monkeypatch):
     """Um .exe deixado na pasta atual não pode ser executado no lugar do programa instalado."""
     (tmp_path / "ffmpeg.exe").write_bytes(b"x")  # nunca é executado
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath")
     empty = tmp_path / "vazia"
     empty.mkdir()
     assert system.find_program("ffmpeg", {"PATH": str(empty)}) is None
@@ -419,6 +421,46 @@ def test_every_extension_is_decoded(tmp_path, ext):
 
 
 @needs_ffmpeg
+def test_long_audio_is_never_held_twice_in_memory(tmp_path, monkeypatch):
+    """Duas horas de áudio são 460 MB; guardadas em três cópias, passavam de 1,4 GB."""
+    np = pytest.importorskip("numpy")
+
+    count = 6_000_000  # 24 MB
+    monkeypatch.setattr(audio, "_PART", 1024 * 1024)
+    edge = audio._PART // 4  # a primeira amostra da segunda parte
+    code = (
+        "import array, sys\n"
+        f"data = array.array('f', [0.25]) * {count}\n"
+        f"data[0], data[{edge - 1}], data[{edge}], data[-1] = "
+        "float('nan'), float('inf'), float('nan'), 0.5\n"
+        "sys.stdout.buffer.write(data.tobytes() + b'xyz')\n"  # sobra de uma amostra incompleta
+    )
+    monkeypatch.setattr(audio, "command", lambda ffmpeg, source: [sys.executable, "-c", code])
+    source = tmp_path / "a.wav"
+    source.write_bytes(b"x")
+    tracemalloc.start()
+    try:
+        samples = audio.decode("ffmpeg", source)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert samples.dtype == np.float32 and len(samples) == count
+    assert samples[0] == 0 and samples[edge] == 0 and np.isfinite(samples[edge - 1])
+    assert samples[1] == 0.25 and samples[-1] == 0.5 and np.isfinite(samples).all()
+    # O vetor final e a saída ainda não copiada: duas vezes o tamanho, no máximo. Eram três.
+    assert peak < 2.5 * samples.nbytes
+
+
+def test_empty_output_is_not_audio(tmp_path, monkeypatch):
+    pytest.importorskip("numpy")
+
+    monkeypatch.setattr(audio, "command", lambda ffmpeg, source: [sys.executable, "-c", "pass"])
+    source = tmp_path / "a.wav"
+    source.write_bytes(b"x")
+    with pytest.raises(audio.AudioError, match="não tem áudio"):
+        audio.decode("ffmpeg", source)
+
+
 def test_decode_opens_only_the_chosen_file(tmp_path):
     pytest.importorskip("numpy")
     tone = ["-f", "lavfi", "-i", "sine=duration=1", "-c:a", "aac"]
