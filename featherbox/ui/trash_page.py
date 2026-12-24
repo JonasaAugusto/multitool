@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from featherbox.core.context import AppServices
 from featherbox.core.staging import Artifact, StagingError
 from featherbox.ui import dialogs
-from featherbox.ui.api import EmptyState, button, heading, muted, row, save_artifact
+from featherbox.ui.api import EmptyState, button, heading, muted, plain_tip, row, save_artifact
 from featherbox.ui.preview import PreviewDialog
 
 _COLUMNS = ("Arquivo", "Ferramenta", "Tamanho", "Expira em", "Ações")
@@ -97,7 +97,7 @@ class TrashPage(QWidget):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 created = time.strftime("%d/%m/%Y %H:%M", time.localtime(artifact.created_at))
-                item.setToolTip(f"{value}\nCriado em {created}")
+                item.setToolTip(plain_tip(f"{value}\nCriado em {created}"))
                 item.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 self.table.setItem(index, column, item)
             self.table.setCellWidget(index, len(values), self._actions(artifact))

@@ -24,6 +24,7 @@ from featherbox.ui.api import (
     ToolPage,
     button,
     muted,
+    plain_tip,
     row,
 )
 
@@ -137,7 +138,7 @@ class MetadataPage(ToolPage):
                 group.setExpanded(True)
                 for name, value in section.items:
                     item = QTreeWidgetItem([name, value.replace("\n", " ")])
-                    item.setToolTip(1, value)
+                    item.setToolTip(1, plain_tip(value))
                     group.addChild(item)
         self.copy.setEnabled(bool(reports))
         self.export.setEnabled(bool(reports))

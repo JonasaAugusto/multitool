@@ -22,6 +22,7 @@ from featherbox.ui.api import (
     button,
     icons,
     muted,
+    plain_tip,
     restyle,
     row,
     theme,
@@ -140,7 +141,7 @@ class PingPage(ToolPage):
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
-                item.setToolTip(value)
+                item.setToolTip(plain_tip(value))
                 item.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 self.table.setItem(index, column, item)
             remove = button("Remover", "danger")

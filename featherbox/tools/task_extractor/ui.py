@@ -11,7 +11,16 @@ from PySide6.QtWidgets import QComboBox, QHeaderView, QPlainTextEdit, QTableWidg
 
 from featherbox.services.deepseek import DeepSeekError, MissingKeyError
 from featherbox.tools.task_extractor import logic
-from featherbox.ui.api import Card, SaveButton, StatusLabel, ToolPage, button, muted, row
+from featherbox.ui.api import (
+    Card,
+    SaveButton,
+    StatusLabel,
+    ToolPage,
+    button,
+    muted,
+    plain_tip,
+    row,
+)
 
 NOTICE = (
     "Ao clicar em Extrair tarefas, a mensagem colada sai deste computador e vai para a API da "
@@ -122,7 +131,7 @@ class TaskExtractorPage(ToolPage):
             values = (task.title, task.priority, task.due, task.owner, task.details)
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
-                item.setToolTip(value)
+                item.setToolTip(plain_tip(value))
                 if column == 0:
                     item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                     item.setCheckState(Qt.CheckState.Checked)
