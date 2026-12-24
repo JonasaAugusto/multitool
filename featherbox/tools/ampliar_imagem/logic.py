@@ -30,14 +30,16 @@ __all__ = [
     "default_models_dir",
     "enlarge",
     "inspect",
+    "memory_problem",
     "output_size",
 ]
 
 FACTORS = (2, 4)
 MIN_FREE_MEMORY = 2_500_000_000
 WARNING = (
-    "Os detalhes a mais são inventados pelo modelo: rostos, textos e placas podem sair diferentes "
-    "do real. Não use o resultado como prova nem para identificar alguém."
+    "A IA inventa os detalhes que faltam: uma letra pequena pode virar outra, e um rosto pode "
+    "mudar. O resultado não serve como prova, nem para ler placa ou documento, nem para "
+    "identificar alguém."
 )
 
 
@@ -106,7 +108,9 @@ def enlarge(
     path = model.locate(models_dir, options.quality)
     if path is None:
         raise UpscaleError("O modelo de ampliação ainda não foi baixado.")
-    _check_memory()
+    problem = memory_problem()
+    if problem:
+        raise UpscaleError(problem)
 
     task = {
         "source": source,
@@ -141,14 +145,16 @@ def _check_options(options: Options) -> None:
         raise UpscaleError("A qualidade é rapido ou maximo.")
 
 
-def _check_memory() -> None:
+def memory_problem() -> str:
+    """Por que não há memória livre para começar agora; vazio se houver ou se não der para saber."""
     free = available_memory()
-    if free is not None and free < MIN_FREE_MEMORY:
-        have, need = (f"{value / 1e9:.1f}".replace(".", ",") for value in (free, MIN_FREE_MEMORY))
-        raise UpscaleError(
-            f"Há só {have} GB de memória livres, e a ampliação precisa de {need} GB. "
-            "Feche outros programas e tente de novo."
-        )
+    if free is None or free >= MIN_FREE_MEMORY:
+        return ""
+    have, need = (f"{value / 1e9:.1f}".replace(".", ",") for value in (free, MIN_FREE_MEMORY))
+    return (
+        f"Há só {have} GB de memória livres, e a ampliação precisa de {need} GB. "
+        "Feche outros programas e tente de novo."
+    )
 
 
 def _explain(message: str) -> str:
