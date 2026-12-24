@@ -25,8 +25,30 @@ jobs:
         run: |
           ruff check .
           ruff format --check .
+      # Sem o ffmpeg, os testes de áudio e vídeo são pulados. Versão e hash fixos, como nos locks.
+      - name: Instalar o ffmpeg
+        env:
+          FFMPEG_VERSION: "8.1.2"
+          FFMPEG_SHA256: db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec
+        run: |
+          $ErrorActionPreference = "Stop"
+          $name = "ffmpeg-$env:FFMPEG_VERSION-essentials_build"
+          $zip = Join-Path $env:RUNNER_TEMP "$name.zip"
+          $url = "https://github.com/GyanD/codexffmpeg/releases/download/$env:FFMPEG_VERSION/$name.zip"
+          curl.exe --fail --silent --show-error --location --proto-redir "=https" --retry 5 --retry-all-errors --output $zip $url
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:FFMPEG_SHA256) {
+            throw "O ffmpeg baixado não tem o SHA-256 esperado."
+          }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          $bin = Join-Path $env:RUNNER_TEMP "$name\bin"
+          foreach ($program in "ffmpeg", "ffprobe") {
+            & (Join-Path $bin "$program.exe") -hide_banner -version
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          Add-Content $env:GITHUB_PATH $bin
       - name: Testes
-        run: python -m pytest -q
+        run: python -m pytest -q -rs
         env:
           QT_QPA_PLATFORM: offscreen
       - name: Auditoria de vulnerabilidades (app)
