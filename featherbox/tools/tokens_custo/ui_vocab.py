@@ -41,7 +41,7 @@ class VocabularyCard(Card):
         self.address = StatusLabel()  # dá para selecionar e copiar
         self.address.show_message(
             f"Download de {format_bytes(self.item.file.size)}, licença {self.item.license}. "
-            f"Origem: {self.item.source}".replace("/", "/\u200b")
+            f"Origem: {self.item.source}"
         )
         self.body.addWidget(self.address)
         self.run_button = button("Baixar")

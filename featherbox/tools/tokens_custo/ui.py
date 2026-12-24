@@ -159,7 +159,8 @@ def details_text(line: report.Line, today: date) -> str:
     notes = dict.fromkeys(price.note for price in line.shown_prices)
     if any(price.band == "pico" for price in line.prices):  # informado depois pelo usuário
         notes = dict.fromkeys(note.replace(PEAK_NOTE, "").strip() for note in notes)
-    if shown := [note for note in notes if note]:
+    # A mesma observação pode vir repetida dentro da de outra faixa.
+    if shown := [n for n in notes if n and not any(n != m and n in m for m in notes)]:
         rows += ["", *shown]
     return "\n".join(rows)
 

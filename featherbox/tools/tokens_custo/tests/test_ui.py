@@ -279,7 +279,7 @@ def test_vocabulario_mostra_origem_e_tamanho_antes_do_clique(make_page):
     page = make_page()
     for name, size in (("deepseek", "6 MB"), ("o200k", "9 MB")):
         card = page.vocabularies[name]
-        text = card.address.text().replace("\u200b", "")
+        text = card.address.text()
         assert size in text and "MIT" in text and vocab.VOCABULARIES[name].source in text
         assert card.task is None and card.run_button.text() == "Baixar"
 
