@@ -1,12 +1,13 @@
 import asyncio
 import json
 import random
+import time
 
 import pytest
 
 from featherbox_kit.ai import AIError, ChatResult, IncompleteError, Usage
 
-from .. import logic
+from .. import checking, logic
 
 REPLY = {
     "titulo": "Caixa de ferramentas",
@@ -245,3 +246,108 @@ def test_notes_are_data_not_instructions():
     nonce = request.isolation.nonce
     assert "DADO" in system and "Ignore" not in system and nonce in system
     assert user == f"<notas-{nonce}>\n{order}\n</notas-{nonce}>"
+
+
+# -- conferência ---------------------------------------------------------------
+NOTES = """O app Caixa tem 1.250 downloads e 12% de conversão. Custa R$ 30 por mês.
+Criado por Ana Souza em 10/02/2025, com Python e PySide6. São três telas e 2,5 milhões de linhas."""
+
+
+def outline_of(*topics, tips=(), title="Caixa"):
+    return logic.Outline(title, "", (logic.Slide("Dados", "", topics),), tips)
+
+
+def numbers(*topics, **options):
+    minutes = options.pop("minutes", 0)
+    return checking.unsupported_numbers(outline_of(*topics, **options), NOTES, minutes=minutes)
+
+
+def test_invented_numbers():
+    assert numbers("Temos 10 mil usuários") == ("10 mil usuários",)
+    assert numbers("Chegou a dez mil usuários") == ("dez mil usuários",)
+    assert numbers("Crescemos 1.251 e 4x", "Investimento de R$ 5 milhões") == (
+        "1.251",
+        "4",
+        "R$ 5 milhões",
+    )
+    assert numbers("Desde 11/02/2025") == ("11/02/2025",)
+    assert numbers("x", title="Meta: 99%") == ("99%",)
+
+
+@pytest.mark.parametrize(
+    "topic",
+    [
+        "1250 downloads, 12,0 % de conversão", "doze por cento", "30 reais", "em 10/02", "3 telas",
+        "2.500.000 linhas", "Um app em uma tela", "Veja o slide 7", "Usa PySide6 e Python3",
+        "[informar 90 clientes]",
+    ],
+)  # fmt: skip
+def test_supported_numbers(topic):
+    assert numbers(topic) == ()
+
+
+@pytest.mark.parametrize("topic", ["30% de conversão", "12 clientes", "R$ 12", "US$ 30"])
+def test_same_number_with_another_unit(topic):
+    assert len(numbers(topic)) == 1
+
+
+def test_minutes_of_the_talk_are_not_a_claim():
+    assert numbers("Conversa de 15 minutos", tips=("Reserve 2 minutos",), minutes=15) == ()
+    assert numbers("Atende em 5 minutos", minutes=15) == ("5 minutos",)
+    many = outline_of()
+    text = logic.to_markdown(logic.Outline("T", "", many.slides * 12, ()))
+    assert checking.unsupported_numbers(logic.from_markdown(text), NOTES) == ()
+
+
+def names(*topics):
+    return checking.unsupported_names(outline_of(*topics), NOTES)
+
+
+def test_invented_names():
+    assert names("Usado pelo Banco Central do Brasil") == ("Banco Central do Brasil",)
+    assert names("Parceria com Google e OpenAI", "Integra com SAP") == ("Google", "OpenAI", "SAP")
+    assert names("Usar Kubernetes", "Feito por Ana Lima") == ("Usar Kubernetes", "Ana Lima")
+
+
+@pytest.mark.parametrize(
+    "topic",
+    ["Feito por Ana Souza", "Usar PYTHON. Depois, mostrar", "Problema: Falta tempo", "Uma IA e 24h"]
+    + ["[informar Cliente X]", "Python/PySide6"],
+)
+def test_supported_names(topic):
+    assert names(topic) == ()
+
+
+def test_facts_without_a_quote_and_gaps():
+    request = logic.prepare(NOTES)
+    data = slides(
+        (
+            "A",
+            [
+                {"texto": "Preço", "trecho": "Custa R$ 30 por mês"},
+                {"texto": "Líder do setor", "trecho": "é líder absoluto do setor"},
+                "Sem trecho",
+                "[informar clientes]",
+            ],
+        )
+    )
+    outline, _ = ask(data, request)
+    result = checking.review(outline, request.source, unsourced=outline.unsourced)
+    assert result.topics == ("Líder do setor", "Sem trecho")
+    assert result.gaps == ("[informar clientes]",) and result.count == 3
+    edited = logic.from_markdown(logic.to_markdown(outline).replace("Líder do setor", "Meu"))
+    again = checking.review(edited, request.source, unsourced=outline.unsourced)
+    assert again.topics == ("Sem trecho",)
+    assert result.lines(1)[:3] == [
+        "Tópicos sem um trecho das notas que os sustente (2):",
+        "• Líder do setor",
+        "• e mais 1",
+    ]
+
+
+def test_long_text_is_checked_fast():
+    start = time.perf_counter()
+    for piece in ("mil ", "R$ 1.", "Ana de ", "A-", "[", "1/"):
+        text = piece * (40_000 // len(piece))
+        checking.review(outline_of(text), text)
+    assert time.perf_counter() - start < 6
