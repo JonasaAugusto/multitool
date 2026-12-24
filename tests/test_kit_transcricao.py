@@ -508,6 +508,25 @@ def test_decode(tmp_path):
         audio.decode(FFMPEG, tmp_path / "nao-existe.wav")
 
 
+# O que se grava de costume em cada extensão; as que faltam usam o padrão do ffmpeg.
+RECORDED = {
+    "amr": "-c:a libopencore_amrnb -ar 8000 -b:a 12.2k",
+    "flv": "-ar 44100",
+    "m4v": "-f mp4",
+    "3gp": "-c:a aac",
+}
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("ext", audio.EXTENSIONS)
+def test_every_extension_is_decoded(tmp_path, ext):
+    pytest.importorskip("numpy")
+    source = tmp_path / f"fala.{ext}"
+    tone = ["-f", "lavfi", "-i", "sine=duration=1", *RECORDED.get(ext, "").split()]
+    subprocess.run([FFMPEG, "-loglevel", "error", *tone, str(source)], check=True)
+    assert len(audio.decode(FFMPEG, source)) == pytest.approx(16000, abs=3000)
+
+
 @needs_ffmpeg
 @pytest.mark.parametrize("kind", ["ffconcat", "dash"])
 def test_decode_never_opens_another_file(tmp_path, kind):

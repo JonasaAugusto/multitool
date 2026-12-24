@@ -45,7 +45,11 @@ def test_accepted_images(tmp_path, suffix, kind, several):
     assert pages == (2 if several and kind == "TIFF" else 1)
 
 
-EPS = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 9 9\n%%EndComments\n%%EOF\n"
+# O Pillow escolhe o leitor pelo conteúdo: um EPS renomeado e um que nenhum leitor reconhece.
+OTHERS = [
+    b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 9 9\n%%EndComments\n%%EOF\n",
+    b"conteudo de outro formato",
+]
 
 
 @pytest.fixture
@@ -63,28 +67,30 @@ def others(monkeypatch):
     return called
 
 
+@pytest.mark.parametrize("content", OTHERS, ids=["eps", "desconhecido"])
 @pytest.mark.parametrize("suffix", ["png", "jpg"])
-def test_other_readers_are_never_tried(tmp_path, others, suffix):
-    """O Pillow escolhe o leitor pelo conteúdo; um EPS renomeado não pode chegar ao dele."""
+def test_other_readers_are_never_tried(tmp_path, others, suffix, content):
+    """A extensão não basta: só os leitores da lista podem ser tentados."""
     path = tmp_path / f"a.{suffix}"
-    path.write_bytes(EPS)
+    path.write_bytes(content)
     with pytest.raises(ConversionError) as caught:
         images.convert(path, tmp_path / "b.png", "png", "alta")
     assert not others
     assert "PNG, JPEG, WebP, BMP, GIF, TIFF ou ICO" in str(caught.value)
 
 
-def test_pictures_inside_docx(tmp_path, others):
+@pytest.mark.parametrize("content", OTHERS, ids=["eps", "desconhecido"])
+def test_pictures_inside_docx(tmp_path, others, content):
     picture = io.BytesIO()
     Image.effect_noise((300, 300), 60).convert("RGB").save(picture, "JPEG", quality=95)
     source, result = tmp_path / "a.docx", tmp_path / "b.docx"
     with zipfile.ZipFile(source, "w") as archive:
         archive.writestr("word/document.xml", "<w/>")
-        archive.writestr("word/media/1.png", EPS)
+        archive.writestr("word/media/1.png", content)
         archive.writestr("word/media/2.jpg", picture.getvalue())
     compress.compress_docx(source, result, "baixa")
     with zipfile.ZipFile(result) as archive:
-        assert archive.read("word/media/1.png") == EPS  # fica como está
+        assert archive.read("word/media/1.png") == content  # fica como está
         assert len(archive.read("word/media/2.jpg")) < len(picture.getvalue())
     assert not others
 

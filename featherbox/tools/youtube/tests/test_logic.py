@@ -379,6 +379,17 @@ def test_every_ffmpeg_step_has_the_input_limits(tmp_path):
     }
 
 
+@pytest.mark.parametrize("mode", ["video", "audio"])
+def test_only_the_downloaded_file_is_opened(output, local_video, mode):
+    """A lista aponta para uma mídia que já está na pasta do download."""
+    make(output / "outro.ts", "-f", "lavfi", "-i", "sine=duration=1", "-c:a", "aac")
+    text = "ffconcat version 1.0\nfile outro.ts\n"
+    (local_video.folder / "clipe.mp4").write_text(text, "utf-8", newline="\n")
+    with pytest.raises(logic.DownloadError):
+        logic.run(logic.Job(URL, mode), output)
+    assert not list(output.glob("*.mp3"))
+
+
 @pytest.mark.parametrize("mode", ["video", "audio", "som"])
 def test_downloaded_file_never_opens_another(tmp_path, local_video, mode):
     """O servidor entrega, no lugar do vídeo, um texto que aponta para outra mídia do disco."""

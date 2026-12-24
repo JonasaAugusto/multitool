@@ -198,7 +198,7 @@ def disguised_list(folder: Path, kind: str) -> Path:
     generate(folder / "outro.ts", *TONE, "-c:a", "aac")
     address = (folder / "outro.m4a").as_posix()  # o endereço relativo não funciona no Windows
     text = {
-        "ffconcat": "ffconcat version 1.0\nfile outro.ts\n",
+        "ffconcat": "ffconcat version 1.0\nfile outro.ts\nduration 1\n",
         "hls": "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\noutro.ts\n#EXT-X-ENDLIST\n",
         "dash": '<?xml version="1.0"?>\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" '
         'mediaPresentationDuration="PT1S" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">'

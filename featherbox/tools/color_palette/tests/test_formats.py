@@ -35,11 +35,19 @@ def test_accepted_images(tmp_path, suffix, kind, several):
     assert red > 240 and green < 15 and blue < 15  # o primeiro quadro
 
 
+# O Pillow escolhe o leitor pelo conteúdo: um EPS renomeado e um que nenhum leitor reconhece.
+OTHERS = [
+    b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 9 9\n%%EndComments\n%%EOF\n",
+    b"conteudo de outro formato",
+]
+
+
+@pytest.mark.parametrize("content", OTHERS, ids=["eps", "desconhecido"])
 @pytest.mark.parametrize("suffix", ["png", "jpg"])
-def test_other_readers_are_never_tried(tmp_path, monkeypatch, suffix):
-    """O Pillow escolhe o leitor pelo conteúdo; um EPS renomeado não pode chegar ao dele."""
+def test_other_readers_are_never_tried(tmp_path, monkeypatch, suffix, content):
+    """A extensão não basta: só os leitores da lista podem ser tentados."""
     path = tmp_path / f"a.{suffix}"
-    path.write_bytes(b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 9 9\n%%EndComments\n%%EOF\n")
+    path.write_bytes(content)
     Image.init()
     called = []
     for kind in set(Image.OPEN) - {"PNG", "JPEG", "WEBP", "BMP", "GIF", "TIFF"}:

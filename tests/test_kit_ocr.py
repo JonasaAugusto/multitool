@@ -196,14 +196,22 @@ def test_accepted_images(tmp_path, suffix, kind, several):
     assert count == 1 or pages[1][1].getpixel((5, 5))[2] > 240
 
 
-def test_other_readers_are_never_tried(tmp_path, monkeypatch):
-    """O Pillow escolhe o leitor pelo conteúdo; um EPS renomeado não pode chegar ao dele."""
+# O Pillow escolhe o leitor pelo conteúdo: um EPS renomeado e um que nenhum leitor reconhece.
+OTHERS = [
+    b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 9 9\n%%EndComments\n%%EOF\n",
+    b"conteudo de outro formato",
+]
+
+
+@pytest.mark.parametrize("content", OTHERS, ids=["eps", "desconhecido"])
+def test_other_readers_are_never_tried(tmp_path, monkeypatch, content):
+    """A extensão não basta: só os leitores da lista podem ser tentados."""
     from PIL import Image
 
     from featherbox_kit.ocr import engine
 
     path = tmp_path / "a.png"
-    path.write_bytes(b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 9 9\n%%EndComments\n%%EOF\n")
+    path.write_bytes(content)
     Image.init()
     called = []
     for kind in set(Image.OPEN) - {"PNG", "JPEG", "WEBP", "BMP", "GIF", "TIFF"}:
