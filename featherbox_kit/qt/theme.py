@@ -272,6 +272,10 @@ def _material_extra_qss(p: Palette) -> str:
     QLineEdit, QSpinBox, QComboBox {{ color: {p.text}; }}
     QPlainTextEdit, QTextEdit {{ color: {p.text}; }}
     QGroupBox::indicator {{ width: 28px; height: 28px; }}
+    /* Com foco, há um halo da cor de destaque: sobre ele, o ponto dessa cor quase some. */
+    QRadioButton::indicator:checked:focus {{
+        image: url(icon:/primary/radiobutton_checked_invert.svg);
+    }}
     """
 
 

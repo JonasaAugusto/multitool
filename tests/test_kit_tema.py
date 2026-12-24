@@ -184,8 +184,8 @@ def test_radio_button(themed, qtbot, checked, mode, card):
     middle = image.pixelColor(area.center())
     inside = [area.center() - QPoint(step, 0) for step in range(int(area.width() * 0.28) + 1)]
     seen = max(contrast(middle, image.pixelColor(point)) for point in inside)
-    # O ponto distingue a escolhida; no Material escuro com foco, sobre o halo, chega só a 2,8.
-    assert seen >= 2.8 if checked else seen < 1.1
+    # O ponto distingue a escolhida, também sobre o halo que o Material põe no foco.
+    assert seen >= MINIMUM if checked else seen < 1.1
 
 
 @pytest.mark.parametrize("enabled", [True, False], ids=["ligado", "desligado"])
