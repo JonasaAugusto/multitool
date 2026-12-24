@@ -390,6 +390,36 @@ def _video(work: Path, lines) -> str:
     return "1 s cortado e uma legenda queimada"
 
 
+def _ai(work: Path) -> str:
+    """A parte local das ferramentas de IA: nada é enviado."""
+    import io
+    from datetime import UTC, datetime
+
+    from pptx import Presentation
+
+    from featherbox import selftest_processos
+    from featherbox.tools.fake_data.generator import build_records
+    from featherbox.tools.fake_data.schema import parse_schema
+    from featherbox.tools.pitch_outline import logic as pitch
+    from featherbox.tools.pitch_outline import slides
+
+    # Regex comum e regex sem fim, em outro processo: no executável, ele também precisa abrir.
+    regex = selftest_processos.PROOFS["regex_sql_review"](work, None)
+
+    outline = pitch.from_markdown("# Autoteste\n\n## Ação\n\n- Olá, mundo\n")
+    content = slides.to_pptx(outline, now=datetime.now(UTC))
+    # Reaberto: o modelo do python-pptx precisa ter ido para o executável.
+    pages = Presentation(io.BytesIO(content)).slides
+    shown = "\n".join(s.text_frame.text for page in pages for s in page.shapes if s.has_text_frame)
+    assert "Ação" in shown and "Olá, mundo" in shown, "os slides voltaram sem o texto"
+
+    fields = [{"nome": "nome", "tipo": "nome"}, {"nome": "cidade", "tipo": "cidade"}]
+    schema = parse_schema({"quantidade": 1000, "campos": fields})
+    records = build_records(schema, 7)
+    assert len(records) == 1000 and records == build_records(schema, 7), "a semente não repetiu"
+    return f"{regex}; {len(pages)} slides; {len(records)} registros"
+
+
 def _transcription(work: Path) -> str:
     from featherbox.tools.transcricao import logic
     from featherbox_kit.transcription import runner
@@ -707,6 +737,7 @@ async def _steps(shell, out: Path, report: dict) -> None:
         ("seguranca", local(_security)),
         ("dev_e_utilitarios", local(_dev_and_utilities)),
         ("midia", local(_media)),
+        ("ia", local(_ai)),
         ("transcricao", local(_transcription)),
         ("youtube", local(_youtube)),
         ("busca_semantica", semantic),
