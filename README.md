@@ -23,7 +23,7 @@ Projeto pessoal e de portfólio, sob licença MIT.
 ### Ferramentas (45)
 
 "Precisa de" lista o que não vem com o app. **DeepSeek** significa chave própria, internet e envio
-do conteúdo à DeepSeek, sempre por clique. Cada pasta em `featherbox/tools/` tem o seu README com
+do conteúdo à DeepSeek, sempre depois de você ver o texto exato e clicar. Cada pasta em `featherbox/tools/` tem o seu README com
 formatos, limites e privacidade.
 
 #### Segurança
@@ -64,16 +64,16 @@ não tira tudo nem muda o que aparece na foto.
 |---|---|---|
 | Ping / Uptime | chama serviços periodicamente, com sinal na bandeja | internet |
 | Painel de status | situação dos seus projetos num só lugar | internet |
-| Snippets | comandos e trechos com busca e terminal embutido; execução só após revisão e clique | DeepSeek para a revisão (sem ela, exige confirmação extra) |
-| Comparador de diff | texto, JSON e imagens lado a lado | nada |
+| Snippets | comandos e trechos com busca e terminal embutido; regras locais apontam risco, mesmo que a IA diga que é seguro; gera um comando a partir de uma descrição, sem executar | DeepSeek para gerar e para a revisão (sem ela, exige confirmação extra) |
+| Comparador de diff | texto, JSON e imagens lado a lado; opcional: explicar o diff e sugerir a mensagem de commit | nada; DeepSeek só para explicar |
 | Conversor de dados | JSON, YAML, TOML, CSV e XML entre si; mostra antes de salvar o que se perde | nada |
 | Leitor de JWT | mostra o que está escrito no token e, à parte, confere a assinatura com a sua chave: ler não prova que é verdadeiro | nada |
 | Tokens e custo de IA | conta os tokens de um texto e estima o custo em dólar por modelo, com fonte e data do preço | nada para estimar; vocabulário de 6 a 10 MB, opcional, para a contagem exata; internet só para baixá-lo ou atualizar preços, por clique |
 | Diagrama de projeto | Mermaid a partir de pastas ou de uma descrição | DeepSeek só no modo descrição |
 | Paleta de um site | cores e fontes do HTML/CSS de uma página pública | internet |
-| Dados fake via chat | dados fictícios em JSON e CSV | DeepSeek |
-| Revisor de regex e SQL | explica e aponta problemas | DeepSeek |
-| Explicador de código legado | explicação linha a linha | DeepSeek |
+| Dados fake via chat | a IA define os campos e o computador gera até 10.000 registros; a mesma semente repete o resultado | DeepSeek; nada para gerar de novo com um esquema salvo |
+| Revisor de regex e SQL | explica e aponta problemas; testa a regex com os seus exemplos e um limite de tempo; nunca executa SQL | DeepSeek; nada para testar uma regex |
+| Explicador de código legado | explicação linha a linha, em blocos, com perguntas de seguimento | DeepSeek |
 
 #### Produtividade
 
@@ -86,14 +86,19 @@ não tira tudo nem muda o que aparece na foto.
 | Ata de reunião | gravação ou transcrição vira ata, com a fala e o horário de cada decisão; o áudio não é enviado | DeepSeek; para áudio, ffmpeg e o mesmo modelo da transcrição |
 | Dividir e juntar PDF | separa páginas e junta arquivos | nada |
 | Resumidor de PDF ou link | resumo estruturado | DeepSeek |
-| Tradutor técnico PT↔EN | preserva termos e código | DeepSeek |
-| Extrator de tarefas | mensagem bagunçada vira lista de afazeres | DeepSeek |
-| Assistente de prompt | reescreve seu pedido como prompt | DeepSeek |
-| Verificador de tom | analisa e reescreve no seu estilo | DeepSeek |
-| Corretor PT-BR | ortografia e gramática conforme o objetivo | DeepSeek |
+| Tradutor técnico PT↔EN | não envia código, links e variáveis, e avisa o que não voltou igual; glossário próprio e textos longos | DeepSeek |
+| Extrator de tarefas | mensagem vira lista de afazeres, com o trecho de origem de cada um; exporta também para calendário (.ics) | DeepSeek |
+| Assistente de prompt | reescreve seu pedido como prompt, ajusta em ciclos e compara as versões | DeepSeek |
+| Verificador de tom | analisa e reescreve no seu estilo; avisa quando a citação não está na mensagem ou um dado mudou | DeepSeek |
+| Corretor PT-BR | ortografia e gramática, com cada mudança para aceitar ou recusar; o que pode apagar conteúdo espera a sua decisão | DeepSeek |
 | Simulador de entrevista | perguntas e feedback em chat | DeepSeek |
-| Sentimento de reviews | pontos positivos e negativos recorrentes | DeepSeek |
-| Estrutura de pitch | sugestão de slides e tópicos | DeepSeek |
+| Sentimento de reviews | pontos positivos e negativos de texto colado ou CSV, em lotes; aponta o que ficou sem classificação | DeepSeek |
+| Estrutura de pitch | sugestão de slides a partir de notas ou de um README, em Markdown ou PPTX | DeepSeek; nada para gerar o PPTX de um Markdown pronto |
+
+Nas ferramentas com DeepSeek, senhas, tokens, CPF, e-mail e outros formatos conhecidos são trocados por
+marcadores antes do envio, mas **a máscara não reconhece tudo**: nomes e endereços passam. Leia a prévia.
+Na revisão de comandos dos Snippets e de uma regex, só senhas e tokens são trocados.
+Os avisos também não pegam todo erro, e **a qualidade das respostas não foi medida com a IA real**.
 
 ffmpeg não acompanha o app: `winget install --id Gyan.FFmpeg -e`.
 
