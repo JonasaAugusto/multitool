@@ -3,6 +3,7 @@ import json
 import sys
 
 import pytest
+from PySide6.QtWidgets import QApplication, QScrollArea
 
 from featherbox.ui import dialogs
 from featherbox_kit.ai import ChatResult, Usage
@@ -224,3 +225,28 @@ def test_too_big_diff_is_refused_before_the_preview(ai_page, loop):
     _wait(loop, page)
     assert "60.000" in page.ai.status.text() and page.ai.preview_box.isHidden()
     assert client.requests == [] and page.ai.run_button.isEnabled()
+
+
+@pytest.mark.parametrize("width", [560, 900])
+def test_preview_and_answer_do_not_overlap(ai_page, loop, width):
+    page, client = ai_page
+    area = QScrollArea()  # como o app e a janela avulsa mostram a página
+    area.setWidgetResizable(True)
+    area.setWidget(page)
+    area.resize(width, 600)
+    area.show()
+
+    def check(*widgets):
+        for _ in range(3):  # a altura depende da largura já aplicada
+            loop.run_until_complete(asyncio.sleep(0.02))
+            QApplication.processEvents()
+        tops = [(w.mapTo(page, w.rect().topLeft()).y(), w.height()) for w in widgets]
+        for (top, height), (following, _) in zip(tops, tops[1:], strict=False):
+            assert top + height <= following
+
+    _compare(loop, page, right=f'um\nsenha = "{PASSWORD}"')
+    _preview(loop, page)
+    check(page.ai.summary, page.ai.warning, page.ai.preview, page.ai.send_button, page.ai_alerts)
+    _send(loop, page)
+    check(page.ai_alerts, page.explanation, page.commit_text, page.commit_copy)
+    area.takeWidget()  # a página é do qtbot
