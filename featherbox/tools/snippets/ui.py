@@ -119,10 +119,14 @@ class SnippetsPage(ToolPage):
         self.ai.send_button.clicked.connect(self._update_buttons)
         for leave in (self.ai.back_button, self.ai.cancel_button):
             leave.clicked.connect(lambda: self.cancel_review())
+        self.unreviewed_button = button("Rodar sem revisão")
+        self.unreviewed_button.setToolTip("Não envia nada à IA e pede uma confirmação a mais.")
+        self.unreviewed_button.clicked.connect(self.request_unreviewed)
         card.body.addLayout(row(self.save_button, self.copy_button, self.delete_button))
         self.status = StatusLabel()
         card.body.addWidget(self.status)
         card.body.addWidget(self.ai)
+        card.body.addLayout(row(self.unreviewed_button))
         return card
 
     def apply_params(self, params: dict[str, Any]) -> None:
@@ -271,6 +275,9 @@ class SnippetsPage(ToolPage):
         self.status.show_message("Copiado para a área de transferência.", "ok")
 
     # -- execução -----------------------------------------------------------
+    def _previewing(self) -> bool:
+        return self._request is not None and not self.ai.preview_box.isHidden()
+
     def _plan(self) -> runner.ExecutionPlan | None:
         """O comando da tela, pronto. É este objeto que vai à revisão, ao modal e ao terminal."""
         if self.dialog is not None or self.terminal.running:
@@ -316,6 +323,17 @@ class SnippetsPage(ToolPage):
         else:
             self.status.show_message("Confira o que será enviado. Nada foi executado.")
         self._update_buttons()
+
+    def request_unreviewed(self) -> None:
+        """Vai direto ao modal, com a confirmação extra. Nada é enviado à IA."""
+        if self._request is not None and not self._previewing():
+            return
+        if (plan := self._plan()) is None:
+            return
+        self.ai.withdraw()
+        request = self._request = object()
+        outcome = logic.ReviewOutcome(failure="Você pediu para não enviar o comando à IA.")
+        self._review_done(request, self.title.text().strip(), plan, outcome)
 
     def _command_edited(self) -> None:
         self.cancel_review("O comando mudou e a revisão foi cancelada. Nada foi executado.")
@@ -364,11 +382,13 @@ class SnippetsPage(ToolPage):
         self._update_buttons()
 
     def _update_buttons(self) -> None:
-        if not hasattr(self, "run_button"):
+        if not hasattr(self, "unreviewed_button"):
             return
         running = hasattr(self, "terminal") and self.terminal.running
         ready = self.kind.currentData() in logic.SHELLS and not running
-        self.run_button.setEnabled(ready and self._request is None)
+        idle = self._request is None
+        self.run_button.setEnabled(ready and idle)
+        self.unreviewed_button.setEnabled(ready and (idle or self._previewing()))
         self.delete_button.setEnabled(self.current_id is not None)
 
 

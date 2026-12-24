@@ -325,7 +325,9 @@ def test_cancelled_review_opens_nothing(qtbot, with_key, started, monkeypatch):
     page.ai.send_button.click()
     page.ai.send_button.click()
     page.request_run()
+    page.request_unreviewed()
     assert len(pending) == 1 and not page.run_button.isEnabled()
+    assert not page.unreviewed_button.isEnabled()
     page.ai.cancel_button.click()
     coroutine, on_done = pending[0]
     on_done(asyncio.run(coroutine))  # resposta atrasada
@@ -421,7 +423,24 @@ def test_any_change_cancels_and_nothing_runs(
     assert page.ai.send_now() is None and fake_deepseek.requests == []
 
 
-@pytest.mark.parametrize("way", ["revisar"])
+def test_running_without_review_sends_nothing(qtbot, with_key, fake_deepseek, started):
+    page = with_key
+    _fill(page, f"echo {GITHUB}", "cmd")
+    page.run_button.click()  # vê a prévia e decide não enviar
+    page.unreviewed_button.click()
+    qtbot.waitUntil(lambda: page.dialog is not None)
+    dialog = page.dialog
+    assert not _previewing(page) and page.ai.send_now() is None
+    assert "NÃO HOUVE REVISÃO" in dialog.banner.text() and not dialog.approve.isEnabled()
+    dialog.approve.click()
+    assert started == []
+    dialog.acknowledge.setChecked(True)
+    dialog.approve.click()
+    assert [plan.command for plan in started] == [f"echo {GITHUB}"]
+    assert fake_deepseek.requests == []
+
+
+@pytest.mark.parametrize("way", ["revisar", "sem revisão"])
 def test_only_the_approve_button_reaches_the_terminal(qtbot, with_key, monkeypatch, way):
     page = with_key
     allowed, calls = [], []
