@@ -1,0 +1,13 @@
+id = "cortar_video"
+name = "Cortar vídeo"
+description = "Tire um trecho de um vídeo, sem recodificar sempre que der, vendo antes onde o corte cai."
+category = "Mídia"
+icon = "video"
+entry = "ui:CutPage"
+order = 190
+keywords = ["cortar", "corte", "aparar", "trim", "recortar vídeo", "trecho", "vídeo", "mp4", "mkv", "mov", "quadro-chave"]
+output_types = ["arquivo:mp4", "arquivo:mkv"]
+
+[params]
+inicio = { type = "string", description = "Onde o trecho começa, como 83, 1:23 ou 01:02:03" }
+fim = { type = "string", description = "Onde o trecho termina, no mesmo formato" }
