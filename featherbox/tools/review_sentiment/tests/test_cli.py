@@ -215,3 +215,44 @@ def test_wrong_use_is_two(args, capsys):
     with pytest.raises(SystemExit) as stop:
         cli.main(args, Classifier())
     assert stop.value.code == 2
+
+
+# -- resumo geral --------------------------------------------------------------
+@pytest.fixture
+def saved(csv_file, tmp_path):
+    target = tmp_path / "analise.json"
+    client = Classifier()
+    args = ["--csv", csv_file, "--formato", "json", "--saida", str(target)]
+    assert cli.main(args, client) == 0 and len(client.sent) == 2, "só os lotes"
+    data = json.loads(target.read_text(encoding="utf-8"))
+    data["positives"].append({"name": "Falar com ana@exemplo.com", "ids": [1]})
+    target.write_text(json.dumps(data), encoding="utf-8")
+    return str(target)
+
+
+@pytest.mark.parametrize("masked", [True, False])
+def test_summary_is_asked_apart_and_equals_the_preview(saved, capsys, monkeypatch, masked):
+    monkeypatch.setattr("featherbox_kit.outgoing._new_nonce", lambda text: "a1b2")
+    monkeypatch.setattr("featherbox_kit.prompts.secrets.token_hex", lambda size: "f0" * size)
+    args = ["--resumir", saved, *([] if masked else ["--sem-mascara"])]
+    client = Classifier()
+    capsys.readouterr()
+    assert cli.main([*args, "--ver-envio"], client) == 0
+    shown, err = capsys.readouterr()
+    assert not client.sent and "Entrega (120)" in shown and "comentário 1" not in shown
+    assert ("ana@exemplo.com" in shown) is not masked
+    assert cli.main(args, client) == 0
+    assert [messages[1]["content"] for messages in client.sent] == [shown]
+    assert client.sent[0][0]["content"] in err
+    assert "Resumo geral." in capsys.readouterr().out
+
+
+def test_failed_summary_leaves_the_saved_analysis(saved, tmp_path, capsys):
+    before = Path(saved).read_bytes()
+    target = tmp_path / "final.txt"
+    args = ["--resumir", saved, "--saida", str(target)]
+    assert cli.main(args, Classifier({1: "x"})) == 1
+    assert "não foi feito" in capsys.readouterr().err and not target.exists()
+    assert Path(saved).read_bytes() == before
+    with pytest.raises(SystemExit):
+        cli.main([*args, "--completar"], Classifier())

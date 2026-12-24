@@ -12,7 +12,7 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from featherbox_kit.ai import (
@@ -559,6 +559,50 @@ def _failures(request: Request, errors: dict[int, str], stopped: bool) -> list[s
     if stopped and (left := total - 1 - max(errors)):
         found.append(f"O envio parou aí: {left} lote(s) seguinte(s) não foram enviados.")
     return found
+
+
+# -- análise guardada ----------------------------------------------------------
+def to_json(report: Report) -> str:
+    """A análise inteira, com os comentários, para continuar depois com ``from_json``."""
+    return json.dumps(asdict(report), ensure_ascii=False, indent=1) + "\n"
+
+
+def from_json(text: str) -> Report:
+    """Confere e abre o que ``to_json`` gravou."""
+    try:
+        data = json.loads(text)
+        report = Report(
+            reviews=tuple(data["reviews"]),
+            labels=tuple(data["labels"]),
+            summary=data["summary"],
+            positives=_saved_themes(data["positives"]),
+            negatives=_saved_themes(data["negatives"]),
+            suggestions=tuple(data["suggestions"]),
+            usage=Usage(**data["usage"]),
+            warnings=tuple(data["warnings"]),
+            open_summary=data["open_summary"] is True,
+        )
+        texts = (*report.reviews, *report.suggestions, *report.warnings, report.summary)
+        numbers = [n for side in (report.positives, report.negatives) for t in side for n in t.ids]
+        valid = (
+            0 < len(report.reviews) == len(report.labels) <= MAX_TOTAL
+            and all(isinstance(item, str) for item in texts)
+            and all(label is None or label in SENTIMENTS for label in report.labels)
+            and all(type(n) is int and 1 <= n <= len(report.reviews) for n in numbers)
+            and all(type(n) is int and n >= 0 for n in asdict(report.usage).values())
+        )
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        valid = False
+    if not valid:
+        raise InputError("O arquivo não é uma análise gravada por esta ferramenta.")
+    return report
+
+
+def _saved_themes(items: Any) -> tuple[Theme, ...]:
+    themes = tuple(Theme(as_text(item["name"]), tuple(item["ids"])) for item in items)
+    if not all(theme.name and theme.ids for theme in themes):
+        raise ValueError
+    return themes
 
 
 # -- relatório -----------------------------------------------------------------

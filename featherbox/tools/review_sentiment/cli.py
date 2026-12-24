@@ -7,6 +7,7 @@ import asyncio
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError, Usage
@@ -32,15 +33,22 @@ def _parser() -> argparse.ArgumentParser:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("arquivo", nargs="?", help='comentários em UTF-8; "-" lê da entrada padrão')
     source.add_argument("--csv", metavar="ARQUIVO", help='tabela com os comentários; "-" também')
+    source.add_argument(
+        "--resumir",
+        metavar="ANALISE",
+        help="resumo geral com IA de uma análise gravada com --formato json; envia só a contagem "
+        "e os nomes dos temas (novo pedido pago)",
+    )
     parser.add_argument("--coluna", help="nome ou número da coluna (padrão: a que tem mais texto)")
     parser.add_argument(
         "--sem-cabecalho", action="store_true", help="a primeira linha do CSV já é um comentário"
     )
     parser.add_argument(
         "--formato",
-        choices=("texto", "csv"),
+        choices=("texto", "csv", "json"),
         default="texto",
-        help="relatório em texto (padrão) ou tabela com todas as linhas",
+        help="relatório em texto (padrão), tabela com todas as linhas ou, em json, a análise "
+        "inteira, para usar depois em --resumir",
     )
     parser.add_argument(
         "--completar",
@@ -122,21 +130,33 @@ def _send(
     return report
 
 
+def _result(args: argparse.Namespace, report: logic.Report, source: Any) -> bytes | str:
+    if args.formato == "csv":
+        return table.write(report, source)
+    return logic.to_json(report) if args.formato == "json" else f"{logic.render(report)}\n"
+
+
 def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
     cli.setup_streams()
     parser = _parser()
     args = parser.parse_args(argv)
     if args.csv is None and (args.coluna is not None or args.sem_cabecalho):
         parser.error("--coluna e --sem-cabecalho só valem com --csv")
+    if args.resumir is not None and args.completar:
+        parser.error("--completar não vale com --resumir")
     arrived: list[logic.Report] = []
 
     def action() -> int:
         # Antes do envio, para não gastar tokens com um resultado que não poderia ser gravado.
         cli.check_output(args)
         source = _open(args) if args.csv is not None else None
-        content = source.reviews if source else cli.read_text(args.arquivo)
         personal = not args.sem_mascara
-        request = logic.prepare(content, personal=personal)
+        if args.resumir is not None:
+            saved = logic.from_json(cli.read_text(args.resumir))
+            request = logic.summarize(saved, personal=personal)
+        else:
+            content = source.reviews if source else cli.read_text(args.arquivo)
+            request = logic.prepare(content, personal=personal)
         if args.ver_envio:
             shown = logic.preview(request)
             show_sending(shown)
@@ -153,13 +173,16 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
                 raise
             stopped = True
         report = arrived[-1]
+        if args.resumir is not None and report.open_summary:
+            return cli.fail("o resumo não foi feito; a análise gravada continua igual.")
         if report.missing:
             _warn(
                 f"Aviso: {len(report.missing)} de {len(report.reviews)} comentários estão "
                 f"{logic.UNCLASSIFIED}."
             )
-        text = f"{logic.render(report)}\n"
-        cli.write_output(args, table.write(report, source) if args.formato == "csv" else text)
+        cli.write_output(args, _result(args, report, source))
+        if report.open_summary:
+            _warn("Resumo geral com IA, opcional: grave com --formato json e use --resumir.")
         if args.uso:
             show_usage(report.usage, args.modelo)
         return cli.fail("cancelado; o que já havia chegado foi entregue.") if stopped else 0

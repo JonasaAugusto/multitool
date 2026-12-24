@@ -414,6 +414,34 @@ def test_completing_after_the_summary_asks_only_the_missing_and_reopens_it():
     assert not run(Classifier(), logic.prepare(numbered(100))).open_summary
 
 
+def test_saved_analysis_comes_back_equal():
+    report = run(Classifier({2: "x"}), logic.prepare(numbered(120)))
+    assert logic.from_json(logic.to_json(report)) == report
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"labels": []},
+        {"labels": ["ótimo"]},
+        {"labels": [["neutro"]]},
+        {"reviews": []},
+        {"reviews": [1]},
+        {"summary": None},
+        {"positives": [{"name": "a", "ids": [2]}]},
+        {"positives": [{"name": 1, "ids": [1]}]},
+        {"usage": {"input_tokens": "1"}},
+        {"usage": {"outro": 1}},
+    ],
+)
+def test_strange_saved_analysis_is_refused(change):
+    saved = json.loads(logic.to_json(logic.parse({"classificacao": {"1": "neutro"}}, ("a",))))
+    assert logic.from_json(json.dumps(saved)).counts["neutro"] == 1
+    for text in (json.dumps({**saved, **change}), "x", "[]", "{}"):
+        with pytest.raises(logic.InputError, match="não é uma análise"):
+            logic.from_json(text)
+
+
 def test_summary_has_a_ceiling():
     names = [(f"Falar com bia{n}@exemplo.com " + "x" * 200, 1) for n in range(299)]
     names.append(("x" * 110 + " ana@exemplo.com", 2))  # o corte cairia no meio do e-mail
