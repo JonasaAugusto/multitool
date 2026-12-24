@@ -28,6 +28,9 @@ _MAX_SIDE = {"JPEG": 65_500, "WebP": 16_383}  # limites dos próprios formatos
 _GRAY = ("1", "L", "LA", "La")
 _MODES = (*_GRAY, "P", "PA", "RGB", "RGBA", "RGBa", "RGBX", "YCbCr", "CMYK")
 _METADATA = ("exif", "Raw profile type exif", "xmp", "XML:com.adobe.xmp", "photoshop", "comment")
+# Mapa de ganho do HDR: Ultra HDR do Android, ISO 21496-1 e fotos do iPhone.
+_HDR_MARKS = (b"hdrgm:Version", b"urn:iso:std:iso:ts:21496", b"hdrgainmap")
+_CHUNK = 1024 * 1024
 _TIFF_METADATA = (700, 33723, 34665, 34853)  # XMP, IPTC, EXIF e GPS
 _UNREADABLE = (
     "Não foi possível abrir a imagem. "
@@ -39,6 +42,10 @@ NOTE_METADATA = (
 )
 NOTE_16_BITS = "A imagem tem 16 bits por cor e sai com 8."
 NOTE_CMYK = "A imagem está em CMYK e sai em RGB: as cores podem mudar um pouco."
+NOTE_HDR = (
+    "Esta foto tem HDR, guardado à parte pelo celular. A imagem ampliada sai sem ele: em telas "
+    "HDR, as partes claras vão brilhar menos que na original."
+)
 NOTE_PROFILE = "O perfil de cor da imagem não serve para o resultado e não foi mantido."
 
 
@@ -124,6 +131,8 @@ def _describe(image: Picture) -> ImageInfo:
         notes.append(NOTE_16_BITS)
     if image.mode == "CMYK":
         notes.append(NOTE_CMYK)
+    if _has_hdr(image):
+        notes.append(NOTE_HDR)
     if _has_metadata(image):
         notes.append(NOTE_METADATA)
     kind = "JPEG" if image.format == "MPO" else image.format
@@ -146,6 +155,26 @@ def _is_16_bits(image: Picture) -> bool:
         raw = tile[3][0] if isinstance(tile[3], tuple) and tile[3] else tile[3]
         if isinstance(raw, str) and ";16" in raw:
             return True
+    return False
+
+
+def _has_hdr(image: Picture) -> bool:
+    if image.format not in ("JPEG", "MPO"):
+        return False
+    if any(mark in content for _, content in image.applist for mark in _HDR_MARKS):
+        return True
+    if image.format == "JPEG" or image.fp is None:
+        return False
+    # No iPhone, a marca fica no segundo quadro, depois da foto principal.
+    position, tail = image.fp.tell(), b""
+    try:
+        image.fp.seek(0)
+        while piece := image.fp.read(_CHUNK):
+            if any(mark in tail + piece for mark in _HDR_MARKS):
+                return True
+            tail = piece[-32:]
+    finally:
+        image.fp.seek(position)
     return False
 
 

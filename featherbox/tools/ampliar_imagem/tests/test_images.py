@@ -296,3 +296,36 @@ def test_output_that_does_not_fit(name, size, alpha, text):
 def test_output_that_fits():
     assert images.check_output("a.WEBP", 16_383, 8, alpha=True) == "WebP"
     assert images.check_output("a.png", 90_000, 8, alpha=True) == "PNG"
+
+
+# -- HDR de celular ----------------------------------------------------------
+def _segment(marker, content):
+    return bytes([0xFF, marker]) + struct.pack(">H", len(content) + 2) + content
+
+
+def _with_segment(data, content):
+    return data[:2] + _segment(0xE1, b"http://ns.adobe.com/xap/1.0/\0" + content) + data[2:]
+
+
+@pytest.mark.parametrize(
+    "mark, where",
+    [(b' hdrgm:Version="1.0"', "principal"), (b"photo:2020:aux:hdrgainmap", "mapa"), (b"", "")],
+)
+def test_phone_hdr_is_noted(tmp_path, mark, where):
+    path = tmp_path / "foto.jpg"
+    picture, gain = (Image.new("RGB", (64, 48), color) for color in ("red", "gray"))
+    # O Pillow grava os dois quadros; a marca entra em um deles, como no celular.
+    picture.save(path, "MPO", save_all=True, append_images=[gain])
+    data = path.read_bytes()
+    if where == "principal":
+        path.write_bytes(_with_segment(data, mark))
+    elif where == "mapa":
+        second = data.rindex(b"\xff\xd8\xff")
+        path.write_bytes(data[:second] + _with_segment(data[second:], mark))
+    before = path.read_bytes()
+    assert (images.NOTE_HDR in images.inspect(path).notes) is bool(mark)
+    loaded = images.load(path)
+    assert (images.NOTE_HDR in loaded.notes) is bool(mark)
+    assert loaded.color.shape == (48, 64, 3)
+    assert abs(loaded.color[20, 20].astype(int) - (254, 0, 0)).max() < 4
+    assert path.read_bytes() == before
