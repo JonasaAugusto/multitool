@@ -142,7 +142,9 @@ class AIPanel(QWidget):
         self.cancel_button.clicked.connect(self.cancel)
         self.cancel_button.hide()
         self.mask_box = QCheckBox("Mascarar dados pessoais (senhas reconhecidas, sempre)")
-        self.mask_box.setToolTip("Senhas, chaves e tokens reconhecidos são sempre mascarados.")
+        self.mask_box.setAccessibleDescription(
+            "Senhas, chaves e tokens reconhecidos são sempre mascarados."
+        )
         self.mask_box.setChecked(True)
         self.mask_box.toggled.connect(self._mask_toggled)
         self.status = StatusLabel()
