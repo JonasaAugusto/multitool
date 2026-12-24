@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from typing import TYPE_CHECKING
 
-from .ai import AIClient, Usage, require_key
+from .ai import AIClient, AIError, Usage, require_key
 from .ai_cost import describe
 
 if TYPE_CHECKING:
@@ -18,6 +19,14 @@ if TYPE_CHECKING:
 
 KEY_VARIABLE = "DEEPSEEK_API_KEY"
 URL_VARIABLE = "DEEPSEEK_BASE_URL"
+# Mexe no terminal ou não aparece nele: poderia esconder parte do texto de quem confere.
+_HIDDEN = re.compile(
+    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]"
+)
+
+
+class SendingRefused(AIError):
+    """Ninguém confirmou o envio; nada saiu do computador."""
 
 
 def add_ai(
@@ -86,6 +95,48 @@ def show_sending(sending: Sending) -> None:
     sys.stdout.flush()
     sys.stdout.buffer.write(sending.text.encode("utf-8", errors="replace"))
     sys.stdout.buffer.flush()
+
+
+def add_confirmation(parser: argparse.ArgumentParser) -> None:
+    """Acrescenta ``--sim``. Chame ``confirm_sending(..., yes=args.sim)`` antes de cada envio."""
+    parser.add_argument(
+        "--sim",
+        action="store_true",
+        help="envia sem mostrar a prévia nem perguntar; para uso em scripts",
+    )
+
+
+def someone_is_there() -> bool:
+    """Há uma pessoa no terminal, que vê a prévia (no stderr) e pode responder."""
+    return all(stream is not None and stream.isatty() for stream in (sys.stdin, sys.stderr))
+
+
+def confirm_sending(sending: Sending, *, yes: bool = False) -> None:
+    """Mostra no stderr tudo o que vai sair e só volta se a pessoa disser sim.
+
+    ``sending`` precisa vir das mesmas mensagens que serão enviadas. Com ``yes``, volta sem mostrar
+    nem perguntar. Sem ``yes`` e sem ninguém no terminal, ou com outra resposta, levanta
+    ``SendingRefused``.
+    """
+    if yes:
+        return
+    if not someone_is_there():
+        raise SendingRefused(
+            "não há quem confirme o envio, e nada foi enviado. Confira com --ver-envio e use --sim."
+        )
+    masked = ", ".join(f"{kind} {count}" for kind, count in sending.masked.items()) or "nenhum"
+    count = "1 pedido" if sending.requests == 1 else f"{sending.requests} pedidos"
+    text = (
+        f"Instruções que serão enviadas:\n{sending.instructions}\n\n"
+        f"Texto que será enviado:\n{sending.text}\n\n"
+        f"Mascarados: {masked}. Nomes de pessoas e endereços não são reconhecidos: confira.\n"
+        f"{count}, com cerca de {sending.tokens} tokens de entrada (estimativa); a resposta é "
+        "cobrada à parte.\n"
+    )
+    shown = _HIDDEN.sub(lambda match: f"\\u{ord(match[0]):04x}", text)
+    print(f"{shown}Enviar à DeepSeek? [s/N] ", end="", file=sys.stderr, flush=True)
+    if sys.stdin.readline().strip().lower() not in ("s", "sim"):
+        raise SendingRefused("envio não confirmado; nada foi enviado.")
 
 
 def show_usage(usage: Usage, model: str | None = None) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import ast
 import asyncio
+import io
 import json
 import logging
 import socket
@@ -496,3 +497,57 @@ def test_preview_sends_nothing_and_needs_no_key(no_key, sent, capfdbinary):
     assert "nada foi enviado" in shown and "EMAIL 1" in shown and "Regras." in shown
     assert "cerca de" in shown and "ana@" not in shown
     assert not sent
+
+
+def _to_send():
+    text = protect("Olá\u202e 🎉\tana@exemplo.com\x1b[2J")
+    messages = [{"role": "system", "content": "Regras."}, {"role": "user", "content": text.text}]
+    return sending([messages, messages], [text])
+
+
+@pytest.mark.parametrize(
+    "typed,accepted",
+    [("s\n", True), (" SIM \n", True)]
+    + [(typed, False) for typed in ("n\n", "\n", "", "sim senhor\n", "y\n")],
+)
+def test_sending_waits_for_a_yes(monkeypatch, capsys, typed, accepted):
+    monkeypatch.setattr(cli_ai, "someone_is_there", lambda: True)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(typed))
+    if accepted:
+        cli_ai.confirm_sending(_to_send())
+    else:
+        with pytest.raises(cli_ai.SendingRefused, match="nada foi enviado"):
+            cli_ai.confirm_sending(_to_send())
+    out, err = capsys.readouterr()
+    assert out == "" and err.endswith("[s/N] ")
+    assert "Regras." in err and "Pedido 2 de 2" in err and "EMAIL 1" in err and "2 pedidos" in err
+    # O que mexeria no terminal aparece como código.
+    assert "\\u202e" in err and "\\u001b[2J" in err and "\x1b" not in err and "\u202e" not in err
+
+
+class _Stream(io.StringIO):
+    def __init__(self, person):
+        super().__init__("s\n")
+        self.person = person
+
+    def isatty(self):
+        return self.person
+
+
+@pytest.mark.parametrize("stdin,stderr", [(True, False), (False, True), (False, False)])
+def test_without_a_person_only_the_explicit_option_sends(monkeypatch, stdin, stderr):
+    """Um "s" vindo de um arquivo não vale, nem o de quem não está vendo a prévia."""
+    monkeypatch.setattr(sys, "stdin", _Stream(stdin))
+    monkeypatch.setattr(sys, "stderr", shown := _Stream(stderr))
+    with pytest.raises(AIError, match="--sim"):
+        cli_ai.confirm_sending(_to_send())
+    cli_ai.confirm_sending(_to_send(), yes=True)
+    assert shown.getvalue() == "s\n"
+    monkeypatch.setattr(sys, "stdin", None)  # programa sem terminal
+    assert not cli_ai.someone_is_there()
+
+
+def test_the_option_starts_off():
+    parser = argparse.ArgumentParser()
+    cli_ai.add_confirmation(parser)
+    assert not parser.parse_args([]).sim and parser.parse_args(["--sim"]).sim
