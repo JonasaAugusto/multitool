@@ -51,6 +51,21 @@ def test_hostile_input_is_fast_and_exports_stay_clean():
     assert "<" not in exported and exported.count("{") == 1 and exported.count("}") == 1
 
 
+@pytest.mark.parametrize(
+    "css",
+    [
+        "a{color:url(" + " " * 120_000 + "x}",
+        "".join(f"a{i}{{color:var(--a,{'x' * 3980}}}" for i in range(500)),
+    ],
+    ids=["url", "var"],
+)
+def test_unclosed_values_are_read_in_one_pass(css):
+    """Sem o ")" final. Cada um levava mais de um minuto; agora, milésimos de segundo."""
+    started = time.monotonic()
+    logic.analyze([css])
+    assert time.monotonic() - started < 30
+
+
 def test_charset():
     assert logic.decode("ação".encode("cp1252"), "windows-1252") == "ação"
     assert logic.decode(b'<meta charset="latin-1">\xe7', "").endswith("ç")
