@@ -127,7 +127,7 @@ def test_unreadable_gitignore_is_never_taken_as_no_rules(tmp_path, data):
     assert _paths(result) == {"sub/"}
     assert "sub/ não pôde ser lido" in result.warnings[0]
     (tmp_path / ".gitignore").write_bytes(data)
-    with pytest.raises(logic.DiagramError, match="Não foi possível ler o .gitignore"):
+    with pytest.raises(logic.DiagramError, match="Não foi possível ler um .gitignore"):
         scan.scan(tmp_path)
     assert "sub/" in _paths(scan.scan(tmp_path, use_gitignore=False))
 
@@ -144,3 +144,39 @@ def test_gitignore_without_permission_is_not_ignored(tmp_path, monkeypatch):
     monkeypatch.setattr(builtins, "open", denied)
     with pytest.raises(logic.DiagramError, match="gitignore"):
         scan.scan(tmp_path)
+
+
+@pytest.mark.parametrize("git", ["pasta", "arquivo"])
+def test_rules_above_count_up_to_the_repository_root(tmp_path, git):
+    repo = tmp_path / "repo"
+    root = repo / "apps" / "loja"
+    for path in ("clientes/ana.txt", "src/a.py", "src/a.log", "src/b.tmp", "docs/x.md", "nota.txt"):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).touch()
+    (tmp_path / ".gitignore").write_text("src/\n")  # acima do repositório: não vale
+    (repo / ".gitignore").write_text("/apps/loja/clientes/\n*.log\n*.tmp\n/docs/\n")
+    (repo / "apps" / ".gitignore").write_text("!b.tmp\nloja/nota.txt\n")
+    assert "clientes/ana.txt" in _paths(scan.scan(root))  # sem repositório, só o da pasta
+    if git == "pasta":
+        (repo / ".git").mkdir()
+    else:
+        (repo / ".git").write_text("gitdir: outro")  # worktree ou submódulo
+    seen = {"docs/", "docs/x.md", "src/", "src/a.py", "src/b.tmp"}
+    assert _paths(scan.scan(root)) == seen
+    # O que o usuário digita parte da pasta escolhida, e não da raiz do repositório.
+    assert _paths(scan.scan(root, extra="/docs/")) == seen - {"docs/", "docs/x.md"}
+    assert "clientes/ana.txt" in _paths(scan.scan(root, use_gitignore=False))
+    (root / ".git").mkdir()  # repositório próprio: o de cima deixa de valer
+    assert "clientes/ana.txt" in _paths(scan.scan(root))
+
+
+def test_folder_excluded_by_the_repository_is_refused(tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "clientes" / "ana").mkdir(parents=True)
+    (tmp_path / ".gitignore").write_text("clientes/\n")
+    for folder in ("clientes", "clientes/ana"):
+        with pytest.raises(logic.DiagramError, match="excluída pelo .gitignore"):
+            scan.scan(tmp_path / folder)
+    (tmp_path / ".gitignore").write_bytes("clientes/".encode("utf-16-le"))
+    with pytest.raises(logic.DiagramError, match="Não foi possível ler"):
+        scan.scan(tmp_path / "clientes")

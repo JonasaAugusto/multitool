@@ -113,8 +113,8 @@ def parse_rules(lines: Iterable[str], base: str = "") -> list[Rule]:
     return rules
 
 
-def is_ignored(rules: list[Rule], relative: str, is_dir: bool) -> bool:
-    ignored = False
+def is_ignored(rules: list[Rule], relative: str, is_dir: bool, ignored: bool = False) -> bool:
+    """``ignored`` é a decisão das regras anteriores, que estas podem mudar."""
     for rule in rules:  # a última regra que casa decide
         if rule.matches(relative, is_dir):
             ignored = not rule.negated
@@ -157,9 +157,26 @@ def _gitignore(folder: Path, base: str) -> list[Rule]:
             return parse_rules(_decode(stream.read()).splitlines(), base)
     except (OSError, ValueError):  # inclui UnreadableRules
         raise UnreadableRules(
-            "Não foi possível ler o .gitignore da pasta, e sem ele não se sabe o que deve ficar de "
-            "fora. Salve o arquivo em UTF-8 e tente de novo."
+            "Não foi possível ler um .gitignore que vale para a pasta, e sem ele não se "
+            "sabe o que deve ficar de fora. Salve o arquivo em UTF-8 e tente de novo."
         ) from None
+
+
+def _repository_rules(root: Path) -> tuple[str, list[Rule]]:
+    """Caminho da pasta dentro do repositório ("" ou "a/b/") e as regras das pastas acima dela.
+
+    Fora de um repositório, ou na raiz dele, não há nada acima a respeitar.
+    """
+    top = next((p for p in (root, *root.parents) if os.path.lexists(p / ".git")), root)
+    relative, rules = "", []
+    for part in root.relative_to(top).parts:
+        rules += _gitignore(top / relative, relative)
+        if is_ignored(rules, relative + part, True):
+            raise DiagramError(
+                "A pasta escolhida está excluída pelo .gitignore do repositório dela."
+            )
+        relative += f"{part}/"
+    return relative, rules
 
 
 def _children(folder: Path) -> list[tuple[str, bool]]:
@@ -201,6 +218,7 @@ def scan(
         raise DiagramError("Escolha uma pasta existente.")
     if not 1 <= max_depth <= 10 or not 10 <= max_nodes <= 500:
         raise DiagramError("Profundidade ou limite de itens fora dos limites.")
+    offset, above = _repository_rules(root.resolve()) if use_gitignore else ("", [])
     user_rules = parse_rules(part.strip() for part in re.split(r"[,\n]", extra))
     nodes = [Node("n0", f"{root.resolve().name or 'projeto'}/", "folder")]
     edges: list[Edge] = []
@@ -219,26 +237,31 @@ def scan(
         return node.id
 
     # Em largura: se o limite estourar, os níveis de cima continuam completos.
-    queue = deque([(root, "", "n0", 1, [])])
+    queue = deque([(root, offset, "n0", 1, above)])
     while queue:
         folder, relative, node_id, depth, inherited = queue.popleft()
         try:
             rules = inherited + (_gitignore(folder, relative) if use_gitignore else [])
         except UnreadableRules:
-            if relative == "":
+            if folder == root:
                 raise
-            unreadable.append(relative)  # sem as regras, nada do que há dentro aparece
+            unreadable.append(
+                relative[len(offset) :]
+            )  # sem as regras, nada do que há dentro aparece
             continue
         try:
             children = _children(folder)
         except OSError:
-            if relative == "":
+            if folder == root:
                 raise DiagramError("Sem permissão para ler a pasta.") from None
             continue
         shown_files = hidden_files = 0
         for name, is_dir in children:
             path = relative + name
-            if _builtin_ignored(name, is_dir) or is_ignored(rules + user_rules, path, is_dir):
+            if _builtin_ignored(name, is_dir):
+                continue
+            # As regras do Git partem da raiz do repositório; as do usuário, da pasta escolhida.
+            if is_ignored(user_rules, path[len(offset) :], is_dir, is_ignored(rules, path, is_dir)):
                 continue
             if is_dir:
                 child = add(node_id, f"{name}/", "folder")

@@ -8,8 +8,10 @@ Gera um diagrama [Mermaid](https://mermaid.js.org/) para documentar um projeto, 
 - Sempre ignora `.git`, `node_modules`, `.venv`, `venv`, `__pycache__`, `dist`, `build`, `target`
   e similares; arquivos `.env*`, chaves e credenciais não aparecem. Atalhos e junções não são
   seguidos.
-- Respeita `.gitignore` da pasta escolhida e das subpastas (subconjunto das regras: `!`, `/`, `*`,
-  `?`, `[..]`, `**`). Não lê `.gitignore` de pastas acima nem `.git/info/exclude`.
+- Respeita o `.gitignore` da pasta escolhida, das subpastas e das pastas acima, até a raiz do
+  repositório (a que tem `.git`); fora de um repositório, nada acima é lido. Uma pasta que o
+  repositório exclui é recusada. É um subconjunto das regras: `!`, `/`, `*`, `?`, `[..]`, `**`. Não lê
+  `.git/info/exclude` nem o `.gitignore` global.
   O arquivo pode estar em UTF-8, UTF-16 ou ANSI. Se não der para ler o da pasta escolhida, a leitura
   para; o de uma subpasta, ela aparece sem o que há dentro, com aviso.
 - Opções: profundidade, limite de itens, orientação, incluir arquivos (até 8 por pasta, o resto é
