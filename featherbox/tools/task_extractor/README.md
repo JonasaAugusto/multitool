@@ -150,10 +150,14 @@ Pela linha de comando, com a DeepSeek e a chave na variável de ambiente `DEEPSE
 
 ```text
 python -m task_extractor.cli email.txt --formato csv --saida tarefas.csv
-python -m task_extractor.cli - --hoje 2026-01-05 --uso < email.txt
+python -m task_extractor.cli - --hoje 2026-01-05 --uso --sim < email.txt
 python -m task_extractor.cli email.txt --formato ics --saida tarefas.ics
 python -m task_extractor.cli email.txt --ver-envio
 ```
+
+Antes de enviar, o comando mostra no terminal as instruções e o texto exatos, já mascarados, e só envia se
+você responder `s`. Sem ninguém no terminal, como num script ou com a entrada redirecionada, nada sai sem
+`--sim`, que dispensa a prévia e a pergunta.
 
 A saída é igual à do arquivo gerado na tela; o que conferir, tokens e erros vão para o stderr.
 `--ver-envio` mostra o que sairia, sem enviar nem precisar de chave; `--sem-mascara` libera os dados
