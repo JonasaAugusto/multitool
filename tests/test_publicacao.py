@@ -113,6 +113,13 @@ def test_the_order_is_check_sign_check_publish():
     assert first == "python scripts/publicar.py antes"
 
 
+def test_the_guide_matches_the_workflow():
+    guide = (ROOT / "docs" / "PUBLICAR.md").read_text("utf-8")
+    assert f"**Actions > {WORKFLOW['name']}" in guide and "FEATHERBOX_SIGNING_KEY" in guide
+    assert "sete arquivos de código-fonte" in guide and len(fontes.SOURCES) == 7
+    assert not re.search(r"(?i)users.jonas|\.planning", guide)
+
+
 def test_ci_prepares_nsis_before_the_tests():
     names = [step.get("name") for step in CI["jobs"]["qualidade"]["steps"]]
     assert names.index("Preparar o NSIS") < names.index("Testes")
@@ -135,6 +142,22 @@ def test_powershell_steps_have_valid_syntax():
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         assert done.returncode == 0, block + done.stdout
+
+
+# -- troca de chaves descrita em docs/PUBLICAR.md ------------------------------------------
+def test_the_reserve_can_take_the_place_of_the_lost_key(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(assinar, "_refuse_onedrive", lambda _folder: None)
+    sent = []
+    monkeypatch.setattr(assinar, "send_to_github", sent.append)
+    old, new = tmp_path / "antiga", tmp_path / "nova"
+    for folder in (old, new):
+        assert assinar.main(["gerar", "--pasta", str(folder)]) == 0
+    reserve = assinar.public_text(assinar.load_key(old, "reserva"))
+    (new / "principal.dpapi").write_bytes((old / "reserva.dpapi").read_bytes())
+    capsys.readouterr()
+    assert assinar.main(["gerar", "--pasta", str(new), "--enviar-github"]) == 0
+    assert [assinar.public_text(key) for key in sent] == [reserve]
+    assert f"principal: {reserve}" in capsys.readouterr().out
 
 
 # -- código-fonte LGPL ------------------------------------------------------------------
