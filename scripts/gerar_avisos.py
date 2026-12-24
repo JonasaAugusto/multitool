@@ -208,6 +208,13 @@ terceiros, quem converteu só mudou o formato do arquivo.
 | Real-ESRGAN `RealESRGAN_x4plus` | Xintao Wang ([Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)) | BSD-3-Clause | conversão de terceiro para ONNX: [SceneWorks/real-esrgan-onnx](https://huggingface.co/SceneWorks/real-esrgan-onnx/tree/09f741bac80a246b407da3ee902bf5f3291b602f) @ `09f741ba` | ampliar_imagem |
 | DPDFNet `dpdfnet2_48khz_hr` | Ceva: Rika, Sapir e Gus ([DPDFNet](https://github.com/ceva-ip/DPDFNet)) | Apache-2.0 | do autor: [Ceva-IP/DPDFNet](https://huggingface.co/Ceva-IP/DPDFNet/tree/dd6818d00f50c836fed43a6243ebe49116de5964) @ `dd6818d0` | reduzir_ruido |
 | Silero VAD 6.2.3 (`silero_vad_16k_op15.onnx`) | Silero Team ([silero-vad](https://github.com/snakers4/silero-vad)) | MIT | do autor, já em ONNX: [snakers4/silero-vad](https://github.com/snakers4/silero-vad/tree/5cd7945676eb32225748052e2e6a0580e4686a08/src/silero_vad/data) @ `5cd79456` | interview_simulator |
+| U²-Net (`u2net.onnx`) | Xuebin Qin e outros ([U-2-Net](https://github.com/xuebinqin/U-2-Net)) | Apache-2.0, segundo [resposta do autor](https://github.com/xuebinqin/U-2-Net/issues/208) | conversão de terceiro para ONNX: [danielgatis/rembg](https://github.com/danielgatis/rembg/releases/tag/v0.0.0) (MIT), release `v0.0.0` | image_batch |
+| U²-Net-p (`u2netp.onnx`) | Xuebin Qin e outros ([U-2-Net](https://github.com/xuebinqin/U-2-Net)) | Apache-2.0, segundo [resposta do autor](https://github.com/xuebinqin/U-2-Net/issues/208) | conversão de terceiro para ONNX: [danielgatis/rembg](https://github.com/danielgatis/rembg/releases/tag/v0.0.0) (MIT), release `v0.0.0` | image_batch |
+
+**U²-Net**: o autor diz que códigos e modelos seguem a licença do repositório e recomenda conferir
+também a do conjunto de treino, o [DUTS](http://saliencydetection.net/duts/). A página do DUTS não
+indica uma licença e reserva os direitos sobre as anotações. O rembg aponta o repositório do autor
+como fonte, mas a igualdade entre os pesos convertidos e os originais não foi conferida.
 
 ## O que não é distribuído
 
