@@ -1121,3 +1121,214 @@ def _download(scan: _Scan, call: _Call) -> None:
             scan.write(word.lower)
     if call.splatted or call.has("config") or "K" in letters:
         scan.unknown()
+
+
+# -- sistema, contas e proteção -----------------------------------------------
+_PROTECTION = "Desliga ou enfraquece uma proteção do Windows."
+_ACCOUNTS = "Cria ou muda contas e permissões de usuários."
+_PERSISTS = "Faz um programa rodar sozinho, agora ou quando o Windows iniciar."
+_REGISTRY = "Muda o registro do Windows."
+_BOOT = "Muda a inicialização do Windows e pode impedir que ele ligue."
+_POWER = "Desliga ou reinicia o computador."
+_PERMISSIONS = "Muda o dono ou as permissões de arquivos."
+_SERVICES = "Para, inicia ou muda serviços do Windows."
+for _names, _reason in (
+    ("stop-computer restart-computer reboot halt poweroff init", _POWER),
+    ("bootrec bcdboot reagentc bootsect", _BOOT),
+    (
+        "set-mppreference add-mppreference remove-mppreference set-executionpolicy "
+        "set-netfirewallprofile new-netfirewallrule set-netfirewallrule remove-netfirewallrule "
+        "disable-netfirewallrule disable-netadapter disable-bitlocker setenforce iptables ufw "
+        "clear-eventlog remove-eventlog disable-computerrestore",
+        _PROTECTION,
+    ),
+    (
+        "new-localuser set-localuser remove-localuser disable-localuser enable-localuser "
+        "add-localgroupmember remove-localgroupmember useradd usermod userdel adduser passwd "
+        "chpasswd visudo set-aduser new-aduser remove-aduser",
+        _ACCOUNTS,
+    ),
+    (
+        "new-service register-scheduledtask set-scheduledtask unregister-scheduledtask "
+        "register-scheduledjob register-wmievent register-cimindicationevent crontab at",
+        _PERSISTS,
+    ),
+    ("set-acl takeown icacls cacls xcacls", _PERMISSIONS),
+):
+    _HIGH.update(dict.fromkeys(_names.split(), _reason))
+_RUN_KEY = re.compile(
+    r"currentversion\\(?:policies\\explorer\\)?run|winlogon|image file execution options"
+    r"|\\services\\|appinit_dlls|\\shell\\open\\command"
+)
+_PROTECTION_KEY = re.compile(r"windows defender|\\policies\\|disable")
+
+
+def _dynamic_action(scan: _Scan, call: _Call) -> bool:
+    if call.values and call.values[0].dynamic:
+        scan.high(_HIDDEN)
+        return True
+    return False
+
+
+@_rule("bcdedit")
+def _bcdedit(scan: _Scan, call: _Call) -> None:
+    if call.args and not call.has("enum", "?", "v"):
+        scan.high(_BOOT)
+
+
+@_rule("shutdown")
+def _shutdown(scan: _Scan, call: _Call) -> None:
+    if not call.has("a", "?", "help"):
+        scan.high(_POWER)
+
+
+@_rule("reg", "regedit", "regini")
+def _reg(scan: _Scan, call: _Call) -> None:
+    if _dynamic_action(scan, call):
+        return
+    if call.name != "reg":
+        scan.high(_REGISTRY)
+    elif call.action in ("delete", "import", "restore", "load", "unload", "copy"):
+        scan.high("Apaga ou substitui chaves do registro do Windows.")
+    elif call.action == "add":
+        _registry_value(scan, call)
+    elif call.action in ("save", "export"):
+        scan.medium("Copia partes do registro para um arquivo.")
+        if re.search(r"\\(?:sam|security|system)\b", call.text):
+            scan.high("Copia as senhas guardadas pelo Windows.")
+    elif call.action not in ("query", "compare", ""):
+        scan.unknown()
+
+
+@_rule("set-itemproperty", "new-itemproperty", "remove-itemproperty", "clear-itemproperty")
+def _registry_value(scan: _Scan, call: _Call) -> None:
+    scan.medium("Muda propriedades de um arquivo ou do registro.")
+    if _RUN_KEY.search(call.text):
+        scan.high(_PERSISTS)
+    if _PROTECTION_KEY.search(call.text):
+        scan.high(_PROTECTION)
+
+
+@_rule("net", "net1")
+def _net(scan: _Scan, call: _Call) -> None:
+    if _dynamic_action(scan, call):
+        return
+    more = len(call.args) > 1
+    if call.action in ("user", "localgroup", "group", "accounts"):
+        if len(call.args) > 2 or call.has("add", "delete", "active"):
+            scan.high(_ACCOUNTS)
+    elif call.action in ("stop", "start", "pause", "continue"):
+        if more:
+            scan.medium(_SERVICES)
+    elif call.action == "share" and more:
+        scan.high("Compartilha uma pasta na rede ou desfaz um compartilhamento.")
+    elif call.action == "use" and more:
+        scan.medium("Conecta ou desconecta uma pasta da rede.")
+    elif call.action not in ("use", "share", "view", "statistics", "config", "time", "help", ""):
+        scan.unknown()
+
+
+@_rule("netsh")
+def _netsh(scan: _Scan, call: _Call) -> None:
+    words = [word.lower for word in call.args]
+    if any(word.dynamic for word in call.args[:3]):
+        scan.high(_HIDDEN)
+    elif "show" in words:
+        return
+    elif "firewall" in words or "advfirewall" in words or "portproxy" in words:
+        scan.high(_PROTECTION)
+    else:
+        scan.medium("Muda as configurações de rede.")
+
+
+@_rule("sc")
+def _sc(scan: _Scan, call: _Call) -> None:
+    values = [w for w in call.values if not w.text.startswith("\\\\")]
+    action = values[0].lower if values else ""
+    if values and values[0].dynamic:
+        scan.high(_HIDDEN)
+    elif action in ("create", "delete", "config", "failure", "sdset"):
+        scan.high("Cria, apaga ou muda um serviço do Windows.")
+    elif action in ("start", "stop", "pause", "continue"):
+        scan.medium(_SERVICES)
+    elif not action.startswith(("query", "qc", "qdescription", "enumdepend", "getdisplayname")):
+        scan.unknown()
+        if call.shell == "powershell":  # no PowerShell, sc sem ".exe" é Set-Content
+            _write_file(scan, call)
+
+
+@_rule("schtasks")
+def _schtasks(scan: _Scan, call: _Call) -> None:
+    if call.has("create", "change", "delete"):
+        scan.high(_PERSISTS)
+    elif call.has("run", "end"):
+        scan.medium("Inicia ou encerra uma tarefa agendada.")
+    elif any(word.dynamic for word in call.args):
+        scan.high(_HIDDEN)
+
+
+@_rule("wevtutil")
+def _wevtutil(scan: _Scan, call: _Call) -> None:
+    if _dynamic_action(scan, call):
+        return
+    if call.action in ("cl", "clear-log", "sl", "set-log", "um", "uninstall-manifest"):
+        scan.high("Apaga ou muda os registros de eventos do Windows.")
+
+
+@_rule("wmic")
+def _wmic(scan: _Scan, call: _Call) -> None:
+    words = {word.lower for word in call.args}
+    if words & {"delete", "create", "call", "set"} or any(w.dynamic for w in call.args):
+        scan.high("Apaga, cria ou muda itens do sistema pelo WMI.")
+    elif not words & {"get", "list"}:
+        scan.unknown()
+
+
+@_rule("fsutil")
+def _fsutil(scan: _Scan, call: _Call) -> None:
+    if not re.search(r"\b(?:query\w*|fsinfo|list)\b", call.text):
+        scan.high("Muda o sistema de arquivos em baixo nível.")
+
+
+@_rule("chmod", "chown", "chgrp")
+def _chmod(scan: _Scan, call: _Call) -> None:
+    scan.medium(_PERMISSIONS)
+    if _recursive(call) or "777" in call.text:
+        scan.high("Muda o dono ou as permissões de muitos arquivos, ou libera tudo a todos.")
+
+
+@_rule("mount", "umount", "diskutil", "mountvol", "subst")
+def _mount(scan: _Scan, call: _Call) -> None:
+    if call.args:
+        scan.high("Muda as unidades de disco do sistema.")
+
+
+@_rule(
+    *"set-content add-content out-file tee-object tee copy-item move-item copy xcopy move cp mv "
+    "ren rename rename-item new-item clear-content clear-item set-item export-csv expand-archive "
+    "install compress-archive export-clixml ln mklink replace expand touch".split()
+)
+def _write_file(scan: _Scan, call: _Call) -> None:
+    scan.medium("Cria, substitui, copia ou move arquivos.")
+    for word in call.args:
+        scan.write(word.lower)
+
+
+_POWERSHELL_ALIASES.update(
+    sp="set-itemproperty",
+    rp="remove-itemproperty",
+    ac="add-content",
+    clc="clear-content",
+    cli="clear-item",
+    si="set-item",
+    ni="new-item",
+    copy="copy-item",
+    cp="copy-item",
+    cpi="copy-item",
+    move="move-item",
+    mi="move-item",
+    mv="move-item",
+    ren="rename-item",
+    rni="rename-item",
+    tee="tee-object",
+)

@@ -224,3 +224,80 @@ def test_download_alone_is_medium(shell, command):
 def test_nested_harmless_shell_has_no_alert():
     assert risk("powershell", 'cmd /c "echo a"') is None
     assert risk("cmd", "curl https://x.test") is None
+
+
+# -- sistema, contas e proteção -----------------------------------------------
+SYSTEM = [
+    *_cases(
+        "cmd",
+        r"""
+bcdedit /set x y
+reg delete HKLM\x /f
+reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v x /d y
+reg save HKLM\SAM x
+shutdown /s /t 0
+shutdown -r
+netsh advfirewall set allprofiles state off
+net user a b /add
+net localgroup administrators a /add
+schtasks /create /tn x /tr y /sc onlogon
+sc create x binPath= y
+sc.exe delete x
+wmic shadowcopy delete
+wmic process call create x
+wevtutil cl System
+icacls C:\ /grant Todos:F /t
+takeown /f x
+copy a.exe "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup"
+echo x >> C:\Windows\System32\drivers\etc\hosts
+""",
+    ),
+    *_cases(
+        "powershell",
+        r"""
+Set-MpPreference -DisableRealtimeMonitoring $true
+New-Service -Name x -BinaryPathName y
+Set-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run x y
+Set-ExecutionPolicy Bypass
+Stop-Computer
+Restart-Computer -Force
+New-LocalUser x
+Register-ScheduledTask x
+sc.exe delete x
+Set-Content $PROFILE 'x'
+'x' >> $PROFILE
+""",
+    ),
+    *_cases(
+        "bash",
+        r"""
+chmod -R 777 /
+sudo chown -R x /
+crontab x
+echo x >> ~/.bashrc
+echo x > /dev/sda
+""",
+    ),
+]
+
+
+@pytest.mark.parametrize("shell,command", SYSTEM)
+def test_system_changes_are_high(shell, command):
+    assert risk(shell, command) == "alto"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "reg query HKLM\\Software",
+        "net user",
+        "net view",
+        "netsh wlan show profiles",
+        "schtasks /query",
+        "sc query",
+        "shutdown /a",
+        "bcdedit",
+    ],
+)
+def test_system_queries_have_no_alert(command):
+    assert risk("cmd", command) is None
