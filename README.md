@@ -160,8 +160,9 @@ Versão 0.2.0, usada até agora em um único computador de desenvolvimento, com 
 | Verificado de verdade | Como |
 |---|---|
 | `pip-audit` nos dois locks | nenhuma vulnerabilidade; uma exceção justificada, em função do Pillow que o app não usa |
-| Testes automatizados e ruff | por partes; falta a rodada completa em um só commit |
-| Executável, em três rodadas seguidas, antes das últimas correções | autoteste: abre as 45 telas; OCR, conversões, PDF, QR PIX, Lixeira, backup, temas e as ferramentas que usam processo separado |
+| Testes automatizados, num só commit | 12.419: 12.408 aprovados e 11 pulados; dos pulados, 9 pedem um modelo de IA e passaram à parte, 1 ainda não rodou (modelo da busca) e 1 é de outro sistema |
+| Exportação | as 45 ferramentas funcionam fora do Featherbox, em ambiente limpo, com e sem tela |
+| Executável, em três rodadas seguidas | autoteste: abre as 45 telas; OCR, conversões, PDF, QR PIX, Lixeira, backup, temas e as ferramentas que usam processo separado |
 | Modelos locais no executável | transcrição large-v3 na CPU, detector de voz, ruído, ampliação e fundo, com voz sintética e imagens geradas |
 | Atualização da versão anterior e volta | perfis inventados, também com o app encerrado no meio: nenhum registro perdido |
 | ffmpeg | testes automatizados com vídeos e sons gerados |
@@ -185,14 +186,12 @@ Versão 0.2.0, usada até agora em um único computador de desenvolvimento, com 
 | Arquivos gerados abertos no Office, no Adobe, no Google Agenda e no Outlook; `.eml` reais. |
 | Computador sem Python instalado e rede com antivírus que inspeciona HTTPS. |
 
-O tempo de abertura e a memória do executável novo ainda não foram medidos.
-
 ## Limitações
 
 - Só Windows. O executável é uma pasta de cerca de **490 MB** (OpenCV, CTranslate2, Qt, DuckDB e
   vss, ONNX Runtime) e **não é assinado**: o SmartScreen ou o antivírus podem avisar.
-- Na versão 0.1.0, o app usava ao abrir cerca de **135 MB** de memória (conjunto de trabalho; 75 MB
-  privados), e a janela aparecia em cerca de 1 s no computador de teste. Depois de abrir muitas ferramentas, o
+- Ao abrir, o app usa cerca de **145 MB** de memória (conjunto de trabalho; 77 MB privados), e a
+  janela aparece em cerca de 1,1 s no computador de teste, com o disco já aquecido. Depois de abrir muitas ferramentas, o
   consumo sobe para algumas centenas de MB e só volta ao reiniciar; OCR, conversões e transcrição
   rodam em processo separado.
 - A transcrição com large-v3 na CPU precisa de alguns GB de RAM livres e é lenta em áudios longos.

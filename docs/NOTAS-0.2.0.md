@@ -94,9 +94,11 @@ A ida e a volta foram testadas com perfis inventados, também com o app encerrad
 | | Versão anterior | 0.2.0 |
 |---|---|---|
 | Pasta do executável | 482,9 MB | 488,5 MB |
+| Abertura, até a janela aparecer | 1,01 s | 1,10 s |
+| Memória ao abrir | 141 MB | 145 MB |
 | Ferramentas | 29 | 45 |
 
-O tempo de abertura e a memória ainda não foram comparados.
+Medianas de cinco aberturas no mesmo computador, com o disco já aquecido.
 
 ## Limites conhecidos
 
