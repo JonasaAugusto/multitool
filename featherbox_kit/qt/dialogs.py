@@ -5,7 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit, QMessageBox, QWidget
+
+from ..files import FileError, saving_to
+
+SAVED, DROPPED, CANCELLED = "salvo", "descartado", "cancelado"
 
 
 def _documents() -> str:
@@ -49,6 +54,54 @@ def confirm(parent: QWidget | None, title: str, text: str, action: str = "Confir
     box.setDefaultButton(box.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole))
     box.exec()
     return box.clickedButton() is accept
+
+
+def offer_to_save(
+    parent: QWidget | None,
+    title: str,
+    text: str,
+    name: str,
+    content: str | bytes,
+    *,
+    can_cancel: bool = False,
+) -> str:
+    """Oferece salvar o que se perderia: ``SAVED``, ``DROPPED`` ou ``CANCELLED``.
+
+    Quem fecha a tela não tem como desistir: sem ``can_cancel``, desistir da escolha do arquivo faz
+    a pergunta de novo, e com o Windows encerrando a sessão nada é perguntado.
+    """
+    if not can_cancel and QGuiApplication.instance().isSavingSession():
+        return DROPPED
+    while True:
+        box = QMessageBox(QMessageBox.Icon.Warning, title, text, parent=parent)
+        save = box.addButton("Salvar", QMessageBox.ButtonRole.AcceptRole)
+        drop = box.addButton("Descartar", QMessageBox.ButtonRole.DestructiveRole)
+        box.setDefaultButton(save)
+        back = box.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole) if can_cancel else drop
+        box.setEscapeButton(back)
+        box.exec()
+        if box.clickedButton() is not save:
+            return DROPPED if box.clickedButton() is drop else CANCELLED
+        if save_content(parent, name, content):
+            return SAVED
+        if can_cancel:
+            return CANCELLED
+
+
+def save_content(parent: QWidget | None, name: str, content: str | bytes) -> Path | None:
+    """Pergunta onde e grava. None se a pessoa desistiu ou se não deu, com a mensagem mostrada."""
+    if not (chosen := ask_save_path(parent, name)):
+        return None
+    data = content if isinstance(content, bytes) else content.encode("utf-8", "replace")
+    try:
+        with saving_to(Path(chosen), replace=True) as partial:
+            partial.write_bytes(data)
+    except (FileError, OSError) as problem:
+        known = isinstance(problem, FileError)
+        message = str(problem) if known else "O arquivo não pôde ser gravado."
+        error(parent, "Não foi possível salvar", message)
+        return None
+    return Path(chosen)
 
 
 def info(parent: QWidget | None, title: str, text: str) -> None:

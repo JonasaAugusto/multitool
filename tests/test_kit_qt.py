@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from featherbox_kit.ai import MissingKeyError
 from featherbox_kit.data import JsonData, MemoryData
@@ -499,3 +500,49 @@ def test_run_page_ends_when_application_quits(qapp, context):
     assert run_page(Page, context) == 0
     assert Page.closed
     assert qapp.styleSheet() == style
+
+
+@pytest.fixture
+def unsaved(qtbot, monkeypatch, tmp_path):
+    """Responde à oferta de salvar pelo texto do botão e à escolha do arquivo pelo caminho."""
+
+    class Unsaved:
+        presses, paths, asked = [], [], 0
+
+        def ask(self, **options):
+            return dialogs.offer_to_save(None, "Salvar?", "Pago.", "ata.txt", "olá", **options)
+
+    state = Unsaved()
+
+    def press(box):
+        state.asked += 1
+        wanted = state.presses.pop(0)
+        if wanted == "Esc":
+            return box.escapeButton().click()
+        next(item for item in box.buttons() if item.text() == wanted).click()
+
+    monkeypatch.setattr(QMessageBox, "exec", press)
+    monkeypatch.setattr(dialogs, "ask_save_path", lambda *a: str(state.paths.pop(0)))
+    return state
+
+
+def test_offer_to_save_when_closing(unsaved, tmp_path, monkeypatch):
+    unsaved.presses, unsaved.paths = ["Salvar", "Salvar"], ["", tmp_path / "ata.txt"]
+    assert unsaved.ask() == dialogs.SAVED and unsaved.asked == 2  # desistir do nome não perde nada
+    assert (tmp_path / "ata.txt").read_text("utf-8") == "olá"
+    for answer in ("Descartar", "Esc"):
+        unsaved.presses = [answer]
+        assert unsaved.ask() == dialogs.DROPPED
+    monkeypatch.setattr(QGuiApplication, "isSavingSession", lambda *a: True, raising=False)
+    assert unsaved.ask() == dialogs.DROPPED and unsaved.asked == 4  # o Windows não pode esperar
+
+
+def test_offer_to_save_that_can_be_cancelled(unsaved, tmp_path, monkeypatch):
+    errors = []
+    monkeypatch.setattr(dialogs, "error", lambda *a: errors.append(a[-1]))
+    for answer, path in (("Esc", ""), ("Cancelar", ""), ("Salvar", ""), ("Salvar", tmp_path)):
+        unsaved.presses, unsaved.paths = [answer], [path]
+        assert unsaved.ask(can_cancel=True) == dialogs.CANCELLED
+    assert len(errors) == 1 and not list(tmp_path.iterdir())
+    unsaved.presses = ["Descartar"]
+    assert unsaved.ask(can_cancel=True) == dialogs.DROPPED
