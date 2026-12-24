@@ -1,10 +1,12 @@
 import asyncio
 import json
+import re
 from dataclasses import replace
 
 import pytest
 
 from featherbox_kit.ai import AIConnectionError, AIError, ChatResult, IncompleteError, Usage
+from featherbox_kit.outgoing import sending
 
 from .. import logic
 
@@ -167,3 +169,39 @@ def test_refused_reply_reports_usage():
 def test_lone_surrogate_can_be_sent():
     interview = logic.Interview("Banca \ud800")
     json.dumps(interview.start_request().messages, ensure_ascii=False).encode()
+
+
+EMAIL, SECRET = "ana@exemplo.com.br", "abc" + "12345xyz"
+
+
+class Echo(Script):
+    """Repete na resposta o último marcador recebido."""
+
+    async def chat(self, messages, **options):
+        marks = re.findall(r"\[\[[A-Z]+-\w+-\d+\]\]", messages[-1]["content"])
+        self.replies[0] = {**self.replies[0], "feedback": f"Você citou {marks[-1:]}."}
+        return await super().chat(messages, **options)
+
+
+def test_personal_data_goes_masked_and_comes_back():
+    client = Echo(FIRST, NEXT, FINAL)
+    interview = logic.Interview(f"Vaga de {EMAIL}", f"senha: {SECRET}")
+    preview = interview.start_request()
+    asyncio.run(interview.start(client, None))
+    answer = f"Meu e-mail é {EMAIL}."
+    second = interview.answer_request(answer)
+    turn = asyncio.run(interview.answer(client, None, answer))
+    assert EMAIL in turn.feedback and "[[" not in turn.feedback
+    asyncio.run(interview.finish(client, None))
+    sent = json.dumps([call[0] for call in client.calls], ensure_ascii=False)
+    assert EMAIL not in sent and SECRET not in sent
+    # A prévia é o próprio envio, embora os marcadores sejam sorteados.
+    assert preview.messages == client.calls[0][0] and second.messages == client.calls[1][0]
+    assert sending([preview.messages], preview.protected).masked == {"EMAIL": 1, "SENHA": 1}
+    assert sending([second.messages], second.protected).masked == {"EMAIL": 2, "SENHA": 1}
+
+
+def test_personal_data_can_be_released_but_not_secrets():
+    interview = logic.Interview(EMAIL, f"senha: {SECRET}", personal=False)
+    sent = interview.start_request().messages[1]["content"]
+    assert EMAIL in sent and SECRET not in sent
