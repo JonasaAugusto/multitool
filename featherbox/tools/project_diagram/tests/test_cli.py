@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from featherbox_kit import cli_ai
 from featherbox_kit.ai import Usage
 
 from .. import arrange, cli, logic, scan
@@ -212,24 +213,20 @@ def test_names_errors_send_nothing(tmp_path, capsys):
     assert stop.value.code == 2
 
 
-class Terminal(io.StringIO):
-    def isatty(self):
-        return True
-
-
 @pytest.mark.parametrize("mode", ["pasta-ia", "descricao"])
 @pytest.mark.parametrize("typed,sent", [("s\n", 1), ("SIM\n", 1), ("n\n", 0), ("\n", 0), ("", 0)])
 def test_sending_asks_first(tmp_path, monkeypatch, source, capsys, mode, typed, sent):
     root = _project(tmp_path / "Cliente Sigiloso")
     client = _names_reply("src/")
-    monkeypatch.setattr(sys, "stdin", Terminal(typed))
+    monkeypatch.setattr(cli_ai, "someone_is_there", lambda: True)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(typed))
     code = cli.main([mode, str(root) if mode == "pasta-ia" else source], client)
     out, err = capsys.readouterr()
     assert len(client.calls) == sent and code == (0 if sent else 1) and bool(out) == bool(sent)
     assert "[s/N]" in err and "Sigiloso" not in err
     assert ('"src/main.py"' if mode == "pasta-ia" else TEXT) in err
     if sent:  # o que foi mostrado é o que saiu
-        assert client.calls[0][0][1]["content"] in err
+        assert all(message["content"] in err for message in client.calls[0][0])
     else:
         assert "nada foi enviado" in err
 
