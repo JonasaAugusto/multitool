@@ -3,8 +3,10 @@
 Entrevista em formato de chat sobre qualquer tema (emprego, banca de projeto, idioma…): uma
 pergunta por vez, feedback e notas a cada resposta e avaliação final.
 
-- **Dependências:** nenhuma na lógica; o cliente da DeepSeek, que vem no kit, usa `httpx` (BSD).
-- **Entrada:** tema, contexto (opcional) e suas respostas.
+- **Dependências:** nenhuma na lógica; o cliente da DeepSeek, que vem no kit, usa `httpx` (BSD). A
+  resposta falada usa `numpy` (BSD), `onnxruntime` (MIT) e o motor de transcrição do kit
+  (`ctranslate2`, MIT), além de dois modelos baixados só a pedido (veja `LICENCAS.md`).
+- **Entrada:** tema, contexto (opcional) e suas respostas, escritas ou faladas.
 - **Saída (`output_type`):** `texto` (conversa copiável)
 - **IA:** DeepSeek, modelo Pro (`ai_model` no `tool.toml`). Requer chave em Configurações ou
   `DEEPSEEK_API_KEY` no `.env`.
@@ -23,6 +25,32 @@ pergunta por vez, feedback e notas a cada resposta e avaliação final.
   instrução. Isso reduz, mas não elimina, o risco: uma resposta que pede nota alta ainda pode render
   uma avaliação generosa. A resposta da IA é validada e exibida como texto puro.
 - **Limites:** 4.000 caracteres por resposta e 30 respostas por entrevista.
+
+### Responder falando
+
+Opcional e só no Windows. Sem microfone ou sem os modelos, a entrevista escrita funciona igual.
+
+1. Em "Modelos de voz", baixe o detector de voz (cerca de 1 MB) e o Whisper (cerca de 2,9 GB, o mesmo
+   das outras ferramentas que transcrevem). Baixar não liga o microfone.
+2. Clique em "Responder falando". A faixa "Microfone ligado" aparece antes de o aparelho abrir e só
+   some depois que ele desliga. No Featherbox, o aviso fica também no menu lateral.
+3. A gravação termina no botão, após o silêncio escolhido (4 s de início; de 2 a 10 s, ou nunca) ou em
+   5 minutos. O silêncio só conta depois que você começou a falar.
+4. O texto entra no fim da resposta e a prévia abre. Corrija o que for preciso: isso fecha a prévia, e
+   "Enviar resposta" a abre de novo. "Gravar de novo" troca só o último trecho falado.
+
+- **O que é gravado, onde e por quanto tempo:** só o som entre o clique e o fim da gravação, só na
+  memória. Ele é apagado quando vira texto. Se a transcrição falhar, fica na memória para "Transcrever
+  de novo", até você descartar, gravar outra vez, enviar a resposta, encerrar ou fechar. Nenhum arquivo
+  de som é criado, e o som nunca é enviado: à DeepSeek vai só o texto que a prévia mostrou.
+- **Quando desliga sozinho:** ao trocar de ferramenta, minimizar ou fechar a janela, começar outra
+  entrevista ou dar erro. Trocar de ferramenta e minimizar aproveitam o que já foi dito. Se o Windows
+  não confirmar o desligamento, a tela avisa que o microfone pode continuar ligado.
+- **Tosse, espirro e teclado:** só conta como fala a voz com mais de 80% de certeza por pelo menos
+  0,2 s seguidos. A regra veio de uma amostra pequena: 48 sons curtos e 4 falas de voz sintética. A
+  tosse mais longa ficou em 0,13 s, e o "Sim." mais curto, em 0,32 s. Voz baixa pode não ser
+  reconhecida, e outra pessoa falando perto conta como fala: confira o texto.
+- **Espera:** a transcrição pode demorar, principalmente sem placa de vídeo NVIDIA.
 
 ### Como as notas são conferidas
 
@@ -157,6 +185,11 @@ as entrevistas guardadas somem ao fechar a janela. Para mantê-las, crie a tela 
 não é cifrado. O encerramento precisa chamar `page.shutdown()`, como faz `run_page`: é ali que uma
 entrevista interrompida é guardada.
 
+A voz também funciona sem a tela. `voice_session.VoiceSession(aparelho).run(detector, on_level)` grava
+e devolve a resposta com o microfone já fechado; `voice.transcribe_answer` a transforma em texto. Ligue
+`session.stop` ao cancelar e ao fechar: é ele que desliga o microfone. Mostre que está gravando antes de
+chamar `run`.
+
 ## Testes
 
 ```
@@ -164,3 +197,4 @@ entrevista interrompida é guardada.
 ```
 
 Usam uma IA falsa e um servidor local no lugar da DeepSeek; nenhuma chave real é necessária.
+O microfone, o detector e a transcrição também são falsos: nenhum teste liga o microfone.
