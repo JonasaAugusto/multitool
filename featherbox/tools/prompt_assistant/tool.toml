@@ -5,7 +5,7 @@ category = "Produtividade"
 icon = "sparkles"
 entry = "ui:PromptAssistantPage"
 order = 90
-keywords = ["prompt", "ia", "chatgpt", "claude", "gemini", "agente", "otimizar", "reescrever", "instrução"]
+keywords = ["prompt", "ia", "chatgpt", "claude", "gemini", "agente", "otimizar", "reescrever", "instrução", "pedido", "escrever prompt", "melhorar"]
 output_types = ["texto"]
 ai_model = "flash"
 
