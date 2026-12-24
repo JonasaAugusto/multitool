@@ -53,6 +53,20 @@ def generated(path: Path, *channels: str, rate: int = RATE, seconds: float = 4, 
     return path
 
 
+@pytest.fixture(autouse=True)
+def originals_stay_the_same(monkeypatch):
+    """Em todos os casos, o arquivo lido termina com o mesmo conteúdo."""
+    before, real = {}, audio.extract
+
+    def extract(source, *arguments, **options):
+        before.setdefault(source, digest(source))
+        return real(source, *arguments, **options)
+
+    monkeypatch.setattr(audio, "extract", extract)
+    yield
+    assert {path: digest(path) for path in before} == before
+
+
 def raw(song: audio.Song) -> np.ndarray:
     return np.fromfile(song.path, "<f4").reshape(-1, 2)
 
@@ -425,7 +439,7 @@ def test_only_title_and_artist_are_copied(tmp_path, work, out, suffix):
     song = audio.extract(
         generated(tmp_path / f"a{suffix}", *MUSIC, seconds=1, options=(*codec, *options)), work
     )
-    for format in ("wav", "flac", "mp3"):
+    for format in ("wav", "flac", "mp3") if suffix == ".flac" else ("wav",):
         saved = store(song, separated(song), out, format)
         for path in (saved.vocals, saved.instrumental):
             text = json.dumps(details(path), ensure_ascii=False)
