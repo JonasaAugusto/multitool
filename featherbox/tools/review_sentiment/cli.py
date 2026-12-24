@@ -15,9 +15,12 @@ from featherbox_kit.ai import AIClient, AIError, Usage
 from featherbox_kit.ai_cost import describe
 from featherbox_kit.cli_ai import (
     URL_VARIABLE,
+    SendingRefused,
     add_ai,
+    add_confirmation,
     add_preview,
     client_or_env,
+    confirm_sending,
     deepseek_client,
     show_sending,
     show_usage,
@@ -58,6 +61,7 @@ def _parser() -> argparse.ArgumentParser:
         help="pede de novo, uma única vez, só o que ficou sem classificação (novo pedido pago)",
     )
     add_preview(parser)
+    add_confirmation(parser)
     add_ai(parser, "os comentários")
     cli.add_output(parser)
     return parser
@@ -126,6 +130,7 @@ def _cost(tokens: int, model: str | None) -> None:
 def _send(
     client: AIClient, args: argparse.Namespace, request: logic.Request, keep: Callable, priced: Any
 ) -> logic.Report:
+    confirm_sending(logic.preview(request), yes=args.sim)
     _announce(request, priced)
 
     def progress(number: int, total: int) -> None:
@@ -181,6 +186,10 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
             if args.completar and report.missing and not report.stopped:
                 rest = logic.complete(report, personal=personal)
                 _send(ready, args, rest, arrived.append, priced)
+        except SendingRefused as refused:
+            if not arrived:
+                raise
+            _warn(f"O que faltou não foi pedido: {refused}")  # o que já foi pago é entregue
         except KeyboardInterrupt:
             if not arrived:
                 raise

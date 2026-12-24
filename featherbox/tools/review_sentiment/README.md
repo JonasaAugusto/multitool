@@ -128,12 +128,16 @@ Pela linha de comando, com a DeepSeek e a chave na variável de ambiente `DEEPSE
 
 ```text
 python -m review_sentiment.cli comentarios.txt --uso
-python -m review_sentiment.cli - --saida relatorio.txt < comentarios.txt
+python -m review_sentiment.cli - --saida relatorio.txt --sim < comentarios.txt
 python -m review_sentiment.cli --csv dados.csv --coluna comentario --formato csv --saida saida.csv
 python -m review_sentiment.cli --csv dados.csv --formato json --saida analise.json
 python -m review_sentiment.cli --resumir analise.json --ver-envio
 python -m review_sentiment.cli --resumir analise.json
 ```
+
+Antes de enviar, o comando mostra no terminal as instruções e o texto exatos, já mascarados, e só envia se
+você responder `s`. Sem ninguém no terminal, como num script ou com a entrada redirecionada, nada sai sem
+`--sim`, que dispensa a prévia e a pergunta.
 
 `--ver-envio` mostra o texto exato e sai sem enviar nem exigir chave. `--completar` pede de novo, uma
 única vez, só o que faltou. `--sem-cabecalho` diz que a primeira linha já é comentário, e `--sem-mascara`
