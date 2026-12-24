@@ -1,10 +1,14 @@
 import asyncio
+import json
+import threading
 
 import pytest
 
 from featherbox.ui import dialogs
 
-from .test_logic import FIELDS, REPLY, answer
+from .. import logic
+from ..schema import parse_schema
+from .test_logic import EMAIL, FIELDS, REPLY, answer
 
 
 @pytest.fixture
@@ -29,26 +33,48 @@ def make_page(qtbot, make_services, fake_deepseek):
 
 
 def finish(loop, page):
+    """Espera o que roda neste computador, sem IA."""
     loop.run_until_complete(asyncio.wait([page.task]))
+
+
+def send(loop, page, prompt=None):
+    """Revisa e envia, como a pessoa faria."""
+    if prompt is not None:
+        page.prompt.setPlainText(prompt)
+    page.review()
+    loop.run_until_complete(asyncio.wait([page.ai.send_now()]))
+
+
+def sent_text(request):
+    return "\n\n".join(m["content"] for m in request["messages"] if m["role"] != "system")
+
+
+def column(page, name):
+    names = [page.table.horizontalHeaderItem(i).text() for i in range(page.table.columnCount())]
+    index = names.index(name)
+    return [page.table.item(row, index).text() for row in range(page.table.rowCount())]
 
 
 def test_page_chat_export_and_save(loop, make_page, fake_deepseek, tmp_path, monkeypatch):
     page = make_page()
     page.apply_params({"cenario": "2 leads", "formato": "csv"})
-    assert fake_deepseek.requests == []  # nada é enviado sem clique
     fake_deepseek.reply = REPLY
-    page.send()
-    assert not page.send_button.isEnabled()
-    finish(loop, page)
+    page.review()
+    assert fake_deepseek.requests == []  # a prévia não envia
+    task = page.ai.send_now()
+    assert not page.ai.run_button.isEnabled()
+    loop.run_until_complete(asyncio.wait([task]))
     names = [record["nome"] for record in page.conversation.records]
-    assert len(names) == 2 and all(name in page.transcript.toPlainText() for name in names)
-    assert page.send_button.isEnabled() and not page.prompt.toPlainText()
+    assert len(names) == 2 and column(page, "nome") == names
+    assert "2 registros" in page.summary.text() and "Dois leads." in page.transcript.toPlainText()
+    assert page.ai.run_button.isEnabled() and not page.prompt.toPlainText()
     request = fake_deepseek.requests[0]
     assert request["model"] == "deepseek-flash"
     assert request["response_format"] == {"type": "json_object"}
 
     assert page.ctx.app.trash.count_pending() == 0
     page.export_file()
+    finish(loop, page)
     assert page.ctx.app.trash.count_pending() == 1
     target = tmp_path / "saida" / "dados.csv"
     monkeypatch.setattr(dialogs, "ask_save_path", lambda *a, **k: str(target))
@@ -57,37 +83,188 @@ def test_page_chat_export_and_save(loop, make_page, fake_deepseek, tmp_path, mon
 
     page.reset()
     assert not page.transcript.toPlainText() and not page.export_button.isEnabled()
+    assert page.table.rowCount() == 0
 
 
-def test_page_shows_the_first_records_and_exports_all(loop, make_page, fake_deepseek):
+def test_what_goes_is_exactly_the_preview(loop, make_page, fake_deepseek):
     page = make_page()
-    fake_deepseek.reply = answer(quantidade=1000)
-    page.prompt.setPlainText("1000 clientes")
-    page.send()
+    fake_deepseek.reply = answer(quantidade=3)
+    for prompt in (f"clientes como {EMAIL}", "adicione a cidade"):
+        page.prompt.setPlainText(prompt)
+        page.review()
+        shown, instructions = page.ai.preview.toPlainText(), page.ai.instructions.toPlainText()
+        loop.run_until_complete(asyncio.wait([page.ai.send_now()]))
+        request = fake_deepseek.requests[-1]
+        assert sent_text(request) == shown and EMAIL not in shown and "[[EMAIL-" in shown
+        assert request["messages"][0] == {"role": "system", "content": instructions}
+    assert len(fake_deepseek.requests) == 2
+
+
+def test_the_mask_box_releases_personal_data(loop, make_page, fake_deepseek):
+    page = make_page()
+    page.ai.mask_box.setChecked(False)
+    page.prompt.setPlainText(f"clientes como {EMAIL}")
+    page.review()
+    assert EMAIL in page.ai.preview.toPlainText()
+
+
+@pytest.mark.parametrize("name", ["prompt", "count", "seed"])
+def test_changing_an_input_closes_the_preview(make_page, fake_deepseek, name):
+    page = make_page()
+    page.prompt.setPlainText("clientes")
+    page.review()
+    assert not page.ai.preview_box.isHidden()
+    field = getattr(page, name)
+    field.setPlainText("outro") if name == "prompt" else field.setText("5")
+    assert page.ai.preview_box.isHidden() and page.ai.send_now() is None
+    assert fake_deepseek.requests == []
+
+
+def test_typed_quantity_and_seed_with_one_request_only(loop, make_page, fake_deepseek):
+    page = make_page()
+    page.count.setText("1.000")
+    page.seed.setText("7")
+    fake_deepseek.reply = answer(quantidade=10)
+    send(loop, page, "10 clientes")
+    schema = parse_schema({"campos": FIELDS, "quantidade": 1000})
+    expected = logic.regenerate(schema, seed=7).records
+    assert page.conversation.records == expected
+    assert page.table.rowCount() == 50
+    assert column(page, "email") == [record["email"] for record in expected[:50]]
+    assert "1.000 registros, semente 7" in page.summary.text()
+    page.export_file()
     finish(loop, page)
-    text = page.transcript.toPlainText()
-    assert page.status.text() == "1.000 registro(s)." and page.status.property("level") == "ok"
-    assert text.count('"email"') == 20 and "20 primeiros de 1.000" in text
+    assert json.loads(page.save_button.artifact.path.read_bytes()) == expected
+
+    page.seed.setText("8")
+    page.generate_again()
+    finish(loop, page)
+    other = page.conversation.records
+    assert len(other) == 1000 and other != expected and page.save_button.artifact is None
+    page.seed.clear()
+    page.generate_again()
+    finish(loop, page)
+    assert page.conversation.records not in (expected, other)
+    page.keep_seed_button.click()
+    assert page.seed.text() == str(page.conversation.seed)
+    page.seed.setText("7")
+    page.count.setText("1200")
+    page.generate_again()
+    finish(loop, page)
+    assert page.conversation.records[:1000] == expected
+    assert len(fake_deepseek.requests) == 1  # gerar, repetir e trocar a semente: um pedido só
+
+
+def test_no_generated_record_goes_to_the_ai(loop, make_page, fake_deepseek):
+    page = make_page()
+    fake_deepseek.reply = answer(quantidade=400)
+    send(loop, page, "400 clientes")
+    page.generate_again()
+    finish(loop, page)
     before = page.conversation.records
-
-    fake_deepseek.reply = answer(FIELDS[:3], quantidade=900)
-    page.prompt.setPlainText("900 e sem valor")
-    page.send()
-    finish(loop, page)
+    fake_deepseek.reply = answer(FIELDS[:3], quantidade=300)
+    send(loop, page, "300 e sem valor")
     sent = str(fake_deepseek.requests[1]["messages"])
-    assert not any(record["email"] in sent for record in before)
-    assert [r["email"] for r in page.conversation.records] == [r["email"] for r in before[:900]]
-    assert "100 registros do conjunto anterior ficaram de fora" in page.status.text()
-    assert page.status.property("level") == "warn"
-    assert "Aviso: Colunas que saíram: valor." in page.transcript.toPlainText()
+    for record in before:
+        assert record["email"] not in sent and record["nome"] not in sent
+    assert [r["email"] for r in page.conversation.records] == [r["email"] for r in before[:300]]
 
 
-def test_page_without_key_sends_nothing(make_page, fake_deepseek):
+def test_warnings_stay_visible_in_words_and_color(loop, make_page, fake_deepseek):
+    page = make_page()
+    fake_deepseek.reply = answer(quantidade=5)
+    send(loop, page, "5 clientes")
+    assert page.warnings.isHidden()
+    fake_deepseek.reply = answer(FIELDS[:3], quantidade=4, nao_atendido=["Somar os valores"])
+    send(loop, page, "4, sem valor, com a soma")
+    text = page.warnings.text()
+    assert text.startswith("Atenção:") and page.warnings.property("level") == "warn"
+    assert "Não atendido: Somar os valores" in text and "1 registro do conjunto anterior" in text
+    assert "Colunas que saíram: valor." in text and not page.warnings.isHidden()
+
+
+def test_invalid_documents_are_explained(make_page):
+    page = make_page()
+    texts = [label.text() for label in page.findChildren(type(page.summary))]
+    assert any("CPF, CNPJ e telefone são inválidos de propósito" in text for text in texts)
+
+
+def test_long_generation_does_not_block_and_reset_discards_it(
+    loop, make_page, fake_deepseek, monkeypatch
+):
+    page = make_page()
+    fake_deepseek.reply = answer(quantidade=2)
+    send(loop, page, "2 clientes")
+    main, release, used = threading.get_ident(), threading.Event(), []
+    original = logic.regenerate
+
+    def slow(*args):
+        used.append(threading.get_ident())
+        release.wait(10)
+        return original(*args)
+
+    monkeypatch.setattr(logic, "regenerate", slow)
+    page.count.setText("10000")
+    page.generate_again()
+    task = page.task
+
+    async def ticks():
+        for _ in range(5):
+            await asyncio.sleep(0.01)
+
+    loop.run_until_complete(ticks())  # a interface continua atendendo
+    assert used and used[0] != main and not task.done()
+    assert not page.again_button.isEnabled() and not page.ai.run_button.isEnabled()
+    page.review()
+    assert page.ai.preview_box.isHidden()
+    page.reset()
+    release.set()
+    loop.run_until_complete(asyncio.wait([task]))
+    loop.run_until_complete(ticks())
+    assert not page.conversation.records and page.table.rowCount() == 0
+    assert page.ai.run_button.isEnabled() and page.summary.text() == "Nada gerado ainda."
+
+
+def test_ten_thousand_records(loop, make_page, fake_deepseek):
+    page = make_page()
+    page.count.setText("10000")
+    fake_deepseek.reply = answer()
+    send(loop, page, "clientes")
+    assert len(page.conversation.records) == 10_000 and page.table.rowCount() == 50
+
+
+def test_regeneration_error_keeps_the_current_set(loop, make_page, fake_deepseek):
+    page = make_page()
+    field = {"nome": "n", "tipo": "inteiro", "minimo": 1, "maximo": 5, "unico": True}
+    fake_deepseek.reply = answer([field], quantidade=5)
+    send(loop, page, "5 números")
+    before = page.conversation.records
+    page.count.setText("6")
+    page.generate_again()
+    finish(loop, page)
+    assert "valores diferentes" in page.status.text() and page.conversation.records is before
+    assert page.again_button.isEnabled()
+
+
+@pytest.mark.parametrize(
+    "count,seed,expected",
+    [("mil", "", "número inteiro"), ("10001", "", "10.000"), ("0", "", "1"), ("", "x", "semente")],
+)
+def test_bad_numbers_send_nothing(make_page, fake_deepseek, count, seed, expected):
+    page = make_page()
+    page.prompt.setPlainText("clientes")
+    page.count.setText(count)
+    page.seed.setText(seed)
+    page.review()
+    assert expected in page.ai.status.text() and page.ai.preview_box.isHidden()
+    assert fake_deepseek.requests == []
+
+
+def test_page_without_key_sends_nothing(loop, make_page, fake_deepseek):
     page = make_page(key="")
-    page.prompt.setPlainText("2 leads")
-    page.send()
-    assert page.task is None and fake_deepseek.requests == []
-    assert "chave" in page.status.text()
+    send(loop, page, "2 leads")
+    assert fake_deepseek.requests == [] and "chave" in page.ai.status.text()
+    assert page.prompt.toPlainText() == "2 leads"
 
 
 @pytest.mark.parametrize(
@@ -97,9 +274,19 @@ def test_page_without_key_sends_nothing(make_page, fake_deepseek):
 def test_page_errors_keep_prompt(loop, make_page, fake_deepseek, status, reply, expected):
     page = make_page()
     fake_deepseek.status, fake_deepseek.reply = status, reply
-    page.prompt.setPlainText("2 leads")
-    page.send()
-    finish(loop, page)
-    assert expected in page.status.text()
-    assert page.prompt.toPlainText() == "2 leads" and page.send_button.isEnabled()
-    assert not page.conversation.records
+    send(loop, page, "2 leads")
+    assert expected in page.ai.status.text()
+    assert page.prompt.toPlainText() == "2 leads" and page.ai.run_button.isEnabled()
+    assert not page.conversation.records and len(fake_deepseek.requests) == 1
+
+
+def test_reply_without_fields_keeps_the_current_set(loop, make_page, fake_deepseek):
+    page = make_page()
+    fake_deepseek.reply = answer(quantidade=5)
+    send(loop, page, "5 clientes")
+    before = page.conversation.records
+    fake_deepseek.reply = answer([], mensagem="Só gero dados.")
+    send(loop, page, "conte uma piada")
+    assert page.conversation.records is before and page.table.rowCount() == 5
+    assert "o conjunto anterior foi mantido" in page.ai.status.text()
+    assert "Só gero dados." in page.ai.status.text()

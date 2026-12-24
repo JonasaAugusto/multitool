@@ -218,6 +218,26 @@ def check_seed(value: Any) -> int:
     return value
 
 
+def read_count(text: str) -> int | None:
+    """A quantidade digitada na tela; None se em branco. Aceita ponto de milhar."""
+    text = text.strip()
+    if not text:
+        return None
+    if not re.fullmatch(r"[0-9]{1,9}|[0-9]{1,3}(\.[0-9]{3}){1,2}", text):
+        raise FakeDataError("A quantidade precisa ser um número inteiro, como 1000.")
+    return check_count(int(text.replace(".", "")))
+
+
+def read_seed(text: str) -> int | None:
+    """A semente digitada na tela; None se em branco."""
+    text = text.strip()
+    if not text:
+        return None
+    if not re.fullmatch(r"-?[0-9]{1,18}", text):
+        raise FakeDataError("A semente precisa ser um número inteiro de até 18 dígitos.")
+    return int(text)
+
+
 def regenerate(
     schema: Schema,
     count: int | None = None,
@@ -236,7 +256,12 @@ def regenerate(
 
 def repeats(reply: Reply) -> bool:
     """Diz se o esquema e a semente, sem o conjunto anterior, dão as mesmas linhas."""
-    return reply.schema is not None and (build_records(reply.schema, reply.seed) == reply.records)
+    if reply.schema is None:
+        return False
+    try:
+        return build_records(reply.schema, reply.seed) == reply.records
+    except FakeDataError:  # só era possível com os valores mantidos
+        return False
 
 
 def _plural(count: int, one: str, many: str) -> str:
