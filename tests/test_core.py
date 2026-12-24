@@ -1,5 +1,6 @@
 import asyncio
 import os
+import shutil
 import time
 
 import pytest
@@ -160,6 +161,28 @@ def test_trash_lifecycle(services, tmp_path):
         trash.save_to(c.id, services.paths.staging / "dentro.txt")
     trash.discard(c.id)
     assert trash.count_pending() == 0 and first.exists()
+
+
+def test_interrupted_save_keeps_the_old_file_and_the_item(services, tmp_path, monkeypatch):
+    trash, target = services.trash, tmp_path / "relatorio.txt"
+    target.write_bytes(b"versao antiga")
+    item = trash.create("t", "relatorio.txt", b"versao nova")
+
+    def full_disk(source, destination, **options):
+        with open(destination, "wb") as file:
+            file.write(b"versao")
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "copy2", full_disk)
+        with pytest.raises(OSError, match="space"):
+            trash.save_to(item.id, target)
+    assert target.read_bytes() == b"versao antiga"
+    assert [file.name for file in tmp_path.iterdir() if file.is_file()] == [target.name]
+    assert trash.count_pending() == 1 and item.path.read_bytes() == b"versao nova"
+
+    trash.save_to(item.id, target)
+    assert target.read_bytes() == b"versao nova" and trash.count_pending() == 0
 
 
 def test_cleanup_expires_only_old_items(services):

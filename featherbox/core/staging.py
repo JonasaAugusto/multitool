@@ -8,6 +8,7 @@ Ciclo de vida de um artefato:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import shutil
@@ -24,7 +25,7 @@ from loguru import logger
 from featherbox.core.crypto import Cipher, CryptoError
 from featherbox.core.db import Database
 from featherbox.core.events import Event
-from featherbox_kit.files import FileError
+from featherbox_kit.files import FileError, flush_to_disk, saving_to
 
 PENDING = "pendente"
 SAVED = "salvo"
@@ -168,7 +169,11 @@ class TrashService:
             raise StagingError("O arquivo não existe mais")
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.resolve() != artifact.path.resolve():
-            shutil.copy2(artifact.path, destination)
+            # A cópia interna é apagada em seguida: a nova precisa estar inteira, e no disco.
+            with saving_to(destination, replace=True) as partial:
+                shutil.copy2(artifact.path, partial)
+                with contextlib.suppress(PermissionError):  # original só leitura
+                    flush_to_disk(partial)
         if artifact.is_pending:
             details = self._cipher.encrypt(
                 json.dumps({"name": artifact.name, "saved_path": str(destination)})
