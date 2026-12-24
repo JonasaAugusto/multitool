@@ -105,8 +105,12 @@ Pela linha de comando, com a DeepSeek e a chave na variável de ambiente `DEEPSE
 ```text
 python -m tone_checker.cli mensagem.txt --contexto "cliente antigo"
 python -m tone_checker.cli mensagem.txt --reescrever --ver-envio
-python -m tone_checker.cli - --reescrever --estilo meus-emails.txt --uso < mensagem.txt
+python -m tone_checker.cli - --reescrever --estilo meus-emails.txt --uso --sim < mensagem.txt
 ```
+
+Antes de enviar, o comando mostra no terminal as instruções e o texto exatos, já mascarados, e só envia se
+você responder `s`. Sem ninguém no terminal, como num script ou com a entrada redirecionada, nada sai sem
+`--sim`, que dispensa a prévia e a pergunta.
 
 A saída padrão traz o tom, a análise e, com `--reescrever`, a nova versão; avisos, palavras que mudaram, tokens e erros vão para
 o stderr. `--ver-envio` mostra o que sairia, sem enviar nem exigir chave, e `--sem-mascara` libera os
