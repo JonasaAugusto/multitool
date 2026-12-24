@@ -16,13 +16,15 @@ def _window_library() -> None:
     from PySide6.QtCore import QLibraryInfo, QPluginLoader
     from PySide6.QtWidgets import QApplication, QWidget
 
+    # Antes de criar o aplicativo: sem o plugin, o Qt mostra uma caixa e fica esperando o clique.
+    # O offscreen é o desta conferência; o windows, o do app de verdade.
+    plugins = QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)
+    for name in ("qoffscreen", "qwindows") if os.name == "nt" else ():
+        if not QPluginLoader(f"{plugins}/platforms/{name}.dll").load():
+            raise RuntimeError("plugin de janelas")
     application = QApplication.instance() or QApplication(["featherbox"])
     QWidget().deleteLater()
     application.processEvents()
-    # O app de verdade usa este plugin; sem ele, o Qt mostra uma caixa e encerra.
-    plugins = QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)
-    if os.name == "nt" and not QPluginLoader(f"{plugins}/platforms/qwindows.dll").load():
-        raise RuntimeError("plugin de janelas")
 
 
 def _databases() -> None:

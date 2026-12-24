@@ -147,6 +147,26 @@ def test_installation_check_fails_only_by_the_exit_code(boxes, monkeypatch, erro
     assert not boxes
 
 
+@pytest.mark.parametrize("missing", ["qoffscreen", "qwindows"])
+def test_missing_window_plugin_is_noticed_before_qt_starts(missing):
+    script = f"""
+import sys
+from PySide6 import QtCore, QtWidgets
+from featherbox import install_check
+
+class Loader:
+    def __init__(self, path):
+        self.path = path
+    def load(self):
+        return {missing!r} not in self.path
+
+QtCore.QPluginLoader = Loader
+code = install_check.run()
+sys.exit(3 if QtWidgets.QApplication.instance() else code)
+"""
+    assert subprocess.run([sys.executable, "-c", script], cwd=ROOT, timeout=120).returncode == 1
+
+
 def test_installation_check_that_does_not_load_is_also_a_failure(boxes, monkeypatch):
     monkeypatch.setitem(sys.modules, "featherbox.install_check", None)
     assert run_without_console(monkeypatch, ["--conferir-instalacao"]) == 1
