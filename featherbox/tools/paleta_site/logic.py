@@ -209,8 +209,10 @@ NAMED = dict(zip(_NAMED_TABLE[::2], _NAMED_TABLE[1::2], strict=True))
 _FUNCTIONS = r"(?:rgba?|hsla?|oklab|oklch)\([^()]{0,120}\)"
 _COLOR = re.compile(rf"#[0-9a-fA-F]{{3,8}}(?![\w-])|(?<![\w-]){_FUNCTIONS}", re.I)
 _WORD = re.compile(r"(?<![\w#.-])[a-zA-Z]{3,20}(?![\w(.-])")
-_NOISE = re.compile(r"url\(\s*(?:\"[^\"]*\"|'[^']*'|[^()\"']*)\)|\"[^\"]*\"|'[^']*'", re.I)
-_VAR = re.compile(r"var\(\s*(--[\w-]{1,80})\s*(?:,[^()]*(?:\([^()]*\))?[^()]*)?\)")
+# Os "*+" e "++" não voltam atrás: num valor enorme sem o ")" final, a busca termina na primeira
+# passada em vez de testar cada divisão possível entre dois trechos que aceitam as mesmas letras.
+_NOISE = re.compile(r"url\(\s*+(?:\"[^\"]*\"|'[^']*'|[^()\"']*+)\)|\"[^\"]*\"|'[^']*'", re.I)
+_VAR = re.compile(r"var\(\s*(--[\w-]{1,80})\s*(?:,[^()]*+(?:\([^()]*+\)[^()]*+)?)?\)")
 
 
 def _number(text: str, percent_of: float = 1.0) -> float:

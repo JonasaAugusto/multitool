@@ -38,6 +38,9 @@ def test_hostile_input_is_fast_and_exports_stay_clean():
         "a{font:" + "1px " * 50_000 + "}",
         "a{color: red !" + " " * 100_000 + "x}",
         "'" * 100_000,
+        # Sem o ")" final: sozinhos, estes dois passavam de meio minuto.
+        "a{color:url(" + " " * 40_000 + "x}",
+        "".join(f"a{i}{{color:var(--a,{'x' * 3980}}}" for i in range(100)),
     ]
     started = time.monotonic()
     for css in hostile:
