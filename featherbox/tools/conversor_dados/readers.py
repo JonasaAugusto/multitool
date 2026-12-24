@@ -533,6 +533,7 @@ def _read_yaml(text: str, options: ReadOptions, notes: _Notes) -> Value:
     loader = _yaml_loader()
     try:
         documents = _YamlTree(notes).build(yaml.parse(text, Loader=loader))
+        _note_yaml_comments(text, loader, notes)
     except DataError:
         raise
     except yaml.MarkedYAMLError as error:
@@ -552,6 +553,24 @@ def _read_yaml(text: str, options: ReadOptions, notes: _Notes) -> Value:
         return values.convert(documents[0])
     notes.add("varios-documentos", "Vários documentos no mesmo arquivo viraram uma lista")
     return values.items(documents)
+
+
+def _note_yaml_comments(text: str, loader: type, notes: _Notes) -> None:
+    """Procura ``#`` só entre os tokens: dentro de texto com aspas ou de bloco ele é conteúdo."""
+    import yaml
+
+    if "#" not in text:
+        return
+    end = 0
+    for token in yaml.scan(text, Loader=loader):
+        between = text[end : token.start_mark.index]
+        end = max(end, token.end_mark.index)
+        if isinstance(token, yaml.ScalarToken) and token.style in ("|", ">"):
+            # O comentário na linha do "|" vem dentro do token.
+            between += "\n" + text[token.start_mark.index : end].partition("\n")[0]
+        for line in between.splitlines():
+            if "#" in line:
+                notes.add("comentario", _COMMENT, loss=True)
 
 
 def _yaml_error(text: str, error: Any) -> DataError:

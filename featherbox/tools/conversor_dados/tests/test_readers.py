@@ -464,3 +464,21 @@ def test_yaml_merge_errors(loader):
     assert "só aceita objetos" in fails_at("<<: [{a: 1}, b]", "yaml", 1, 5)
     assert "repetida" in fails_at("<<: {a: 1}\n<<: {b: 1}", "yaml", 2, 1)
     assert "a.b" in fails_at("a:\n  <<: {b: 1}\n  b: 1\n  b: 2", "yaml", 4, 3)
+
+
+def test_yaml_comments_are_counted_and_text_is_ignored(loader):
+    data = """# 😀 um
+a: "x # não" # dois
+b: 'x # não'
+c: | # três
+  # não
+  x # não
+# quatro
+d: x#não
+e: [1, # cinco # ainda cinco
+  2]
+f: >-
+  # não
+# seis"""
+    assert notices(data, "yaml") == {"comentario": (True, 6, "")}
+    assert notices(data.replace("\n", "\r\n"), "yaml") == {"comentario": (True, 6, "")}
