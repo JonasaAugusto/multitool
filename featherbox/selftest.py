@@ -61,6 +61,8 @@ HEAVY_MODULES = (
     "yaml",
     "tomli_w",
     "jwt",
+    "pptx",
+    "xlsxwriter",
 )
 
 
