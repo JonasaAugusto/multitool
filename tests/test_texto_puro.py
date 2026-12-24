@@ -5,13 +5,17 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QTextDocument
+from PySide6.QtWidgets import QMessageBox
 
 import featherbox
 from featherbox.tools.diff_compare import logic as diff
 from featherbox.tools.diff_compare.ui import DiffPage
 from featherbox.tools.file_metadata.logic import Report, Section
 from featherbox.tools.file_metadata.ui import MetadataPage
+from featherbox.ui import dialogs
 from featherbox.ui.api import plain_tip
 
 MARKED = 'Ana <b>negrito</b> & <img src="x.png">\n  fim'
@@ -72,3 +76,13 @@ def test_every_variable_tip_is_escaped():
         if "tests" not in path.parts and path.name not in OWN_TEXT:
             found += _unescaped_tips(path)
     assert not found
+
+
+@pytest.mark.parametrize("show", [dialogs.info, dialogs.error, dialogs.confirm])
+def test_messages_show_the_text_as_it_is(qtbot, monkeypatch, show):
+    seen = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: seen.append(box))
+    for name in ("information", "warning"):
+        monkeypatch.setattr(QMessageBox, name, lambda *a: pytest.fail("adivinharia o formato"))
+    show(None, "Título", MARKED)
+    assert seen[0].text() == MARKED and seen[0].textFormat() == Qt.TextFormat.PlainText
