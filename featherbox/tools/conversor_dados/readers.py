@@ -112,6 +112,9 @@ class _Notes:
         else:
             self._rest[code] = self._rest.get(code, 0) + 1
 
+    def __contains__(self, code: str) -> bool:
+        return code in self._first
+
     def result(self) -> tuple[Notice, ...]:
         notices: list[Notice] = []
         for code, first in self._first.items():
@@ -1048,9 +1051,184 @@ def _detect_columns(rows: list[Value], notes: _Notes) -> None:
                 notes.add("tipo-detectado", _TYPES_NOTICE, [index, name])
 
 
+# XML
+
+_XML_SPACES = " \t\r\n"
+_XML_ERRORS = {
+    "XML_ERROR_NO_ELEMENTS": "O arquivo não tem nenhum elemento",
+    "XML_ERROR_INVALID_TOKEN": "Caractere que o XML não aceita aqui; & e < vão como &amp; e &lt;",
+    "XML_ERROR_UNCLOSED_TOKEN": "Marcação sem o fechamento",
+    "XML_ERROR_TAG_MISMATCH": "O fechamento não corresponde ao último elemento aberto",
+    "XML_ERROR_DUPLICATE_ATTRIBUTE": "Atributo repetido no mesmo elemento",
+    "XML_ERROR_JUNK_AFTER_DOC_ELEMENT": "Há conteúdo depois do elemento raiz",
+    "XML_ERROR_UNDEFINED_ENTITY": "Entidade não definida; só valem &amp; &lt; &gt; &quot; e &apos;",
+    "XML_ERROR_UNCLOSED_CDATA_SECTION": "Trecho CDATA sem o fechamento",
+    "XML_ERROR_MISPLACED_XML_PI": "A declaração <?xml precisa ser a primeira coisa do arquivo",
+    "XML_ERROR_XML_DECL": "Declaração <?xml inválida",
+    "XML_ERROR_BAD_CHAR_REF": "Código de caractere que o XML não aceita",
+    "XML_ERROR_UNKNOWN_ENCODING": "Codificação desconhecida. Salve o arquivo em UTF-8.",
+    "XML_ERROR_INCORRECT_ENCODING": "A codificação declarada não é a do arquivo",
+}
+
+
+def _read_xml(data: bytes | str, options: ReadOptions, notes: _Notes) -> Value:
+    from xml.parsers import expat
+
+    if isinstance(data, str):  # o texto já foi decodificado: vale UTF-8, e não a declaração
+        parser = expat.ParserCreate("utf-8")
+        data = data.encode()
+    else:
+        parser = expat.ParserCreate()
+    reader = _XmlReader(parser, options, notes)
+    try:
+        parser.Parse(data, True)
+    except expat.ExpatError as error:
+        name = next((name for name in _XML_ERRORS if _expat_code(name) == error.code), "")
+        message = _XML_ERRORS.get(name, "XML inválido")
+        raise DataError(message, error.lineno, error.offset + 1) from None
+    except DataError:
+        raise
+    except (ValueError, LookupError):  # codificação que o Python não tem ou de vários bytes
+        raise DataError(
+            "A codificação declarada não é aceita. Salve o arquivo em UTF-8.", 1, 1
+        ) from None
+    return reader.result
+
+
+def _expat_code(name: str) -> int:
+    from xml.parsers.expat import errors
+
+    return errors.codes[getattr(errors, name)]
+
+
+@dataclass(slots=True)
+class _XmlElement:
+    name: str
+    preserve: bool  # xml:space="preserve"
+    values: dict[str, Value]  # atributos e, depois, filhos
+    texts: list[str] = field(default_factory=list)
+    repeated: set[str] = field(default_factory=set)
+    last: str = ""
+    has_children: bool = False
+
+
+class _XmlReader:
+    """Converte por eventos. Atributo em ``@nome``, texto em ``#text``, irmãos iguais em lista."""
+
+    def __init__(self, parser: Any, options: ReadOptions, notes: _Notes) -> None:
+        self.result: Value = None
+        self._parser = parser
+        self._detect = options.detect_types
+        self._notes = notes
+        self._open: list[_XmlElement] = []
+        self._path: list[str | int] = []
+        self._nodes = 0
+        parser.buffer_text = True
+        parser.StartDoctypeDeclHandler = self._doctype
+        parser.StartElementHandler = self._start
+        parser.EndElementHandler = self._end
+        parser.CharacterDataHandler = self._text
+        parser.CommentHandler = self._comment
+        parser.ProcessingInstructionHandler = self._instruction
+
+    def _place(self) -> tuple[int, int]:
+        return self._parser.CurrentLineNumber, self._parser.CurrentColumnNumber + 1
+
+    def _doctype(self, *_: object) -> None:
+        # Chamado antes de qualquer entidade ser declarada: nada chega a ser lido nem expandido.
+        raise DataError("XML com DOCTYPE não é aceito, por segurança", *self._place())
+
+    def _comment(self, _: str) -> None:
+        self._notes.add("comentario", _COMMENT, loss=True)
+
+    def _instruction(self, *_: str) -> None:
+        message = "Instrução de processamento do XML descartada"
+        self._notes.add("instrucao-xml", message, self._path, loss=True)
+
+    def _text(self, text: str) -> None:
+        self._open[-1].texts.append(text)
+
+    def _start(self, name: str, attributes: dict[str, str]) -> None:
+        self._nodes += 1 + len(attributes)
+        if self._nodes > MAX_NODES:
+            raise _too_many(*self._place())
+        if len(self._open) >= MAX_DEPTH:
+            raise _too_deep(*self._place())
+        self._path.append(name)
+        preserve = bool(self._open) and self._open[-1].preserve
+        if "xml:space" in attributes:
+            preserve = attributes["xml:space"] == "preserve"
+        if ":" in name or any(key == "xmlns" or ":" in key for key in attributes):
+            message = "Namespace do XML: o prefixo ficou como parte do nome"
+            self._notes.add("namespace", message, self._path)
+        values: dict[str, Value] = {}
+        for key, text in attributes.items():
+            self._path.append(f"@{key}")
+            values[f"@{key}"] = self._scalar(text)
+            self._path.pop()
+        self._open.append(_XmlElement(name, preserve, values))
+
+    def _end(self, _: str) -> None:
+        element = self._open.pop()
+        value = self._value(element)
+        self._path.pop()
+        if self._open:
+            self._add_child(self._open[-1], element.name, value)
+        else:
+            self.result = {element.name: value}
+
+    def _value(self, element: _XmlElement) -> Value:
+        text = "".join(element.texts)
+        if element.has_children:
+            self._note_single(element)
+            if not element.preserve and not text.strip(_XML_SPACES):
+                text = ""  # só a indentação entre os elementos
+            elif text:
+                message = (
+                    "Texto misturado com elementos: a posição dele entre os elementos se perde"
+                )
+                self._notes.add("texto-misturado", message, self._path, loss=True)
+        elif not element.values:
+            return self._scalar(text)
+        if text:
+            element.values["#text"] = self._scalar(text)
+        return element.values
+
+    def _note_single(self, element: _XmlElement) -> None:
+        names = (name for name in element.values if not name.startswith("@"))
+        if "elemento-unico" not in self._notes and any(n not in element.repeated for n in names):
+            message = "Elemento que aparece uma vez só não vira lista, mesmo que pudesse se repetir"
+            self._notes.add("elemento-unico", message)
+
+    def _add_child(self, parent: _XmlElement, name: str, value: Value) -> None:
+        parent.has_children = True
+        if name not in parent.values:
+            parent.values[name] = value
+        else:
+            if parent.last != name:
+                message = (
+                    "Elementos repetidos e intercalados com outros: a ordem entre eles se perde"
+                )
+                self._notes.add("ordem-xml", message, [*self._path, name], loss=True)
+            if name in parent.repeated:
+                parent.values[name].append(value)
+            else:
+                parent.repeated.add(name)
+                parent.values[name] = [parent.values[name], value]
+        parent.last = name
+
+    def _scalar(self, text: str) -> Value:
+        number = _typed_number(text) if self._detect else None
+        if number is None:
+            return text
+        self._notes.add("tipo-detectado", _TYPES_NOTICE, self._path)
+        return number
+
+
 _READERS: dict[str, Callable[..., Value]] = {
     "json": _read_json,
     "yaml": _read_yaml,
     "toml": _read_toml,
     "csv": _read_csv,
+    "xml": _read_xml,
 }
