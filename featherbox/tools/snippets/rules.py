@@ -1280,7 +1280,7 @@ def _netsh(scan: _Scan, call: _Call) -> None:
     elif "firewall" in words or "advfirewall" in words or "portproxy" in words:
         scan.high(_PROTECTION)
     else:
-        scan.medium("Muda as configurações de rede.")
+        scan.medium("Muda os ajustes de rede do Windows.")
 
 
 @_rule("sc")
@@ -1388,7 +1388,7 @@ _MEDIUM.update(
 )
 _MEDIUM.update(dict.fromkeys("taskkill tskill stop-process kill pkill killall".split(), _STOPS))
 _MEDIUM["setx"] = _CHANGES_ENVIRONMENT
-_MEDIUM["clear-recyclebin"] = "Esvazia a Lixeira do Windows."
+_MEDIUM["clear-recyclebin"] = "Apaga de vez os arquivos excluídos que ainda dava para restaurar."
 _MEDIUM["attrib"] = "Muda atributos de arquivos, como oculto e somente leitura."
 _MEDIUM["set-clipboard"] = _MEDIUM["clip"] = "Substitui o que está na área de transferência."
 _MEDIUM.update(
@@ -1507,13 +1507,13 @@ def _clock(scan: _Scan, call: _Call) -> None:
 @_rule("ipconfig")
 def _ipconfig(scan: _Scan, call: _Call) -> None:
     if not all(option in ("all", "displaydns", "?") for option in call.options):
-        scan.medium("Muda as configurações de rede.")
+        scan.medium("Muda os ajustes de rede do Windows.")
 
 
 @_rule("route", "arp")
 def _route(scan: _Scan, call: _Call) -> None:
     if any(w.lower in ("add", "delete", "change", "-f", "-s", "-d", "/d") for w in call.args):
-        scan.medium("Muda as configurações de rede.")
+        scan.medium("Muda os ajustes de rede do Windows.")
 
 
 @_rule("sort")
