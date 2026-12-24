@@ -1,4 +1,7 @@
-"""Dados fictícios pela linha de comando: ``python -m fake_data.cli "3 produtos com preço"``."""
+"""Dados fictícios pela linha de comando: ``python -m fake_data.cli "3 produtos com preço"``.
+
+Com ``--esquema`` as linhas são geradas sem IA, sem chave e sem rede.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +13,7 @@ from pathlib import Path
 from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
 from featherbox_kit.cli_ai import add_ai, client_or_env, deepseek_client, show_usage
-from featherbox_kit.files import same_file
+from featherbox_kit.files import check_destination, same_file, saving_to
 
 from . import logic
 
@@ -24,57 +27,135 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Gera dados fictícios em JSON ou CSV a partir de uma descrição."
     )
-    parser.add_argument("pedido", help='descrição ou ajuste; "-" lê da entrada padrão, em UTF-8')
+    parser.add_argument(
+        "pedido",
+        nargs="?",
+        help='descrição ou ajuste; "-" lê da entrada padrão, em UTF-8. Dispensado com --esquema',
+    )
+    parser.add_argument(
+        "--quantidade",
+        type=int,
+        metavar="N",
+        help=f"registros a gerar, até {logic.MAX_RECORDS} (padrão: a do pedido ou do esquema)",
+    )
+    parser.add_argument(
+        "--semente", type=int, metavar="N", help="repete um resultado (padrão: uma sorteada)"
+    )
+    parser.add_argument(
+        "--esquema",
+        metavar="ESQUEMA.json",
+        help="gera a partir de um esquema salvo, sem usar a IA nem enviar nada",
+    )
+    parser.add_argument(
+        "--salvar-esquema",
+        metavar="ESQUEMA.json",
+        type=Path,
+        help="grava o esquema e a semente, para gerar de novo sem IA",
+    )
     parser.add_argument(
         "--formato", choices=logic.FORMATS, default="json", help="formato da saída (padrão: json)"
     )
     parser.add_argument(
         "--anterior",
         metavar="DADOS.json",
-        help="conjunto já gerado em JSON, que o pedido vai ajustar",
+        help="conjunto já gerado em JSON, que o pedido vai ajustar; "
+        "só os nomes e tipos dos campos são enviados",
     )
     add_ai(parser, "o pedido e, com --anterior, só os nomes e tipos dos campos")
     cli.add_output(parser)
     return parser
 
 
-def _check_destination(args: argparse.Namespace) -> None:
+def _check_destinations(args: argparse.Namespace) -> None:
     """Antes do envio, para não gastar tokens com um resultado que não poderia ser gravado."""
-    reads_file = args.anterior not in (None, "-")
-    if reads_file and args.saida is not None and same_file(Path(args.anterior), args.saida):
-        raise logic.FakeDataError(
-            "--saida é o mesmo arquivo de --anterior, e o conjunto de entrada não é trocado. "
-            "Escolha outro nome em --saida; o conjunto anterior não foi alterado."
-        )
+    outputs = {"--saida": args.saida, "--salvar-esquema": args.salvar_esquema}
+    inputs = {"--anterior": args.anterior, "--esquema": args.esquema}
+    for option, target in outputs.items():
+        for source, name in inputs.items():
+            if target is not None and name not in (None, "-") and same_file(Path(name), target):
+                raise logic.FakeDataError(
+                    f"{option} é o mesmo arquivo de {source}, e o arquivo de entrada não é "
+                    f"trocado. Escolha outro nome em {option}; nada foi alterado."
+                )
+    if None not in outputs.values() and same_file(*outputs.values()):
+        raise logic.FakeDataError("--saida e --salvar-esquema são o mesmo arquivo.")
     cli.check_output(args)
+    if args.salvar_esquema is not None:
+        check_destination(args.salvar_esquema, replace=args.substituir)
+
+
+def _save_schema(args: argparse.Namespace, reply: logic.Reply, *, adjusted: bool) -> None:
+    text = logic.dump_schema(reply.schema, reply.seed)
+    with saving_to(args.salvar_esquema, replace=args.substituir) as partial:
+        partial.write_bytes(text.encode("utf-8"))
+    print(f"Esquema salvo em {args.salvar_esquema}", file=sys.stderr)
+    if adjusted and logic.regenerate(reply.schema, seed=reply.seed).records != reply.records:
+        _warn(
+            "este esquema sozinho não repete as colunas mantidas; para isso, use --esquema junto "
+            "com o mesmo --anterior."
+        )
+
+
+def _warn(text: str) -> None:
+    print(f"Aviso: {text}", file=sys.stderr)
+
+
+def _ask(args: argparse.Namespace, client: AIClient | None, previous: list) -> logic.Reply:
+    prompt = cli.read_text("-") if args.pedido == "-" else args.pedido
+    conversation = logic.Conversation(_PREVIOUS_PROMPT if previous else "", previous)
+    messages = logic.build_messages(prompt, conversation)
+    reply = asyncio.run(
+        logic.generate(
+            client_or_env(client),
+            args.modelo,
+            messages,
+            conversation,
+            count=args.quantidade,
+            seed=args.semente,
+        )
+    )
+    if args.uso:
+        show_usage(reply.usage)
+    if not reply.records:
+        raise logic.FakeDataError(f"nenhum registro foi gerado. Resposta: {reply.message}")
+    return reply
+
+
+def _from_schema(args: argparse.Namespace, previous: list) -> logic.Reply:
+    schema, seed = logic.load_schema(cli.read_text(args.esquema))
+    seed = seed if args.semente is None else args.semente
+    return logic.regenerate(schema, args.quantidade, seed, previous)
 
 
 def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
     cli.setup_streams()
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.pedido == "-" and args.anterior == "-":
-        parser.error("só um dos dois pode vir da entrada padrão: o pedido ou --anterior")
+    if (args.pedido is None) == (args.esquema is None):
+        parser.error("informe o pedido ou --esquema, um dos dois")
+    if [args.pedido, args.anterior, args.esquema].count("-") > 1:
+        parser.error("só um pode vir da entrada padrão: o pedido, --anterior ou --esquema")
 
     def action() -> None:
-        _check_destination(args)
-        conversation = logic.Conversation()
+        _check_destinations(args)
+        if args.quantidade is not None:
+            logic.check_count(args.quantidade)
+        if args.semente is not None:
+            logic.check_seed(args.semente)
+        previous = []
         if args.anterior is not None:
-            records = logic.load_records(cli.read_text(args.anterior))
-            conversation = logic.Conversation(_PREVIOUS_PROMPT, records)
-        prompt = cli.read_text("-") if args.pedido == "-" else args.pedido
-        messages = logic.build_messages(prompt, conversation)
-        reply = asyncio.run(
-            logic.generate(client_or_env(client), args.modelo, messages, conversation)
-        )
-        if args.uso:
-            show_usage(reply.usage)
-        if not reply.records:
-            raise logic.FakeDataError(f"nenhum registro foi gerado. Resposta: {reply.message}")
+            previous = logic.load_records(cli.read_text(args.anterior))
+        if args.esquema is not None:
+            reply = _from_schema(args, previous)
+        else:
+            reply = _ask(args, client, previous)
         print(reply.message, file=sys.stderr)
+        print(f"Semente: {reply.seed}", file=sys.stderr)
         for warning in reply.warnings:
-            print(f"Aviso: {warning}", file=sys.stderr)
+            _warn(warning)
         cli.write_output(args, logic.export(reply.records, args.formato))
+        if args.salvar_esquema is not None:
+            _save_schema(args, reply, adjusted=bool(previous))
 
     return cli.run(action, logic.FakeDataError, AIError)
 

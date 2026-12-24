@@ -37,7 +37,7 @@ def test_same_bytes_as_the_export_of_the_screen(client, capsysbinary, monkeypatc
     assert cli.main(["2 leads", "--formato", fmt], client) == 0
     out, err = capsysbinary.readouterr()
     assert out == logic.export(build_records(schema, 7), fmt)
-    assert err.decode("utf-8").strip() == "Dois leads."
+    assert err.decode("utf-8").splitlines() == ["Dois leads.", "Semente: 7"]
     messages, model, json_mode, _ = client.calls[0]
     assert [m["role"] for m in messages] == ["system", "user"]
     assert "2 leads" in messages[1]["content"] and model is None and json_mode
@@ -79,6 +79,56 @@ def test_previous_records_are_never_the_destination(client, tmp_path, capsys, li
     assert not client.calls
 
 
+def test_quantity_seed_and_repetition_without_ai(tmp_path, capsys):
+    first, second, plan = (tmp_path / n for n in ("a.csv", "b.csv", "esquema.json"))
+    client = ChatOnly(answer(quantidade=10))
+    args = ["clientes", "--quantidade", "1000", "--semente", "7", "--formato", "csv"]
+    assert cli.main([*args, "--saida", str(first), "--salvar-esquema", str(plan)], client) == 0
+    assert len(first.read_text("utf-8-sig").splitlines()) == 1001
+    err = capsys.readouterr().err
+    assert "Semente: 7" in err and "Aviso" not in err
+    assert json.loads(plan.read_bytes())["semente"] == 7
+
+    args = ["--esquema", str(plan), "--formato", "csv", "--saida", str(second)]
+    assert cli.main(args) == 0  # sem cliente e sem chave
+    assert second.read_bytes() == first.read_bytes()
+    assert cli.main([*args, "--semente", "8", "--substituir"]) == 0
+    assert second.read_bytes() != first.read_bytes()
+
+
+def test_saved_schema_of_an_adjustment_needs_the_previous_set(tmp_path, capsys):
+    previous, target, plan = (tmp_path / n for n in ("antes.json", "a.json", "esquema.json"))
+    previous.write_bytes(logic.export(RECORDS, "json"))
+    fields = [{"nome": "nome", "tipo": "nome", "manter": True}, {"nome": "uf", "tipo": "uf"}]
+    old = ["--anterior", str(previous)]
+    args = ["mais uf", *old, "--saida", str(target), "--salvar-esquema", str(plan)]
+    assert cli.main(args, ChatOnly(answer(fields))) == 0
+    assert "mesmo --anterior" in capsys.readouterr().err
+    assert cli.main(["--esquema", str(plan), *old, "--saida", str(tmp_path / "b.json")]) == 0
+    assert (tmp_path / "b.json").read_bytes() == target.read_bytes()
+    assert cli.main(["--esquema", str(plan)]) == 0
+    assert "Sem conjunto anterior" in capsys.readouterr().err
+
+
+def test_schema_destination_is_checked_before_sending(client, tmp_path, capsys):
+    plan = tmp_path / "esquema.json"
+    plan.write_text("meu")
+    save = ["--salvar-esquema", str(plan)]
+    for args, expected in (
+        (["x", *save], "--substituir"),
+        (["x", *save, "--saida", str(plan), "--substituir"], "mesmo arquivo"),
+        (["x", *save, "--anterior", str(plan), "--substituir"], "mesmo arquivo de --anterior"),
+        (["--esquema", str(plan), "--saida", str(plan), "--substituir"], "de --esquema"),
+        (["x", "--quantidade", "10001"], "10.000"),
+        (["x", "--quantidade", "0"], "a partir de 1"),
+        (["--esquema", str(plan)], "JSON válido"),
+    ):
+        assert cli.main(args, client) == 1
+        out, err = capsys.readouterr()
+        assert out == "" and expected in err
+    assert plan.read_text() == "meu" and not client.calls
+
+
 def test_standard_input_model_and_usage(monkeypatch, client, capsysbinary):
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO("3 cães".encode()), "cp1252"))
     assert cli.main(["-", "--modelo", "outro", "--uso"], client) == 0
@@ -86,7 +136,16 @@ def test_standard_input_model_and_usage(monkeypatch, client, capsysbinary):
     assert "entrada 10, saída 5, total 15" in capsysbinary.readouterr().err.decode("utf-8")
 
 
-@pytest.mark.parametrize("args", [["x", "--formato", "xml"], ["-", "--anterior", "-"], []])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["x", "--formato", "xml"],
+        ["-", "--anterior", "-"],
+        [],
+        ["x", "--esquema", "e.json"],
+        ["x", "--quantidade", "mil"],
+    ],
+)
 def test_usage_errors(client, args):
     with pytest.raises(SystemExit) as stop:
         cli.main(args, client)
@@ -145,4 +204,5 @@ def test_help_warns_about_sending(capsys):
         cli.main(["--help"])
     assert stop.value.code == 0
     text = " ".join(capsys.readouterr().out.split())
-    assert "enviados à DeepSeek" in text and "DEEPSEEK_API_KEY" in text
+    assert "só os nomes e tipos dos campos" in text and "enviados à DeepSeek" in text
+    assert "DEEPSEEK_API_KEY" in text
