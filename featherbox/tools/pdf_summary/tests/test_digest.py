@@ -143,7 +143,10 @@ def test_cancelling_keeps_the_parts_already_received(five):
             await task
 
     asyncio.run(scenario())
-    assert [part.number for part in digest.assemble(five).parts] == [1, 2]
+    partial = digest.assemble(five)
+    assert [part.number for part in partial.parts] == [1, 2]
+    assert f"página 3 ({digest.UNANSWERED})" in partial.warnings[-1]  # essa pode ter saído
+    assert f"página 4 ({digest.NOT_ASKED})" in partial.warnings[-1]
     client = Scripted(honest)
     assert run(client, five).complete and len(client.calls) == 3
 

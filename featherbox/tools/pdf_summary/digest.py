@@ -35,6 +35,7 @@ from .proof import (
 
 MAX_POINTS = 60  # por parte
 NOT_ASKED = "ainda não foi pedida"
+UNANSWERED = "sem resposta: pode ter sido enviada, e ser cobrada"
 _FORMAT = 1  # do andamento salvo; mude se a divisão ou a leitura da resposta mudar
 KINDS = tuple(key for key, _ in SECTIONS)
 
@@ -188,11 +189,13 @@ async def digest(
 
     def received(index: int, reply: Reply, usage: Usage) -> None:
         request.replies[numbers[index]] = reply
+        request.errors.pop(numbers[index], None)
         if on_progress:
             on_progress(len(request.replies), len(request.parts))
 
     async def ask(number: int) -> tuple[Reply, Usage]:
         usage = Usage()
+        request.errors[number] = UNANSWERED  # vale se cancelarem durante a espera
         try:
             messages = request.parts[number - 1].messages
             result = await client.chat(messages, model=model, json_mode=True)
