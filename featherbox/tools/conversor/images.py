@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps, ImageSequence, UnidentifiedImageError
 
+from featherbox.core.images import FORMATS
 from featherbox.tools.conversor.formats import ConversionError
 
 _JPEG = {"alta": 92, "media": 80, "baixa": 60}
@@ -16,16 +17,20 @@ _PALETTE = {"media": 256, "baixa": 96}
 _DPI = {"alta": 200, "media": 150, "baixa": 96}
 _A4_LONG_INCHES = 11.69
 MAX_PDF_PAGES = 500
+_FORMATS = (*FORMATS, "ICO")
 
 
 def _open(path: Path) -> Image.Image:
     try:
-        image = Image.open(path)
+        image = Image.open(path, formats=_FORMATS)
         image.load()
     except Image.DecompressionBombError as error:
         raise ConversionError("A imagem é grande demais para processar com segurança.") from error
     except (UnidentifiedImageError, OSError, SyntaxError, ValueError) as error:
-        raise ConversionError(f"{path.name}: imagem corrompida ou não suportada.") from error
+        raise ConversionError(
+            f"{path.name}: imagem corrompida ou não suportada. "
+            "Use PNG, JPEG, WebP, BMP, GIF, TIFF ou ICO."
+        ) from error
     return image
 
 
