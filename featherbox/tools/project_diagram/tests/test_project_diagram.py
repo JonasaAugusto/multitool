@@ -103,6 +103,36 @@ def test_gitignore_patterns(pattern, path, expected):
     assert scan.is_ignored(scan.parse_rules([pattern]), path, False) is expected
 
 
+def test_rule_with_many_wildcards_cannot_stall_the_scan():
+    """Cada "*" seguido de outro para na primeira posição que serve, sem testar as demais."""
+    (rule,) = scan.parse_rules(["/" + "*a" * 30 + "*b"])
+    assert rule.regex.pattern == "(?>[^/]*?a)" * 30 + "[^/]*b"
+    assert not rule.matches("a" * 200 + ".txt", False)
+    assert rule.matches("xa" * 30 + "zzb", False)
+    # O "**" não tem essa saída: acima do limite, a regra é deixada de lado.
+    assert len(scan.parse_rules(["/a/**/b/**/c", "a/**/b"])) == 2
+    assert scan.parse_rules(["/**a**a**b", "**a**b"]) == []
+
+
+@pytest.mark.parametrize(
+    "pattern,path,expected",
+    [
+        ("*a*b", "xaab", True),
+        ("*a*b", "xbba", False),
+        ("*.min.*", "site.min.js", True),
+        ("*.min.*", "site.js", False),
+        ("a*b*c", "abc", True),
+        ("a*b*c", "a/b/c", False),
+        ("docs/*a*/*b*", "docs/xay/zbw", True),
+        ("docs/*a*/*b*", "docs/xay/zzz", False),
+        ("*[ab]?*c", "zzaxc", True),
+        ("*[ab]?*c", "zzac", False),
+    ],
+)
+def test_several_wildcards_in_a_name(pattern, path, expected):
+    assert scan.is_ignored(scan.parse_rules([pattern]), path, False) is expected
+
+
 def test_mermaid_escapes_labels():
     graph = logic.Graph(
         "LR",
