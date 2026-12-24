@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+from pathlib import Path
 
 from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
@@ -22,9 +23,37 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("arquivo", help='texto em UTF-8; "-" lê da entrada padrão')
     parser.add_argument("--objetivo", default="", help="tipo de texto: README, mensagem formal...")
     parser.add_argument("--mudancas", action="store_true", help="mostra no stderr o que mudou")
+    parser.add_argument(
+        "--aceitar-tudo",
+        action="store_true",
+        help="usa o texto da IA inteiro, até as mudanças que podem apagar ou alterar conteúdo",
+    )
     add_ai(parser, "o texto e o objetivo")
     cli.add_output(parser)
     return parser
+
+
+def _keep_original(args: argparse.Namespace) -> None:
+    """O original é a única forma de desfazer uma correção errada: nunca é o destino."""
+    if args.saida is None or args.arquivo == "-" or not args.saida.exists():
+        return
+    if args.saida.samefile(Path(args.arquivo)):
+        raise logic.InputError("--saida é o próprio original. Escolha outro arquivo.")
+
+
+def _report(result: logic.Correction, args: argparse.Namespace) -> None:
+    """Avisos no stderr, sempre; a lista de mudanças, só se pedida."""
+    if args.mudancas:
+        print(logic.render_changes(result, accepted_all=args.aceitar_tudo), file=sys.stderr)
+    elif result.alerts:
+        print(logic.render_alerts(result), file=sys.stderr)
+    waiting = sum(bool(change.risk) for change in result.changes)
+    if waiting and not args.aceitar_tudo:
+        print(
+            f"Mudanças que ficaram fora do texto: {waiting}. Veja-as com --mudancas; "
+            "--aceitar-tudo usa o texto da IA inteiro.",
+            file=sys.stderr,
+        )
 
 
 def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
@@ -34,11 +63,12 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
     def action() -> None:
         # Antes do envio, para não gastar tokens com um resultado que não poderia ser gravado.
         cli.check_output(args)
+        _keep_original(args)
         request = logic.prepare(cli.read_text(args.arquivo), args.objetivo)
         result = asyncio.run(logic.correct(client_or_env(client), args.modelo, request))
-        cli.write_output(args, f"{result.text}\n")
-        if args.mudancas:
-            print(logic.render_changes(result), file=sys.stderr)
+        text = result.full_text if args.aceitar_tudo else result.text
+        cli.write_output(args, f"{text}\n")
+        _report(result, args)
         if args.uso:
             show_usage(result.usage)
 

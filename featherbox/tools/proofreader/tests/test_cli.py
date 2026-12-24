@@ -10,7 +10,7 @@ from featherbox_kit import deepseek
 from featherbox_kit.ai import AuthError, Usage
 
 from .. import cli
-from .test_logic import REPLY, TEXT, ChatOnly
+from .test_logic import LOSSY, LOSSY_REPLY, REPLY, TEXT, ChatOnly
 
 FIXED = REPLY["texto_corrigido"]
 PACKAGE = cli.__name__.rpartition(".")[0]
@@ -58,6 +58,44 @@ def test_changes_and_usage_go_to_stderr(source, client, capsysbinary):
     text = err.decode("utf-8")
     assert "“Nos” → “Nós”" in text and "Confirme o horário." in text
     assert "entrada 10, saída 5, total 15" in text
+
+
+@pytest.fixture
+def lossy(tmp_path):
+    file = tmp_path / "perda.md"
+    file.write_text(LOSSY, "utf-8")
+    return str(file), ChatOnly(json.dumps(LOSSY_REPLY))
+
+
+def test_lossy_reply_prints_the_safe_text_and_warns(lossy, capsysbinary):
+    file, client = lossy
+    assert cli.main([file], client) == 0
+    out, err = (part.decode("utf-8") for part in capsysbinary.readouterr())
+    assert "O prazo é 10/01 e a multa é de R$ 5.000,00." in out and "Não envie" in out
+    assert out.startswith("Nós vamos à reunião.")
+    assert "encolheu de 88 para 39" in err and "--aceitar-tudo" in err
+    assert "fora do texto: 1" in err and "“Nos” → “Nós”" not in err
+
+
+def test_accept_all_writes_the_reply_and_still_warns(lossy, capsysbinary):
+    file, client = lossy
+    assert cli.main([file, "--aceitar-tudo", "--mudancas"], client) == 0
+    out, err = (part.decode("utf-8") for part in capsysbinary.readouterr())
+    assert out == LOSSY_REPLY["texto_corrigido"] + "\n"
+    assert err.count("encolheu de 88 para 39") == 1 and "Aceitas mesmo com risco" in err
+    assert "ora do texto" not in err
+
+
+def test_identical_reply(source, capsysbinary):
+    assert cli.main([source], ChatOnly(json.dumps({"texto_corrigido": TEXT}))) == 0
+    assert capsysbinary.readouterr() == (f"{TEXT}\n".encode(), b"")
+
+
+def test_original_is_never_overwritten(lossy, capsys):
+    file, client = lossy
+    assert cli.main([file, "--saida", file, "--substituir", "--aceitar-tudo"], client) == 1
+    assert Path(file).read_text("utf-8") == LOSSY and not client.calls
+    assert "original" in capsys.readouterr().err
 
 
 def test_output_file(source, client, tmp_path, capsysbinary):

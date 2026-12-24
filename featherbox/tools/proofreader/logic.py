@@ -167,16 +167,23 @@ async def correct(client: AIClient, model: str | None, request: Request) -> Corr
     return replace(parse(reply.data, request), usage=reply.usage)
 
 
-def render_changes(result: Correction) -> str:
+def render_alerts(result: Correction) -> str:
+    return "\n".join(f"Atenção: {alert.message}" for alert in result.alerts)
+
+
+def render_changes(result: Correction, *, accepted_all: bool = False) -> str:
     """Avisos, mudanças reais (aplicadas e à espera de decisão) e observações da IA."""
-    out = [f"Atenção: {alert.message}" for alert in result.alerts]
+    out = [render_alerts(result)]
     listed = [change for change in result.changes if not change.trivial]
     applied = [change for change in listed if not change.risk]
     waiting = [change for change in listed if change.risk]
     if applied:
         out += ["", *(f"• {_describe(change)}" for change in applied)]
     if waiting:
-        out += ["", "Fora do texto, à espera da sua decisão:"]
+        title = (
+            "Aceitas mesmo com risco" if accepted_all else "Fora do texto, à espera da sua decisão"
+        )
+        out += ["", f"{title}:"]
         out += [f"• {_describe(change)} [{change.risk}]" for change in waiting]
     if not listed:
         only_spaces = "Só mudaram espaços no fim de linhas."
