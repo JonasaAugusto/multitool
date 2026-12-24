@@ -10,6 +10,13 @@ enviado para a internet.
   temporária; use Salvar).
 - **Parâmetros pré-configuráveis:** `idioma`, `formato`, `tarefa`.
 
+## Receber áudio de outra ferramenta
+
+Outra ferramenta pode abrir esta tela com um arquivo já escolhido. Nada começa sozinho: confira as
+opções e clique em Transcrever. O arquivo só é lido, nunca movido nem apagado. A tela recusa, e diz
+o motivo, se houver uma transcrição em andamento, um texto ainda não salvo (salve ou descarte) ou
+um formato que ela não lê.
+
 ## Dependências
 
 - Python, em `requirements.txt`: `ctranslate2` (MIT), `tokenizers` (Apache-2.0), `numpy` (BSD)
@@ -98,6 +105,20 @@ pasta é a do Featherbox (`%LOCALAPPDATA%\Featherbox\models\transcricao`), se ex
 no stderr e o texto, na saída padrão. Códigos: 0 certo, 1 falha, 2 uso errado, 130 interrompido.
 
 A tela, com os requisitos dela instalados, abre com `python -m transcricao.ui`.
+
+Para entregar um arquivo à tela já aberta, chame `receive_file`:
+
+```text
+from featherbox_kit.handoff import FileOffer, HandoffError
+
+try:
+    page.receive_file(FileOffer("audio", Path(r"C:\audios\saida.m4a"), "Reunião de abril.m4a"))
+except HandoffError as error:
+    print(error)  # mensagem pronta para mostrar
+```
+
+O caminho precisa ser completo. O nome aparece na tela e dá nome ao texto; pode ser diferente do
+nome do arquivo. O arquivo precisa existir até a transcrição terminar.
 
 ## Testes
 
