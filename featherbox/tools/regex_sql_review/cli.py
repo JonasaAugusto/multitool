@@ -48,8 +48,8 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
         cli.check_output(args)
         # A quebra de linha final é do arquivo, não da expressão regular.
         code = cli.read_text(args.arquivo).rstrip("\n")
-        messages = logic.build_messages(code, args.tipo, args.dialeto, args.contexto)
-        result = asyncio.run(logic.review(client_or_env(client), args.modelo, messages))
+        request = logic.build_request(code, args.tipo, args.dialeto, args.contexto)
+        result = asyncio.run(logic.review(client_or_env(client), args.modelo, request))
         cli.write_output(args, _report(result))
         if args.uso:
             show_usage(result.usage)

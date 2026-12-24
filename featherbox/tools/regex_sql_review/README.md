@@ -51,9 +51,9 @@ class MinhaIA:
 
 
 async def main():
-    messages = logic.build_messages("DELETE FROM pedidos", "sql", "PostgreSQL")
+    request = logic.build_request("DELETE FROM pedidos", "sql", "PostgreSQL")
     try:
-        result = await logic.review(MinhaIA(), None, messages)
+        result = await logic.review(MinhaIA(), None, request)
     except (logic.ReviewError, AIError) as error:
         print("A revisão falhou:", error)
         return
@@ -67,12 +67,12 @@ async def main():
 asyncio.run(main())
 ```
 
-Nada é executado nem compilado. O quarto argumento de `build_messages`, opcional, é o contexto:
+Nada é executado nem compilado. O quarto argumento de `build_request`, opcional, é o contexto:
 tabelas, índices, volume ou exemplos. O pedido vai com `reasoning_effort="high"`; se a sua IA não
 tem essa opção, ignore-a em `**options`.
 
 O segundo argumento de `review` é o nome do modelo; `None` usa o padrão do cliente. Entrada vazia ou
-grande demais levanta `ReviewError` já em `build_messages`, antes de qualquer envio. Uma resposta
+grande demais levanta `ReviewError` já em `build_request`, antes de qualquer envio. Uma resposta
 fora do formato também levanta `ReviewError`; falha de conexão, de chave ou do serviço levanta
 `AIError`.
 
@@ -84,7 +84,7 @@ import os
 from featherbox_kit.deepseek import DeepSeekClient
 
 client = DeepSeekClient(lambda: os.environ.get("DEEPSEEK_API_KEY", ""))
-result = await logic.review(client, None, messages)
+result = await logic.review(client, None, request)
 ```
 
 Pela linha de comando, com a DeepSeek e a chave na variável de ambiente `DEEPSEEK_API_KEY`:

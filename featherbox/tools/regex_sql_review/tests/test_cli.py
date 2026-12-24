@@ -54,7 +54,7 @@ def test_final_line_break_is_not_part_of_the_regex(tmp_path, client):
     file = tmp_path / "expressao.txt"
     file.write_bytes(b"^a+ $\r\n")
     assert cli.main([str(file)], client) == 0
-    assert ">\n^a+ $\n</trecho_" in client.calls[0][0][1]["content"]
+    assert ">\n^a+ $\n</trecho-" in client.calls[0][0][1]["content"]
 
 
 def test_without_a_suggestion_the_section_is_omitted(source, capsys):

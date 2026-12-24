@@ -94,7 +94,7 @@ class RegexSqlReviewPage(ToolPage):
         if self.task is not None and not self.task.done():
             return
         try:
-            messages = logic.build_messages(
+            request = logic.build_request(
                 self.code.toPlainText(),
                 self.kind.currentData(),
                 self.dialect.currentText(),
@@ -110,7 +110,7 @@ class RegexSqlReviewPage(ToolPage):
         self._set_busy(True)
         self.status.show_message("Analisando com a DeepSeek (pode demorar um pouco)…", "busy")
         self.task = self.ctx.run_async(
-            logic.review(client, self.ctx.ai_model, messages), self._done, self._failed
+            logic.review(client, self.ctx.ai_model, request), self._done, self._failed
         )
 
     def _done(self, review: logic.Review) -> None:
