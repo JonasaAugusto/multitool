@@ -162,7 +162,11 @@ python -m ocr.cli recibo.jpg --estruturar "data, CNPJ, total" --saida recibo.csv
 ```
 
 `--corrigir` e `--estruturar` enviam o texto à DeepSeek, com a chave da variável `DEEPSEEK_API_KEY`;
-`--ver-envio` só mostra o que sairia. As mudanças que pedem conferência ficam como estavam e são listadas
+`--ver-envio` só mostra o que sairia. Antes de enviar, o comando mostra no terminal as instruções e o texto
+exatos, já mascarados, e só envia se você responder `s`. Sem ninguém no terminal, como num script, nada
+sai sem `--sim`, que dispensa a prévia e a pergunta.
+
+As mudanças que pedem conferência ficam como estavam e são listadas
 no stderr: `--aceitar-numeros` aplica as de números, datas, valores e códigos, e `--aceitar-tudo`, todas.
 Se algum bloco ficar sem resposta, ou com Ctrl+C no meio, sai o que chegou, com o aviso no começo do
 texto (ou em `correcao_incompleta`, no JSON) e código 1.

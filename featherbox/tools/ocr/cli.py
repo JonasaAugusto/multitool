@@ -12,8 +12,10 @@ from featherbox_kit import cli
 from featherbox_kit.ai import AIClient, AIError
 from featherbox_kit.cli_ai import (
     add_ai,
+    add_confirmation,
     add_preview,
     client_or_env,
+    confirm_sending,
     deepseek_client,
     show_sending,
     show_usage,
@@ -79,6 +81,7 @@ def _parser() -> argparse.ArgumentParser:
         "só com --corrigir ou --estruturar, o texto lido e os campos pedidos (nunca a imagem)",
     )
     add_preview(parser)
+    add_confirmation(parser)
     cli.add_output(parser)
     return parser
 
@@ -96,8 +99,8 @@ def _check_usage(parser: argparse.ArgumentParser, args: argparse.Namespace) -> s
         fmt = args.formato or ("csv" if suffix == "csv" else "json")
     if (args.aceitar_numeros or args.aceitar_tudo) and not args.corrigir:
         parser.error("--aceitar-numeros e --aceitar-tudo só valem com --corrigir")
-    if (args.ver_envio or args.sem_mascara) and not _uses_ai(args):
-        parser.error("--ver-envio e --sem-mascara só valem com --corrigir ou --estruturar")
+    if (args.ver_envio or args.sem_mascara or args.sim) and not _uses_ai(args):
+        parser.error("--ver-envio, --sem-mascara e --sim só valem com --corrigir ou --estruturar")
     return fmt
 
 
@@ -239,6 +242,7 @@ def main(argv: list[str] | None = None, client: AIClient | None = None) -> int:
         if ai is None:
             show_sending(improve.preview(request))
             return 0
+        confirm_sending(improve.preview(request), yes=args.sim)
         if not args.corrigir:
             cli.write_output(args, _structure(args, ai, request, fmt))
             return 0
