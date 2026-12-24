@@ -45,8 +45,13 @@ _COMMON = set(
     "area unico unica ultimo ultima proximo proxima publico publica juridico juridica fisica "
     "eletronico eletronica telefone usuario usuaria gerencia historico".split()
 )
-_COMMON_ENDINGS = ("cao", "coes", "sao", "soes", "mente", "encia", "ancia", "avel", "ivel", "orio")
-_NAMES = set("conceicao assuncao anunciacao encarnacao ascensao simao romao falcao".split())
+_COMMON_ENDINGS = tuple(
+    "cao coes sao soes mente mento mentos dade dades encia ancia avel ivel orio".split()
+)
+_NAMES = set(  # nomes que terminam como as palavras comuns
+    "conceicao assuncao anunciacao encarnacao ascensao simao romao falcao nascimento sarmento "
+    "livramento sacramento trindade piedade soledade natividade caridade".split()
+)
 
 
 def fold(text: str) -> str:
@@ -169,10 +174,10 @@ def _words_risk(old: list[str], new: list[str], inside: bool) -> str:
 
 def _is_name(word: str) -> bool:
     """Maiúscula é sinal de nome, sigla ou código; as palavras comuns de documento ficam fora."""
-    folded = fold(word)
-    if not any(char.isupper() for char in word) or folded in _NAMES:
-        return any(char.isupper() for char in word)
-    return not (folded in _COMMON or folded.endswith(_COMMON_ENDINGS))
+    if not any(char.isupper() for char in word):
+        return False
+    meant = fold(word).replace("rn", "m")  # "Pagarnento" também é palavra comum
+    return meant in _NAMES or not (meant in _COMMON or meant.endswith(_COMMON_ENDINGS))
 
 
 def _pair_risk(one: str, other: str) -> str:
