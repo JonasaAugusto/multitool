@@ -1,6 +1,6 @@
 # Featherbox 0.2.0
 
-> **Ainda não publicada.** Este texto está pronto para virar as notas da versão.
+> **Nunca publicada.** O conteúdo entrou nas [notas da 0.3.0](NOTAS-0.3.0.md), que valem no lugar destas.
 
 De 29 para 45 ferramentas. As antigas continuam, várias com funções novas, e os seus dados são os mesmos.
 

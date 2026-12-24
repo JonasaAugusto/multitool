@@ -4,7 +4,22 @@ Canivete suíço de ferramentas para Windows 11, em português: **leve ao abrir,
 persistência por padrão**. Cada ferramenta é um módulo independente, carregado só quando você abre.
 
 Projeto pessoal e de portfólio, sob licença MIT. O que mudou nesta versão está nas
-[notas da 0.2.0](docs/NOTAS-0.2.0.md), ainda não publicada.
+[notas da 0.3.0](docs/NOTAS-0.3.0.md).
+
+## Baixar e instalar (2 minutos)
+
+1. Baixe o instalador: **[Featherbox-Setup.exe](https://github.com/JonasaAugusto/multitool/releases/latest/download/Featherbox-Setup.exe)** (147 MB). O link sempre aponta para a versão mais recente; as anteriores ficam em [Releases](https://github.com/JonasaAugusto/multitool/releases).
+2. Dê dois cliques no arquivo baixado.
+   - Se aparecer o aviso azul do Windows ("O Windows protegeu o computador"), clique em **Mais informações → Executar assim mesmo**, se você confia neste projeto. O aviso aparece porque o instalador não tem certificado digital pago.
+3. Pronto. O app fica no Menu Iniciar e na Área de Trabalho. No primeiro acesso, o login é `admin` / `1234`, só simbólico; dá para desligar em Configurações.
+
+Não precisa de administrador: o app é instalado só para o seu usuário, em `%LOCALAPPDATA%\Programs\Featherbox`. Os seus
+dados ficam em outra pasta, `%LOCALAPPDATA%\Featherbox`, e **desinstalar não os apaga**. Para desinstalar, use
+*Configurações do Windows → Aplicativos → Featherbox*.
+
+Já usa a pasta antiga, sem instalador? Veja [como passar para o instalado](#passar-da-pasta-antiga-para-o-instalado).
+
+> Requisito: Windows 11 e cerca de 1,5 GB livres para instalar ou atualizar; depois, o programa ocupa cerca de 490 MB.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/imagens/inicio-escuro.png">
@@ -66,6 +81,9 @@ As imagens usam só dados inventados, inclusive a resposta da IA na ata, e são 
   após o prazo configurado.
 - **Bandeja do sistema**: ao clicar no X você escolhe entre ocultar ou sair; o ícone sinaliza
   serviços ligados. O app não inicia com o Windows.
+- **Atualização automática**: ao abrir e a cada 12 horas, o app procura uma versão nova. O aviso mostra o resumo do que
+  mudou, com **Atualizar agora**, que baixa, instala e reabre o app, e **Depois**. [Como funciona e como desligar](#atualização-automática).
+- **Chaves e tokens**: as chaves de IA e o acesso ao Google num arquivo SQLite cifrado. [Detalhes](#chaves-e-tokens).
 - Configurações guardadas no DuckDB; temas Fluent e Material, claro e escuro.
 - Backup cifrado no Google Drive ou em arquivo.
 
@@ -155,22 +173,24 @@ ffmpeg não acompanha o app: `winget install --id Gyan.FFmpeg -e`.
 
 ## Estado e verificação
 
-Versão 0.2.0, usada até agora em um único computador de desenvolvimento, com Windows 11. Verificação de 24/12/2026:
+Versão 0.3.0, usada até agora em um único computador de desenvolvimento, com Windows 11. Verificação de 24/12/2026:
 
 | Verificado de verdade | Como |
 |---|---|
 | `pip-audit` nos dois locks | nenhuma vulnerabilidade; uma exceção justificada, em função do Pillow que o app não usa |
-| Testes automatizados, num só commit | 12.419: 12.408 aprovados e 11 pulados; dos pulados, 9 pedem um modelo de IA e passaram à parte, 1 ainda não rodou (modelo da busca) e 1 é de outro sistema |
+| Testes automatizados, num só commit | mais de 12 mil, sem falhas; os poucos pulados pedem um modelo de IA ou outro sistema |
 | Exportação | as 45 ferramentas funcionam fora do Featherbox, em ambiente limpo, com e sem tela |
 | Executável, em três rodadas seguidas | autoteste: abre as 45 telas; OCR, conversões, PDF, QR PIX, Lixeira, backup, temas e as ferramentas que usam processo separado |
 | Modelos locais no executável | transcrição large-v3 na CPU, detector de voz, ruído, ampliação e fundo, com voz sintética e imagens geradas |
-| Atualização da versão anterior e volta | perfis inventados, também com o app encerrado no meio: nenhum registro perdido |
+| Instalador e atualização, com os executáveis de verdade | duas versões, um servidor local e dados inventados: download cortado, trocado ou com assinatura errada, app e instalador encerrados no meio, tarefa em andamento e versão que não abre; nenhum registro perdido |
+| Passagem da 0.1.0 para o app instalado, e volta | perfil inventado com 340 registros, Lixeira, ajustes e chaves |
 | ffmpeg | testes automatizados com vídeos e sons gerados |
 | HTTPS pelo repositório do Windows | em 04/12/2026: sites públicos, certificados inválidos recusados e autoridade de teste local |
 
 | Testado **somente com simulação** (mock ou servidor local) |
 |---|
 | Todas as chamadas à **DeepSeek**. Nenhuma chave real foi usada; a qualidade das respostas não foi avaliada. |
+| **Atualização pelo GitHub**: a procura e o download foram feitos num servidor local. |
 | **Google Drive**: autorização, envio, restauração e revogação. Nunca conectado a uma conta real. |
 | Microfone, som, captura de tela e área de transferência do Windows. |
 | Vídeo real do **YouTube** até a transcrição. |
@@ -184,12 +204,15 @@ Versão 0.2.0, usada até agora em um único computador de desenvolvimento, com 
 | OneDrive: espaço em disco e renomear numa pasta sincronizada. |
 | Fotos, vídeos e gravações reais, de celular ou de reunião; PDF digitalizado; a avaliação de quem ouve e vê. |
 | Arquivos gerados abertos no Office, no Adobe, no Google Agenda e no Outlook; `.eml` reais. |
+| Janela do instalador, aviso de versão nova e notificação da bandeja numa tela real. |
 | Computador sem Python instalado e rede com antivírus que inspeciona HTTPS. |
 
 ## Limitações
 
-- Só Windows. O executável é uma pasta de cerca de **490 MB** (OpenCV, CTranslate2, Qt, DuckDB e
-  vss, ONNX Runtime) e **não é assinado**: o SmartScreen ou o antivírus podem avisar.
+- Só Windows. O programa ocupa cerca de **490 MB** (OpenCV, CTranslate2, Qt, DuckDB e vss, ONNX Runtime) e **não tem
+  certificado digital do Windows**: o SmartScreen ou o antivírus podem avisar.
+- Só o app instalado se atualiza sozinho. A pasta portátil e o código-fonte, não.
+- Um item apagado pode continuar, cifrado, nas cópias feitas antes de cada versão, até a segunda atualização seguinte.
 - Ao abrir, o app usa cerca de **145 MB** de memória (conjunto de trabalho; 77 MB privados), e a
   janela aparece em cerca de 1,1 s no computador de teste, com o disco já aquecido. Depois de abrir muitas ferramentas, o
   consumo sobe para algumas centenas de MB e só volta ao reiniciar; OCR, conversões e transcrição
@@ -202,16 +225,39 @@ Versão 0.2.0, usada até agora em um único computador de desenvolvimento, com 
 - A análise de risco dos Snippets e as respostas de IA podem errar.
 - "Sugerir próximo passo" (encadear ferramentas) ainda não existe.
 
-## Atualizar da versão anterior
+## Atualização automática
+
+- **O que faz.** **Atualizar agora** baixa o instalador, confere, fecha o app, instala e o abre de novo. Com uma tarefa
+  em andamento, espera ela terminar. Texto digitado e não salvo se perde, e o aviso diz isso. **Depois** fecha o aviso até a
+  próxima procura.
+- **O que confere.** A assinatura deste projeto, com a chave pública que vem dentro do app, o tamanho e o SHA-256. Nunca
+  instala uma versão mais antiga. Se a nova não passar na conferência do instalador, a atual continua.
+- **Como desligar.** Em **Configurações → Atualizações**, desmarque **Procurar atualizações sozinho**. O botão **Procurar
+  atualizações** continua funcionando.
+- **O que o GitHub vê.** O acesso, como em qualquer site: seu endereço IP e o horário. Nada seu é enviado.
+- **Cópia antes de cada versão nova.** Antes de abrir os dados, a versão nova copia o banco, o arquivo de chaves e a chave de
+  dados para `%LOCALAPPDATA%\Featherbox\copias` e confere a cópia. Ficam as duas últimas. A Lixeira não entra.
+
+**Para voltar a uma versão anterior**, saia do app, desinstale a atual e instale a outra pelas
+[Releases](https://github.com/JonasaAugusto/multitool/releases). Se os dados precisarem voltar também, com o app fechado,
+copie os arquivos de `copias\antes-da-VERSÃO-DATA` por cima dos da pasta de dados; se nela houver um `.wal` ou `-journal`
+que não está na cópia, apague-o antes. O que foi feito depois da cópia se perde.
+
+## Passar da pasta antiga para o instalado
 
 1. Em **Configurações**, exporte um backup para arquivo. Depois feche o app em **Sair do Featherbox**.
 2. Copie a pasta `%LOCALAPPDATA%\Featherbox` para outro lugar.
-3. Abra a versão nova. Ela usa os mesmos dados, sem conversão.
+3. Se houver um arquivo `.env` ao lado do `Featherbox.exe` antigo, copie-o para `%LOCALAPPDATA%\Featherbox`: o app instalado não
+   olha a pasta antiga.
+4. [Instale](#baixar-e-instalar-2-minutos). A versão nova usa os mesmos dados, e o atalho da Área de Trabalho passa a abri-la.
 
-**Para voltar**, feche a nova e abra a antiga: ela mostra os dados que conhece e guarda, sem mostrar, os das
-ferramentas novas. Se algo der errado, troque a pasta pela cópia; o que foi feito depois dela se perde. A cópia só
-abre no mesmo usuário do mesmo computador; o backup em arquivo abre em outro, mas não leva a chave da DeepSeek, a
-conexão com o Google nem a Lixeira.
+**Para voltar à versão antiga**, saia da nova e abra a antiga. Registros, ajustes e Lixeira continuam lá, inclusive o que
+você mudou na nova. Mas a antiga não conhece o arquivo de chaves: **a chave da DeepSeek, a conexão com o Google e a senha de
+recuperação precisam ser postas de novo**. Para ter também isso de volta, troque a pasta `%LOCALAPPDATA%\Featherbox` pela cópia,
+com o app fechado; o que foi feito depois dela se perde.
+
+A cópia só abre no mesmo usuário do mesmo computador. O backup em arquivo abre em outro, mas não leva as chaves, a conexão
+com o Google nem a Lixeira.
 
 ## Como rodar
 
@@ -222,9 +268,7 @@ Requisitos: Windows 11, Python 3.12 e, de preferência, [uv](https://docs.astral
 .\.venv\Scripts\python.exe -m featherbox     # abre o app
 ```
 
-Primeiro acesso: login simbólico `admin` / `1234` (pode ser desligado em Configurações).
-
-Opcional: copie `.env.example` para `.env` para a chave da DeepSeek e o cliente do Google.
+Opcional: em vez de usar a tela, copie `.env.example` para `.env` com a chave da DeepSeek e o cliente do Google.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest         # testes
@@ -310,12 +354,13 @@ ignorada sem derrubar o app. Dependências de cada uma viram extras no `pyprojec
 | Python + PySide6 (Essentials) | interface nativa sem navegador embutido; LGPL |
 | QSS próprio + qt-material | visual Fluent e Material com licenças compatíveis com MIT |
 | DuckDB (+ vss) | banco embarcado, um arquivo, similaridade vetorial para a busca |
+| SQLite | chaves e tokens num arquivo próprio, separado dos dados |
 | cryptography (Fernet, scrypt, Argon2id, ChaCha20-Poly1305) + DPAPI | cifragem em repouso, backup portátil, cofre e arquivos |
 | qasync + httpx | chamadas de rede sem travar a interface |
 | truststore | HTTPS verificado pelo repositório de certificados do Windows |
 | APScheduler | agendamento do ping |
 | pydantic / pydantic-settings, loguru | configuração tipada e log com rotação |
-| PyInstaller | executável sem Python instalado |
+| PyInstaller + NSIS | programa sem Python instalado; instalador por usuário |
 | pytest + pytest-qt, ruff, pre-commit, pip-audit | qualidade e cadeia de suprimentos |
 
 ## Licenças
@@ -331,14 +376,15 @@ usados.
 
 | Tema | Decisão |
 |---|---|
-| Dados em repouso | segredos, dados das ferramentas e nomes de arquivos da Lixeira são cifrados com Fernet antes de ir ao DuckDB. Preferências comuns (tema, prazos) não são cifradas. |
+| Dados em repouso | dados das ferramentas e nomes de arquivos da Lixeira são cifrados com Fernet antes de ir ao DuckDB; chaves e tokens, antes de ir ao SQLite. Preferências comuns (tema, prazos) não são cifradas. |
 | Onde fica a chave | aleatória, em `%LOCALAPPDATA%\Featherbox\chave-dados.dpapi`, protegida pela **DPAPI** do Windows (só o mesmo usuário na mesma máquina a abre). Se ela sumir, for de outro perfil ou não puder ser aberta, o app avisa e não muda nada. |
 | Limites | não protege contra programas rodando como o seu usuário. Arquivos no staging ficam em claro até serem salvos, excluídos ou expirarem. |
 | Cofre de senhas | cifra própria, por cima da do banco: Argon2id e ChaCha20-Poly1305. Sem a senha-mestra, nem o banco nem o backup mostram os itens. Não protege de um programa malicioso enquanto está aberto. |
 | Login `admin`/`1234` | **simbólico**: só evita um clique casual. Não é controle de acesso. |
-| Chaves de API | a chave da DeepSeek é sua (tela ou `.env`); não vai para log, git nem backup. |
+| Chaves de API | são suas e ficam [cifradas neste computador](#chaves-e-tokens); não vão para log, git nem backup. |
+| Atualização | só instala o que foi assinado com a chave deste projeto; a chave privada nunca fica no repositório nem no app. |
 | HTTPS | sempre verificado, pelo repositório de certificados do Windows (inclui a autoridade de antivírus ou proxy que você já tenha instalada). |
-| IA | única API de IA: DeepSeek, e só quando você aciona. Nada em segundo plano. |
+| IA | única API de IA: DeepSeek, e só quando você aciona. Nunca em segundo plano. |
 | Logs | rotação, sem despejo de variáveis e com filtro de tokens e chaves. |
 | Cadeia de suprimentos | versões fixadas com hash, quarentena de pacotes recém-publicados no lock, ações do CI fixadas por commit, `pip-audit` no CI, modelos baixados com revisão e SHA-256 fixos. |
 | Temporários | intermediários apagados ao fim da operação e na inicialização; Lixeira com prazo. |
@@ -346,6 +392,19 @@ usados.
 
 Antes de publicar: ative a proteção de push (secret scanning) no GitHub e rode o pre-commit. Se uma
 chave vazar, **revogue-a primeiro** e só depois limpe o histórico.
+
+### Chaves e tokens
+
+Em **Configurações → Chaves e tokens** ficam as chaves de DeepSeek, OpenAI, Anthropic, Gemini e OpenRouter, o cliente do
+Google e outras que você quiser guardar. Hoje o app usa a da DeepSeek e o cliente do Google; as demais ficam só guardadas.
+
+- **Onde.** Em `%LOCALAPPDATA%\Featherbox\chaves.sqlite3`, cifradas com a mesma chave protegida pelo Windows. As que uma versão
+  antiga guardava no DuckDB são levadas para lá na primeira abertura.
+- **Qual vale.** A guardada no app; depois, a variável de ambiente, o `.env` da pasta de dados e o `.env` ao lado do programa.
+- **Importar do .env** leva os valores para o app, sem mudar o arquivo. O `.env` não é cifrado: depois de importar, apague dele
+  o que não precisar.
+- **Fora do backup.** Nenhuma chave nem token vai para o Google Drive ou para o backup em arquivo. Em outro computador,
+  cadastre-os de novo.
 
 ## IA (DeepSeek)
 
@@ -380,7 +439,7 @@ executa comandos: um snippet encontrado só abre a ferramenta com o filtro preen
 - Cifrado com a sua **senha de recuperação** (scrypt). Em vez de copiar o arquivo do banco, o app
   exporta preferências e dados e os cifra de novo: assim o backup abre em outro computador e **não
   contém chaves nem tokens**. Sem a senha, não há recuperação.
-- Token do Google cifrado no banco; `client_id`/`client_secret` só no `.env`.
+- Token e cliente do Google cifrados em `chaves.sqlite3`; o cliente também pode vir do `.env`.
 
 Passo a passo no Google Cloud e restauração em PC novo:
 [docs/BACKUP-GOOGLE.md](docs/BACKUP-GOOGLE.md).
