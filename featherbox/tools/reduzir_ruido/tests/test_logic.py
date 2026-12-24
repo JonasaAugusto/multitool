@@ -3,6 +3,7 @@
 import os
 import threading
 import time
+import wave
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -74,17 +75,17 @@ def test_a_false_duration_does_not_pass_the_limit(monkeypatch, tmp_path):
 
 
 # -- nível do chiado --
-def raw(folder: Path, wave: np.ndarray, name: str = "original.f32") -> logic.Audio:
+def raw(folder: Path, sound: np.ndarray, name: str = "original.f32") -> logic.Audio:
     path = folder / name
-    wave.astype("<f4").tofile(path)
-    return logic.Audio(path, wave.shape[1], len(wave), track(channels=wave.shape[1]), info())
+    sound.astype("<f4").tofile(path)
+    return logic.Audio(path, sound.shape[1], len(sound), track(channels=sound.shape[1]), info())
 
 
 def test_noise_level_comes_from_the_quiet_moments(tmp_path):
-    wave = np.random.default_rng(3).normal(0, 0.005, (480_000, 2))  # -46 dB
-    wave[:, 1] = 0
-    wave[: 480_000 * 3 // 4, 0] += 0.3 * np.sin(np.arange(480_000 * 3 // 4) / 20)
-    assert logic._noise_floor(raw(tmp_path, wave)) == pytest.approx(-46, abs=0.5)
+    sound = np.random.default_rng(3).normal(0, 0.005, (480_000, 2))  # -46 dB
+    sound[:, 1] = 0
+    sound[: 480_000 * 3 // 4, 0] += 0.3 * np.sin(np.arange(480_000 * 3 // 4) / 20)
+    assert logic._noise_floor(raw(tmp_path, sound)) == pytest.approx(-46, abs=0.5)
 
 
 @pytest.mark.parametrize("level, expected", [(0.0, -80), (1e-7, -80), (0.5, -30)])
@@ -161,10 +162,63 @@ def test_models_folder(monkeypatch, tmp_path):
     assert logic.default_models_dir(env) == own
 
 
+# -- mistura --
+@pytest.fixture
+def pair(tmp_path):
+    """Original e tratado, mais longos que um bloco de leitura."""
+    random = np.random.default_rng(5)
+    before, after = random.uniform(-1, 1, (2, logic._BLOCK + 1_001, 2)).astype(np.float32)
+    return raw(tmp_path, before), raw(tmp_path, after, "tratado.f32").path, before, after
+
+
+@pytest.mark.parametrize("strength", [0, 50, 75, 100])
+def test_strength_mixes_sample_by_sample(pair, tmp_path, strength):
+    audio, treated, before, after = pair
+    with logic._mixed_file(audio, treated, strength, lambda _value: None, None) as path:
+        mixed = np.fromfile(path, "<f4").reshape(-1, 2)
+    expected = {0: before, 50: (before + after) / 2, 75: before / 4 + after * 3 / 4, 100: after}
+    if strength in (0, 100):
+        np.testing.assert_array_equal(mixed, expected[strength])
+    np.testing.assert_allclose(mixed, expected[strength], atol=1e-6)
+    assert sorted(os.listdir(tmp_path)) == ["original.f32", "tratado.f32"]
+
+
+def test_cancel_during_the_mix(pair, tmp_path):
+    cancel = threading.Event()
+    with pytest.raises(logic.Cancelled):
+        with logic._mixed_file(*pair[:2], 50, lambda _value: cancel.set(), cancel):
+            pytest.fail("continuou")
+    assert sorted(os.listdir(tmp_path)) == ["original.f32", "tratado.f32"]
+
+
+def test_sample_to_listen(pair, tmp_path):
+    audio, treated, before, _ = pair
+    path = logic.mix_sample(audio, treated, 0, 1, 2, tmp_path / "ouvir.wav")
+    with wave.open(str(path)) as file:
+        assert file.getparams()[:4] == (2, 2, 48_000, 96_000)
+        heard = np.frombuffer(file.readframes(96_000), "<i2").reshape(-1, 2) / 32_767
+    np.testing.assert_allclose(heard, before[48_000 : 48_000 * 3], atol=2e-5)
+    with pytest.raises(logic.NoiseError, match="depois do final"):
+        logic.mix_sample(audio, treated, 0, 11, 2, path)
+
+
+def test_sample_is_short_and_fits_two_speakers(tmp_path):
+    audio = raw(tmp_path, np.zeros((48_000 * 31, 6)))
+    path = logic.mix_sample(audio, audio.path, 100, 0, 999, tmp_path / "ouvir.wav")
+    with wave.open(str(path)) as file:
+        assert (file.getnchannels(), file.getnframes()) == (1, 48_000 * 30)
+
+
+@pytest.mark.parametrize("strength", [-1, 101, float("nan")])
+def test_strength_out_of_range(pair, tmp_path, strength):
+    with pytest.raises(logic.NoiseError, match="0 a 100"):
+        logic.mix_sample(*pair[:2], strength, 0, 1, tmp_path / "ouvir.wav")
+
+
 # -- alvos do processo separado ----------------------------------------------
 def halve(messages, task):
-    wave = np.fromfile(task["source"], "<f4")
-    (wave / 2).tofile(task["destination"])
+    sound = np.fromfile(task["source"], "<f4")
+    (sound / 2).tofile(task["destination"])
     messages.put(("progress", 0.5))
     messages.put(("done", None))
 
