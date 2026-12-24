@@ -281,8 +281,10 @@ def render_trivial(original: str, changes: Sequence[Change]) -> str:
         if change.trivial:
             line = original.count("\n", 0, change.edit.start) + 1
             sizes = (len(part) - part.count("\n") for part in (change.before, change.after))
-            before, after = (_count(size, "espaço", "espaços") for size in sizes)
-            out.append(f"Linha {line}: de {before} no fim para {after}")
+            before, after = (
+                _count(size, "espaço", "espaços") if size else "nenhum" for size in sizes
+            )
+            out.append(f"Linha {line}: espaços no fim, antes {before}, agora {after}")
     return "\n".join(out)
 
 

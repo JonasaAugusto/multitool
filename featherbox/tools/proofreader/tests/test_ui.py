@@ -174,7 +174,8 @@ def test_trivial_changes_are_in_the_text_and_can_be_seen(page, run):
     assert page.edits.table.rowCount() == 1 and page.output.toPlainText() == "um\ndois\nNós vamos"
     assert page.trivial.isHidden() and "1 mudança" in page.trivial_button.text()
     page.trivial_button.click()
-    assert not page.trivial.isHidden() and "Linha 1: de 2 espaços" in page.trivial.toPlainText()
+    assert not page.trivial.isHidden()
+    assert "antes 2 espaços, agora nenhum" in page.trivial.toPlainText()
     page.edits.reject_button.click()
     assert page.output.toPlainText() == "um\ndois\nNos vamos"
     run("Nos vamos", {"texto_corrigido": "Nós vamos"})
