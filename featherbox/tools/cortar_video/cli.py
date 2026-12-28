@@ -41,6 +41,13 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--exato", action="store_true", help="começa no instante pedido, recodificando para MP4"
     )
+    parser.add_argument(
+        "--placa-de-video",
+        action="store_true",
+        help="com --exato, recodifica na placa de vídeo, se ela passar num teste: mais rápido, "
+        "mas o arquivo costuma sair maior; se ela falhar, o corte é refeito no processador "
+        "(padrão: processador)",
+    )
     parser.add_argument("--simular", action="store_true", help="só mostra onde o corte ficaria")
     parser.add_argument("--saida", type=Path, help="arquivo a criar")
     parser.add_argument(
@@ -94,7 +101,9 @@ def _run(args: argparse.Namespace) -> None:
     status.stage = ""
     with saving_to(args.saida, replace=args.substituir) as partial:
         result = cli.follow(
-            lambda: logic.cut(source, plan, partial, status=status, cancel=cancel),
+            lambda: logic.cut(
+                source, plan, partial, status=status, cancel=cancel, gpu=args.placa_de_video
+            ),
             cancel,
             state,
             show_zero=False,
@@ -112,6 +121,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("informe o arquivo a criar com --saida, ou use --simular")
     if args.exato and args.quadro_chave:
         parser.error("--quadro-chave não se aplica ao corte exato")
+    if args.placa_de_video and not args.exato:
+        parser.error("--placa-de-video só se aplica ao corte exato: use com --exato")
     return cli.run(lambda: _run(args), logic.CutError)
 
 

@@ -25,6 +25,32 @@ imagem do primeiro quadro na tela.
   instala com `winget install --id Gyan.FFmpeg -e`.
 - **Privacidade:** nada sai do computador, e nem o caminho nem o nome do arquivo vão para o log.
 
+## Placa de vídeo no corte exato (opcional)
+
+O corte exato recodifica, e isso pode ser feito na placa de vídeo: marque **Codificar na placa de vídeo**
+na tela, ou use `--exato --placa-de-video`. A opção nasce desligada, não fica guardada e não muda nada nos
+cortes sem recodificar. Sem ela, o comando do ffmpeg é o mesmo de sempre, com o libx264.
+
+- **Só fica disponível se a placa funcionar de verdade:** a ferramenta codifica alguns quadros de teste com
+  o ffmpeg do computador (NVIDIA, depois Intel, depois AMD). Sem placa, sem driver ou em sessão remota, a
+  opção aparece desabilitada, com a explicação; na linha de comando, sai um aviso e o corte é feito no
+  processador.
+- **É mais rápido e o arquivo sai maior.** A qualidade pedida à placa foi escolhida por medida, para a
+  imagem ficar igual ou melhor que a do processador.
+- **Se a placa falhar**, ou se o que ela gravou não passar na conferência do corte, o trecho é refeito
+  inteiro no processador, com aviso. Nunca fica um arquivo pela metade.
+
+Medido numa RTX 4060 Ti com o ffmpeg 8.1.2, cortando 10 s de vídeos de 1080p pela linha de comando
+inteira, com o computador em uso. SSIM contra o mesmo trecho do original:
+
+| Vídeo | Processador | Placa de vídeo | Tempo | Tamanho |
+|---|---|---|---|---|
+| limpo | 4,9 s, 11,3 MB, 0,9983 | 3,0 s, 17,8 MB, 0,9993 | 1,6 vez mais rápido | +58% |
+| com movimento e ruído | 18,8 s, 55,1 MB, 0,9407 | 5,1 s, 88,1 MB, 0,9515 | 3,7 vezes | +60% |
+
+Em placas Intel e AMD os parâmetros não foram medidos: são mais conservadores, e o arquivo pode sair
+ainda maior.
+
 ## O que fica e o que sai
 
 - **Ficam os metadados do arquivo**, como título, local da gravação (GPS) e código de tempo. A tela avisa
@@ -92,7 +118,8 @@ with saving_to(Path("trecho.mp4")) as partial:
 ```
 
 As funções bloqueiam e aceitam `cancel=threading.Event()`; `cut` também recebe `status=logic.Status()`,
-com a etapa e o andamento. `logic.preview` devolve um quadro em PNG.
+com a etapa e o andamento, e `gpu=True`, que no corte exato usa a placa de vídeo (os avisos ficam em
+`result.notes`). `logic.preview` devolve um quadro em PNG.
 
 Pela linha de comando:
 
@@ -100,6 +127,7 @@ Pela linha de comando:
 python -m cortar_video.cli aula.mp4 --inicio 1:20 --fim 2:05 --simular
 python -m cortar_video.cli aula.mp4 --inicio 1:20 --fim 2:05 --saida trecho.mp4
 python -m cortar_video.cli aula.mp4 --inicio 1:20 --fim 2:05 --exato --saida trecho.mp4
+python -m cortar_video.cli aula.mp4 --inicio 1:20 --fim 2:05 --exato --placa-de-video --saida trecho.mp4
 ```
 
 A tela, com os requisitos dela instalados, abre com `python -m cortar_video.ui`.

@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from featherbox_kit import media
+from featherbox_kit import h264, media
 from featherbox_kit.files import same_file
 from featherbox_kit.programs import ProgramCancelled, ProgramError, run_program
 
@@ -27,6 +27,7 @@ SNAPS = ("anterior", "seguinte")
 _MARGIN = 0.001  # os tempos são mostrados em milésimos
 _SLACK = 0.002  # arredondamento dos instantes, que em MKV têm só milésimos
 _EXACT_SLACK = 0.2
+_EXACT_CRF = 18  # qualidade do corte exato, no libx264
 _KEYFRAMES_BACK = 4
 _USE_EXACT = "Use o corte exato."
 
@@ -322,10 +323,13 @@ def cut(
     tools: media.Tools | None = None,
     status: Status | None = None,
     cancel: threading.Event | None = None,
+    gpu: bool = False,
 ) -> Result:
     """Grava o trecho em ``partial``, que deve vir de ``files.saving_to``.
 
-    Em erro, inclusive na conferência, ``partial`` pode ter conteúdo: não o aproveite.
+    Em erro, inclusive na conferência, ``partial`` pode ter conteúdo: não o aproveite. ``gpu`` só
+    vale para o corte exato: recodifica na placa de vídeo, se ela passar no teste; se não passar
+    ou falhar, o corte é feito no processador, como sem a opção, e as notas avisam.
     """
     partial, status = Path(partial), status or Status()
     if same_file(partial, source.info.path):
@@ -338,8 +342,10 @@ def cut(
         # Recodificado, o trecho pode ficar maior que o original.
         needed = source.info.size * share * (2 if plan.exact else 1)
         media.check_space(partial.parent, int(needed))
-        work = _exact_cut if plan.exact else _copy_cut
-        notes = work(source, plan, partial, tools, status, cancel)
+        if plan.exact:
+            notes = _exact_cut(source, plan, partial, tools, status, cancel, gpu)
+        else:
+            notes = _copy_cut(source, plan, partial, tools, status, cancel)
         duration = media.probe(tools, partial, cancel).duration
     return Result(partial, plan.start, duration, (*plan.notes, *notes))
 
@@ -545,29 +551,49 @@ def _exact_cut(
     tools: media.Tools,
     status: Status,
     cancel: threading.Event | None,
+    gpu: bool = False,
 ) -> tuple[str, ...]:
     jump = _jump(source, plan.start)  # o que vem antes do início é descartado já decodificado
     before = ["-ss", f"{jump:.6f}", "-to", f"{plan.end:.6f}"] if jump else []
-    media.run(
-        tools,
-        [
-            *media.input_arguments(source.info.path, *before),
-            *("-ss", f"{plan.start - jump:.6f}", "-to", f"{plan.end - jump:.6f}"),
-            *_maps(subtitles=False),
-            *("-map_chapters", "-1", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"),
-            *("-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p"),
-            *("-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"),
-            str(partial.resolve()),
-        ],
-        total=plan.end - plan.start,
-        on_progress=_progress(status, "Recodificando"),
-        cancel=cancel,
+    encoder, unavailable = h264.choose(tools.ffmpeg, gpu, cancel)
+
+    def encode(chosen: str) -> None:
+        """Grava o trecho inteiro e confere; ``chosen`` é o codificador da placa, ou vazio."""
+        video = ["-c:v", "libx264", "-crf", str(_EXACT_CRF), "-preset", "medium"]
+        stage = "Recodificando"
+        if chosen:
+            video = h264.hardware_arguments(chosen, _EXACT_CRF)
+            stage = "Recodificando na placa de vídeo"
+        elif encoder:
+            stage = "Refazendo no processador"
+        media.run(
+            tools,
+            [
+                *media.input_arguments(source.info.path, *before),
+                *("-ss", f"{plan.start - jump:.6f}", "-to", f"{plan.end - jump:.6f}"),
+                *_maps(subtitles=False),
+                *("-map_chapters", "-1", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"),
+                *(*video, "-pix_fmt", "yuv420p"),
+                *("-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"),
+                str(partial.resolve()),
+            ],
+            total=plan.end - plan.start,
+            on_progress=_progress(status, stage),
+            cancel=cancel,
+        )
+        result = media.probe(tools, partial, cancel)
+        if result.video is None:
+            raise CutError("Não há imagem no trecho escolhido; nada foi salvo.")
+        # O último quadro conta pelo instante em que aparece: a duração dele pode ser longa.
+        shown = [t for t, _ in media.packets(tools, partial, result.video, cancel) if t is not None]
+        if not shown or max(shown) - result.start > plan.end - plan.start + _EXACT_SLACK:
+            raise CutError("O ffmpeg não cortou no ponto previsto; nada foi salvo.")
+
+    # Uma falha da placa, ou um resultado dela que não passe na conferência, refaz no libx264.
+    _, fallen = h264.with_fallback(
+        encode,
+        encoder,
+        errors=(media.MediaError, CutError),
+        cancelled=(media.MediaCancelled, Cancelled),
     )
-    result = media.probe(tools, partial, cancel)
-    if result.video is None:
-        raise CutError("Não há imagem no trecho escolhido; nada foi salvo.")
-    # O último quadro conta pelo instante em que aparece: a duração dele pode ser longa.
-    shown = [t for t, _ in media.packets(tools, partial, result.video, cancel) if t is not None]
-    if not shown or max(shown) - result.start > plan.end - plan.start + _EXACT_SLACK:
-        raise CutError("O ffmpeg não cortou no ponto previsto; nada foi salvo.")
-    return ()
+    return (*unavailable, *fallen)

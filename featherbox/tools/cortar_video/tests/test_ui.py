@@ -394,3 +394,69 @@ def test_screen_never_waits_for_ffmpeg(page, video, tmp_path, monkeypatch):
     asyncio.run(scenario())
     assert (tmp_path / "trecho.mp4").exists()
     assert len(threads) > 5 and threading.main_thread() not in threads
+
+
+# -- placa de vídeo --
+def card(monkeypatch, hardware):
+    from featherbox_kit import h264
+    from featherbox_kit.qt import hardware_option
+
+    monkeypatch.setattr(hardware_option, "find_program", lambda name: "C:/ffmpeg.exe")
+    monkeypatch.setattr(h264, "detect", lambda ffmpeg: hardware)
+    return h264
+
+
+@needs_ffmpeg
+def test_video_card_is_off_and_only_for_the_exact_cut(page, video, tmp_path, monkeypatch):
+    from featherbox_kit.h264 import Hardware
+
+    card(monkeypatch, Hardware("h264_nvenc", "NVIDIA"))
+    folder = tmp_path / "saida"
+    folder.mkdir()
+    answer(monkeypatch, folder / "trecho.mp4")
+    asked = []
+
+    def fake(source, plan, partial, *, gpu, **options):
+        asked.append(gpu)
+        partial.write_bytes(b"x")
+        return logic.Result(partial, plan.start, plan.end - plan.start, (*plan.notes, "nota"))
+
+    monkeypatch.setattr(logic, "cut", fake)
+
+    async def cut():
+        page.cut_button.click()
+        await until(lambda: not page.task)
+
+    async def scenario():
+        assert not page.gpu.box.isChecked() and not page.gpu.box.isEnabled()
+        await choose(page, video, "7", "12")
+        await until(lambda: page.gpu.hardware)  # o teste da placa acabou
+        assert not page.gpu.box.isEnabled() and not page.gpu.box.isChecked()  # sem recodificar
+        page.gpu.box.setChecked(True)  # marcada, ainda não vale: o corte copia
+        await cut()
+        page.options["exato"].click()
+        await until(lambda: ready(page))
+        assert page.gpu.box.isEnabled() and "arquivo costuma sair maior" in page.gpu.note.text()
+        page.gpu.box.setChecked(False)
+        await cut()
+        page.gpu.box.setChecked(True)
+        await cut()
+        assert "nota" in page.status.text()  # o aviso da placa aparece junto do resultado
+
+    asyncio.run(scenario())
+    assert asked == [False, False, True]
+
+
+@needs_ffmpeg
+def test_video_card_that_is_not_there_is_explained(page, video, monkeypatch):
+    from featherbox_kit.h264 import Hardware
+
+    h264 = card(monkeypatch, Hardware())
+
+    async def scenario():
+        await choose(page, video, "7", "12")
+        page.options["exato"].click()
+        await until(lambda: page.gpu.note.text() == h264.NO_HARDWARE)
+        assert not page.gpu.box.isEnabled() and not page.gpu.chosen()
+
+    asyncio.run(scenario())

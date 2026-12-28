@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 from featherbox_kit import media
 from featherbox_kit.files import FileError, same_file
 from featherbox_kit.qt import dialogs
+from featherbox_kit.qt.hardware_option import HardwareOption
 from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
@@ -174,6 +175,10 @@ class CutPage(ToolPage):
         self.modes.buttonToggled.connect(lambda _, checked: self._changed() if checked else None)
         self.only_exact = muted("")
         card.body.addWidget(self.only_exact)
+        self.gpu = HardwareOption(self.ctx)  # só o corte exato recodifica
+        self.gpu.allow(False)
+        self.options[_EXACT].toggled.connect(self.gpu.allow)
+        card.body.addWidget(self.gpu)
 
         self.real = StatusLabel()
         self.notes = muted("")
@@ -305,6 +310,7 @@ class CutPage(ToolPage):
         self._requested = {}
         self.range_card.show()
         self.cut_card.show()
+        self.gpu.check()
         self._changed()
 
     # -- trecho ---------------------------------------------------------------
@@ -453,7 +459,10 @@ class CutPage(ToolPage):
         self.bar.show()
         self.ctx.set_signal("busy", "Cortando vídeo")
         self.task = self.ctx.run_async(
-            asyncio.to_thread(self._cut, source, plan, target, self._status, self._cutting),
+            asyncio.to_thread(
+                *(self._cut, source, plan, target, self._status, self._cutting),
+                plan.exact and self.gpu.chosen(),
+            ),
             lambda result: self._cut_done(target, plan, result),
             self._cut_failed,
         )
@@ -468,10 +477,11 @@ class CutPage(ToolPage):
         target: Path,
         status: logic.Status,
         cancel: threading.Event,
+        gpu: bool = False,
     ) -> logic.Result:
         # A gravação inteira fica na thread: se a tela fechar, é ela que apaga o parcial.
         with self.ctx.files.saving_to(target, replace=True) as partial:  # o diálogo já perguntou
-            result = logic.cut(source, plan, partial, status=status, cancel=cancel)
+            result = logic.cut(source, plan, partial, status=status, cancel=cancel, gpu=gpu)
             if cancel.is_set():
                 raise logic.Cancelled("Operação cancelada.")
             return result
