@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from featherbox_kit import processes
-from featherbox_kit.processes import ProcessCancelled, ProcessError, run_process
+from featherbox_kit.processes import ProcessCancelled, ProcessError, run_pool, run_process
 
 
 def counting_worker(queue, task):
@@ -35,6 +35,23 @@ def talking_worker(queue, task):
 
 def dying_worker(queue, task):
     os._exit(3)
+
+
+def doubling_server(connection):
+    """Dobra o número; "erro" falha, "morre" derruba o processo e "dorme" não termina."""
+    while (task := connection.recv()) is not None:
+        connection.send(("size", task.get("bytes", 1)))
+        if connection.recv() != "go":
+            return
+        if task["value"] == "morre":
+            os._exit(5)
+        if task["value"] == "dorme":
+            time.sleep(60)
+        if task["value"] == "erro":
+            connection.send(("error", "Não deu."))
+        else:
+            time.sleep(task.get("wait", 0))
+            connection.send(("done", (task["value"] * 2, os.getpid())))
 
 
 @pytest.fixture(autouse=True)
@@ -128,3 +145,63 @@ def test_nothing_outlives_a_crashed_app(tmp_path):
     for pid in alive:
         os.kill(pid, signal.SIGTERM)
     assert not alive
+
+
+# -- várias tarefas ao mesmo tempo ---------------------------------------------
+def pool(values, **options):
+    options = {"workers": 3, "budget": lambda: 10} | options
+    return run_pool(doubling_server, [{"value": value} for value in values], **options)
+
+
+def test_pool_answers_in_order_from_other_processes():
+    ready = []
+    results = pool(range(7), done=ready.append)
+    assert [value for value, _ in results] == [0, 2, 4, 6, 8, 10, 12]
+    assert 1 < len({pid for _, pid in results}) <= 3 and os.getpid() not in {p for _, p in results}
+    assert ready == [1, 2, 3, 4, 5, 6, 7]
+
+
+def test_pool_budget_limits_what_runs_together_and_a_large_task_passes_alone():
+    tasks = [{"value": n, "bytes": 30 if n == 2 else 6, "wait": 0.2} for n in range(5)]
+    started = time.perf_counter()
+    results = run_pool(doubling_server, tasks, workers=5, budget=lambda: 10)
+    assert [value for value, _ in results] == [0, 2, 4, 6, 8]
+    assert time.perf_counter() - started >= 5 * 0.2  # 6 + 6 já passa de 10: uma por vez
+
+
+def test_pool_first_error_in_order_stops_what_comes_later():
+    discarded = []
+    results = pool([1, 2, "erro", 4, "erro", 6, 7, 8], workers=2, discard=discarded.append)
+    assert [value for value, _ in results[:2]] == [2, 4]
+    assert isinstance(results[2], ProcessError) and str(results[2]) == "Não deu."
+    assert results[5:] == [None, None, None]
+    assert {"value": "erro"} in discarded
+
+
+def test_pool_explains_a_child_that_dies():
+    results = pool([1, "morre"], name="teste")
+    assert results[0][0] == 2
+    assert "O processo de teste encerrou sem resposta (código 5)" in str(results[1])
+
+
+def test_pool_cancel_leaves_no_process_and_no_thread():
+    cancel, discarded = threading.Event(), []
+    threads = set(threading.enumerate())
+    timer = threading.Timer(1.5, cancel.set)
+    timer.start()
+    started = time.perf_counter()
+    with pytest.raises(ProcessCancelled, match="^O processo de teste foi cancelado.$"):
+        pool(["dorme"] * 4, cancel=cancel, discard=discarded.append, name="teste")
+    timer.join()
+    assert time.perf_counter() - started < 15
+    assert not multiprocessing.active_children()
+    assert set(threading.enumerate()) == threads
+    assert len(discarded) == 3  # as três que estavam em andamento
+
+
+def test_pool_already_cancelled_starts_nothing(monkeypatch):
+    cancel = threading.Event()
+    cancel.set()
+    monkeypatch.setattr(processes, "_start", lambda *args: pytest.fail("abriu um processo"))
+    with pytest.raises(ProcessCancelled):
+        pool([1, 2], cancel=cancel)

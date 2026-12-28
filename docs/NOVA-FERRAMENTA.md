@@ -346,7 +346,7 @@ def receive_file(self, offer: FileOffer) -> None:
 | `data` | `DataStore`, `MemoryData` e `JsonData`: dados salvos |
 | `service` | `ToolService`: serviço em segundo plano |
 | `events` | `Event`: observador sem Qt, para o serviço avisar a tela |
-| `processes` | `run_process`: trabalho pesado em outro processo, com mensagens e cancelamento |
+| `processes` | `run_process`: trabalho pesado em outro processo, com mensagens e cancelamento; `run_pool`: várias tarefas ao mesmo tempo, cada uma num processo, com teto de memória |
 | `net` | `fetch` e `parse_url`: página informada pelo usuário, só de endereço público |
 | `prompts` | `Isolation`, `as_text` e `as_texts`: texto não confiável e resposta da IA |
 | `chunks` | `split_text`: divide sem perder nada e sem cortar bloco de código |
