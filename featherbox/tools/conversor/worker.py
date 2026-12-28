@@ -10,22 +10,52 @@ from typing import Any
 def run(queue: Any, task: dict[str, Any]) -> None:
     # No terminal, o Ctrl+C chega também aqui; quem encerra este processo é o que o abriu.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    queue.put(_attempt(task))
+
+
+def serve(connection: Any) -> None:
+    """Converte uma imagem por pedido, até o canal fechar (``pool.convert_all`` é quem pede).
+
+    Antes de decodificar, diz quanta memória a imagem deve pedir (só o cabeçalho é lido) e espera
+    a vez: o teto de memória do lote é de quem abriu este processo.
+    """
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
-        queue.put(("done", convert(task)))
+        while (task := connection.recv()) is not None:
+            connection.send(("size", _memory(task)))
+            if connection.recv() != "go":
+                return
+            connection.send(_attempt(task))
+    except (EOFError, OSError):  # o canal fechou: o lote acabou ou foi cancelado
+        return
+    finally:
+        connection.close()
+
+
+def _memory(task: dict[str, Any]) -> int:
+    try:
+        from . import images
+
+        return images.memory_estimate(Path(task["sources"][0]), task["target"], task["max_side"])
+    except Exception:  # ilegível: quem explica o motivo é a conversão
+        return 0
+
+
+def _attempt(task: dict[str, Any]) -> tuple[str, str]:
+    """("done", caminho) ou ("error", texto): o processo precisa sempre explicar por que parou."""
+    try:
+        return "done", convert(task)
     except MemoryError:
-        queue.put(("error", "Memória insuficiente para este arquivo."))
-    except Exception as error:  # o processo precisa sempre explicar por que parou
+        return "error", "Memória insuficiente para este arquivo."
+    except Exception as error:
         from .formats import ConversionError
 
         if isinstance(error, ConversionError):
-            queue.put(("error", str(error)))
-        else:
-            queue.put(
-                (
-                    "error",
-                    f"Não foi possível converter ({type(error).__name__}): {str(error)[:200]}",
-                )
-            )
+            return "error", str(error)
+        return (
+            "error",
+            f"Não foi possível converter ({type(error).__name__}): {str(error)[:200]}",
+        )
 
 
 def convert(task: dict[str, Any]) -> str:

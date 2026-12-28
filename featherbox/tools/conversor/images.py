@@ -20,6 +20,11 @@ _A4_LONG_INCHES = 11.69
 MAX_PDF_PAGES = 500
 MAX_ANIMATION_PIXELS = 1_000_000_000  # soma dos quadros já reduzidos: cerca de 4 GB na memória
 _FORMATS = (*FORMATS, "ICO")
+# Estimativa de memória de uma conversão (``memory_estimate``). Medido com 24 megapixels: 17 bytes
+# por pixel para WebP, 29 para ICO (o pior caso), mais o que o processo ocupa antes de abrir nada.
+_PROCESS_BYTES = 48 * 2**20
+_STILL_BYTES = 28
+_FRAME_BYTES = 4  # cada quadro de animação fica guardado em RGBA
 
 
 def _open(path: Path) -> Image.Image:
@@ -34,6 +39,26 @@ def _open(path: Path) -> Image.Image:
             "Use PNG, JPEG, WebP, BMP, GIF, TIFF ou ICO."
         ) from error
     return image
+
+
+def memory_estimate(source: Path, target: str, max_side: int = 0) -> int:
+    """Bytes que ``convert`` deve pedir para esta imagem. Lê só o cabeçalho: nada é decodificado.
+
+    Conta os quadros de uma animação, até o limite que ``_save_animation`` aceita. Arquivo ilegível
+    ou grande demais custa só o processo: quem recusa, com o motivo, é ``convert``.
+    """
+    try:
+        with Image.open(source, formats=_FORMATS) as image:
+            width, height = image.size
+            frames = getattr(image, "n_frames", 1)
+    except Exception:
+        return _PROCESS_BYTES
+    needed = width * height * _STILL_BYTES
+    if frames > 1 and target in ("gif", "webp"):
+        scale = min(1, max_side / max(width, height)) if max_side else 1
+        kept = min(int(width * height * scale**2 * frames), MAX_ANIMATION_PIXELS)
+        needed += kept * _FRAME_BYTES
+    return _PROCESS_BYTES + needed
 
 
 def _shrink(image: Image.Image, max_side: int) -> Image.Image:

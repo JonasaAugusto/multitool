@@ -12,7 +12,7 @@ from pathlib import Path
 
 from featherbox_kit.processes import ProcessCancelled, ProcessError, run_process
 
-from . import formats, media, worker
+from . import formats, media, pool, worker
 from .formats import ConversionError
 from .media import Cancelled
 
@@ -96,7 +96,11 @@ def run(
     status: Status | None = None,
     ffmpeg: str | None = None,
 ) -> Outcome:
-    """Gera o resultado dentro de workdir. Bloqueia: chame fora da thread da interface."""
+    """Gera o resultado dentro de workdir. Bloqueia: chame fora da thread da interface.
+
+    Duas ou mais imagens são convertidas ao mesmo tempo (``pool.convert_all``), com o mesmo
+    resultado, na mesma ordem, de uma por vez.
+    """
     validate(job)
     cancel = cancel or threading.Event()
     status = status or Status()
@@ -119,16 +123,31 @@ def run(
     results: list[tuple[Path, str]] = []
     notes: list[str] = []
     count = len(job.sources)
+    together = _together(job)
+    converted: dict[int, str | ConversionError | None] = {}
+    finished = 0  # a fração só cresce, mesmo com as imagens adiantadas
     for index, source in enumerate(job.sources):
         if cancel.is_set():
             raise Cancelled("Conversão cancelada.")
-        status.stage = f"{source.name} ({index + 1} de {count})" if count > 1 else source.name
+        if index in together:
+            if not converted:
+                converted = _all_together(job, together, workdir, cancel, status, finished)
+                finished += len(together)
+            outcome = converted[index]
+            if not isinstance(outcome, str):  # o primeiro erro, na ordem, como numa por vez
+                raise outcome or ConversionError("A conversão foi interrompida.")
+            path = Path(outcome)
+            name = _name(job, source, path)
+        else:
+            status.stage = f"{source.name} ({index + 1} de {count})" if count > 1 else source.name
 
-        def progress(fraction: float, position: int = index) -> None:
-            status.fraction = (position + fraction) / count
+            def progress(fraction: float, base: int = finished) -> None:
+                status.fraction = (base + fraction) / count
 
-        progress(0.0)
-        path, name = _one(job, source, _folder(workdir, index), cancel, progress, ffmpeg)
+            progress(0.0)
+            path, name = _one(job, source, _folder(workdir, index), cancel, progress, ffmpeg)
+            progress(1.0)
+            finished += 1
         if job.mode == "compactar":
             size, original = path.stat().st_size, source.stat().st_size
             if count == 1:
@@ -137,7 +156,6 @@ def run(
                 notes.append(f"{source.name} já estava compacto: mantido como era.")
                 path, name = source, source.name
         results.append((path, name))
-        progress(1.0)
 
     if count == 1:
         path, name = results[0]
@@ -151,6 +169,43 @@ def run(
     make_zip(results, package)
     label = "compactados" if job.mode == "compactar" else "convertidos"
     return Outcome(package, f"{label}-{count}-arquivos.zip", before, package.stat().st_size, notes)
+
+
+def _together(job: Job) -> tuple[int, ...]:
+    """Posições das imagens que podem andar ao mesmo tempo: duas ou mais, cada uma com a sua saída.
+
+    Áudio e vídeo ficam um por vez (o ffmpeg já usa todos os núcleos), e documentos também.
+    """
+    positions = tuple(
+        index
+        for index, source in enumerate(job.sources)
+        if formats.category_of(formats.extension(source)) == formats.IMAGE
+        and job.target != "zip"
+        and not _is_copy(job, formats.extension(source))
+    )
+    return positions if len(positions) > 1 else ()
+
+
+def _all_together(
+    job: Job,
+    positions: tuple[int, ...],
+    workdir: Path,
+    cancel: threading.Event,
+    status: Status,
+    finished: int,
+) -> dict[int, str | ConversionError | None]:
+    count = len(job.sources)
+
+    def done(ready: int) -> None:
+        status.stage = f"Imagens: {ready} de {len(positions)} prontas"
+        status.fraction = (finished + ready) / count
+
+    done(0)
+    tasks = [
+        _task(job, (job.sources[index],), _folder(workdir, index) / f"saida.{job.target}")
+        for index in positions
+    ]
+    return dict(zip(positions, pool.convert_all(tasks, cancel=cancel, done=done), strict=True))
 
 
 def _folder(workdir: Path, index: int) -> Path:
@@ -180,12 +235,16 @@ def _one(job: Job, source: Path, folder: Path, cancel, progress, ffmpeg) -> tupl
         path = destination
     else:
         path = _python(job, (source,), destination, cancel)
+    return path, _name(job, source, path)
+
+
+def _name(job: Job, source: Path, path: Path) -> str:
     suffix = "-compactado" if job.mode == "compactar" else ""
-    return path, f"{source.stem}{suffix}{path.suffix}"
+    return f"{source.stem}{suffix}{path.suffix}"
 
 
-def _python(job: Job, sources, destination: Path, cancel: threading.Event) -> Path:
-    task = {
+def _task(job: Job, sources, destination: Path) -> dict[str, object]:
+    return {
         "sources": [str(s) for s in sources],
         "destination": str(destination),
         "target": job.target,
@@ -193,6 +252,10 @@ def _python(job: Job, sources, destination: Path, cancel: threading.Event) -> Pa
         "quality": job.quality,
         "max_side": job.max_side,
     }
+
+
+def _python(job: Job, sources, destination: Path, cancel: threading.Event) -> Path:
+    task = _task(job, sources, destination)
     try:
         return Path(run_process(worker.run, task, cancel=cancel, name="conversão"))
     except ProcessCancelled:
