@@ -117,6 +117,44 @@ def test_broken_tool_shows_error_page(window, services, monkeypatch):
     assert "tool:qr_code" not in window.pages
 
 
+def test_a_page_changes_parent_once_when_it_opens(window):
+    """Cada troca de pai faz o Qt refazer o estilo de todas as peças da tela."""
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtWidgets import QWidget
+
+    class Counter(QObject):
+        changes = 0
+
+        def eventFilter(self, watched, event):
+            if event.type() == QEvent.Type.ParentChange:
+                self.changes += 1
+            return False
+
+    counter = Counter()
+
+    def create():
+        page = QWidget()
+        page.installEventFilter(counter)
+        return page
+
+    before = window.stack.count()
+    page = window._show("teste", create)
+    assert counter.changes == 1
+    assert window.stack.count() == before + 1
+    assert window.stack.currentWidget() is window.pages["teste"]
+    assert window.pages["teste"].widget() is page and page.window() is window
+
+
+def test_a_page_that_fails_to_build_leaves_nothing_in_the_window(window):
+    def broken():
+        raise RuntimeError("quebrou")
+
+    before = window.stack.count()
+    with pytest.raises(RuntimeError):
+        window._show("teste", broken)
+    assert window.stack.count() == before and "teste" not in window.pages
+
+
 def test_trash_page_actions(window, services, tmp_path, monkeypatch):
     first = services.trash.create("qr_code", "a.txt", b"conteudo")
     second = services.trash.create("qr_code", "b.txt", b"x")

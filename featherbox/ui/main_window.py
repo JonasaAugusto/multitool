@@ -33,11 +33,10 @@ if TYPE_CHECKING:
 _SESSION = "session_active"
 
 
-def _scrollable(widget: QWidget) -> QScrollArea:
+def _scroll_area() -> QScrollArea:
     area = QScrollArea()
     area.setWidgetResizable(True)
     area.setFrameShape(QFrame.Shape.NoFrame)
-    area.setWidget(widget)
     return area
 
 
@@ -118,9 +117,13 @@ class MainWindow(QMainWindow):
 
     def _show(self, key: str, factory) -> QWidget:
         if key not in self.pages:
-            area = _scrollable(factory())
-            self.pages[key] = area
+            page = factory()  # pode falhar: nada entra na janela antes de a tela existir
+            # A área entra na janela vazia e só depois recebe a tela. Na ordem contrária, a tela
+            # inteira trocava de pai duas vezes, e o Qt refaz o estilo de cada peça a cada troca.
+            area = _scroll_area()
             self.stack.addWidget(area)
+            area.setWidget(page)
+            self.pages[key] = area
         area = self.pages[key]
         self.stack.setCurrentWidget(area)
         self.sidebar.set_current(key)
@@ -232,8 +235,9 @@ class MainWindow(QMainWindow):
         message.show_message(text, "error")
         layout.addWidget(message)
         layout.addWidget(EmptyState("tool", "Ferramenta indisponível"), 1)
-        area = _scrollable(page)
+        area = _scroll_area()
         self.stack.addWidget(area)
+        area.setWidget(page)
         self.stack.setCurrentWidget(area)
         self.sidebar.set_current(f"tool:{tool_id}")
         return page
