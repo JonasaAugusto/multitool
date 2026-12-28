@@ -10,6 +10,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from featherbox_kit import h264
 from featherbox_kit.processes import ProcessCancelled, ProcessError, run_process
 
 from . import formats, media, pool, worker
@@ -25,6 +26,7 @@ class Job:
     quality: str = "media"
     max_side: int = 0  # 0 = manter a resolução
     merge: bool = True  # várias imagens para PDF: um arquivo só
+    gpu: bool = False  # vídeo em H.264 na placa de vídeo, se ela passar no teste
 
 
 @dataclass
@@ -59,6 +61,11 @@ def needs_ffmpeg(job: Job) -> bool:
         and not _is_copy(job, formats.extension(s))
         for s in job.sources
     )
+
+
+def encodes_h264(job: Job) -> bool:
+    """Se algum arquivo vira vídeo H.264, o único caso em que a placa de vídeo pode ajudar."""
+    return job.target in media.H264_TARGETS and needs_ffmpeg(job)
 
 
 def _is_copy(job: Job, ext: str) -> bool:
@@ -99,7 +106,9 @@ def run(
     """Gera o resultado dentro de workdir. Bloqueia: chame fora da thread da interface.
 
     Duas ou mais imagens são convertidas ao mesmo tempo (``pool.convert_all``), com o mesmo
-    resultado, na mesma ordem, de uma por vez.
+    resultado, na mesma ordem, de uma por vez. Com ``job.gpu``, o vídeo em H.264 é codificado na
+    placa de vídeo; se ela não passar no teste ou falhar, é feito no processador, como sem a
+    opção, e ``notes`` avisa.
     """
     validate(job)
     cancel = cancel or threading.Event()
@@ -110,6 +119,12 @@ def run(
             raise ConversionError(
                 f"Áudio e vídeo precisam do ffmpeg. Instale com: {media.INSTALL_FFMPEG}"
             )
+    encoder, unavailable = "", ()
+    if job.gpu and encodes_h264(job):
+        status.stage = "Conferindo a placa de vídeo…"
+        encoder, unavailable = h264.choose(ffmpeg, True, cancel)
+    elif job.gpu:
+        unavailable = ("A placa de vídeo só é usada em vídeo MP4, MKV ou MOV: não fez diferença.",)
     before = sum(s.stat().st_size for s in job.sources)
     if merges(job) or (job.target == "zip" and len(job.sources) > 1):
         status.stage = "Gerando o arquivo único…"
@@ -121,7 +136,7 @@ def run(
         return Outcome(path, f"{stem}{path.suffix}", before, after)
 
     results: list[tuple[Path, str]] = []
-    notes: list[str] = []
+    notes: list[str] = list(unavailable)
     count = len(job.sources)
     together = _together(job)
     converted: dict[int, str | ConversionError | None] = {}
@@ -129,6 +144,7 @@ def run(
     for index, source in enumerate(job.sources):
         if cancel.is_set():
             raise Cancelled("Conversão cancelada.")
+        fallen: tuple[str, ...] = ()
         if index in together:
             if not converted:
                 converted = _all_together(job, together, workdir, cancel, status, finished)
@@ -145,13 +161,16 @@ def run(
                 status.fraction = (base + fraction) / count
 
             progress(0.0)
-            path, name = _one(job, source, _folder(workdir, index), cancel, progress, ffmpeg)
+            path, name, fallen = _one(
+                job, source, _folder(workdir, index), cancel, progress, ffmpeg, encoder
+            )
+            notes += [f"{source.name}: {note}" if count > 1 else note for note in fallen]
             progress(1.0)
             finished += 1
         if job.mode == "compactar":
             size, original = path.stat().st_size, source.stat().st_size
             if count == 1:
-                _check_gain(job, original, size)
+                _check_gain(job, original, size, bool(encoder) and not fallen)
             elif size >= original:
                 notes.append(f"{source.name} já estava compacto: mantido como era.")
                 path, name = source, source.name
@@ -214,28 +233,44 @@ def _folder(workdir: Path, index: int) -> Path:
     return folder
 
 
-def _check_gain(job: Job, before: int, after: int) -> None:
+def _check_gain(job: Job, before: int, after: int, on_gpu: bool = False) -> None:
     if job.mode == "compactar" and after >= before:
+        hint = "Tente uma qualidade menor ou outro formato."
+        if on_gpu:
+            hint = "Tente sem a placa de vídeo, que gera arquivos maiores, ou uma qualidade menor."
         raise ConversionError(
             f"Não houve ganho: o resultado teria {human(after)} e o original tem "
-            f"{human(before)}. Tente uma qualidade menor ou outro formato."
+            f"{human(before)}. {hint}"
         )
 
 
-def _one(job: Job, source: Path, folder: Path, cancel, progress, ffmpeg) -> tuple[Path, str]:
+def _one(
+    job: Job, source: Path, folder: Path, cancel, progress, ffmpeg, encoder: str = ""
+) -> tuple[Path, str, tuple[str, ...]]:
+    """Caminho, nome e o aviso de que a placa de vídeo falhou e o vídeo foi refeito."""
     ext = formats.extension(source)
     if _is_copy(job, ext):
-        return source, source.name
+        return source, source.name, ()
     # Nome fixo na pasta de trabalho: o do usuário só é aplicado no fim.
     destination = folder / f"saida.{job.target}"
+    fallen: tuple[str, ...] = ()
     if formats.engine_for(ext, job.target) == "ffmpeg":
-        media.run(
-            ffmpeg, source, destination, job.target, job.quality, job.max_side, cancel, progress
+
+        def convert(chosen: str) -> None:
+            args = (ffmpeg, source, destination, job.target, job.quality, job.max_side)
+            media.run(*args, cancel, progress, chosen)
+
+        on_gpu = encoder if job.target in media.H264_TARGETS else ""
+        _, fallen = h264.with_fallback(
+            convert,
+            on_gpu,
+            errors=(ConversionError,),
+            cancelled=(Cancelled,),
         )
         path = destination
     else:
         path = _python(job, (source,), destination, cancel)
-    return path, _name(job, source, path)
+    return path, _name(job, source, path), fallen
 
 
 def _name(job: Job, source: Path, path: Path) -> str:

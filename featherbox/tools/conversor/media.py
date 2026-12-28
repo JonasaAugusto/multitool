@@ -7,6 +7,7 @@ import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from featherbox_kit.h264 import hardware_arguments
 from featherbox_kit.media import input_arguments
 from featherbox_kit.programs import (
     ProgramCancelled,
@@ -29,6 +30,7 @@ _AUDIO_BITRATE = {
 }
 _VORBIS_QUALITY = ("6", "4", "1")
 _H264_CRF = ("20", "26", "31")
+H264_TARGETS = ("mp4", "mkv", "mov")  # os que saem em H.264, e podem ser feitos na placa de vídeo
 _VP9_CRF = ("30", "36", "43")
 _MPEG4_Q = ("3", "6", "10")
 _VIDEO_AUDIO = ("192k", "128k", "96k")
@@ -75,7 +77,8 @@ def _scale(max_side: int) -> str:
     return "scale=trunc(iw/2)*2:trunc(ih/2)*2"
 
 
-def output_arguments(target: str, quality: str, max_side: int = 0) -> list[str]:
+def output_arguments(target: str, quality: str, max_side: int = 0, encoder: str = "") -> list[str]:
+    """``encoder`` é o codificador da placa de vídeo (de ``h264.choose``); vazio, o libx264."""
     level = _LEVELS[quality]
     if target in AUDIO_OUT:
         args = ["-map", "0:a:0", "-vn", "-sn"]
@@ -119,16 +122,14 @@ def output_arguments(target: str, quality: str, max_side: int = 0) -> list[str]:
         ]
     if target == "avi":
         return [*base, "-c:v", "mpeg4", "-q:v", _MPEG4_Q[level], "-c:a", "libmp3lame", "-b:a", rate]
-    if target in ("mp4", "mkv", "mov"):
+    if target in H264_TARGETS:
         extra = ["-movflags", "+faststart"] if target != "mkv" else []
+        video = ["-c:v", "libx264", "-preset", "medium", "-crf", _H264_CRF[level]]
+        if encoder:
+            video = hardware_arguments(encoder, int(_H264_CRF[level]))
         return [
             *base,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "medium",
-            "-crf",
-            _H264_CRF[level],
+            *video,
             "-pix_fmt",
             "yuv420p",
             "-c:a",
@@ -141,7 +142,13 @@ def output_arguments(target: str, quality: str, max_side: int = 0) -> list[str]:
 
 
 def command(
-    ffmpeg: str, source: Path, destination: Path, target: str, quality: str, max_side: int = 0
+    ffmpeg: str,
+    source: Path,
+    destination: Path,
+    target: str,
+    quality: str,
+    max_side: int = 0,
+    encoder: str = "",
 ) -> list[str]:
     return [
         ffmpeg,
@@ -152,7 +159,7 @@ def command(
         "-nostats",
         "-y",
         *input_arguments(source),
-        *output_arguments(target, quality, max_side),
+        *output_arguments(target, quality, max_side, encoder),
         "-progress",
         "pipe:2",
         str(destination),
@@ -191,9 +198,13 @@ def run(
     max_side: int,
     cancel: threading.Event,
     on_progress: Callable[[float], None],
+    encoder: str = "",
 ) -> None:
-    """Converte num processo do ffmpeg, acompanhando o andamento. Bloqueia."""
-    args = command(ffmpeg, source, destination, target, quality, max_side)
+    """Converte num processo do ffmpeg, acompanhando o andamento. Bloqueia.
+
+    Um destino que já existe é substituído. Em erro, o que foi gravado pode não prestar.
+    """
+    args = command(ffmpeg, source, destination, target, quality, max_side, encoder)
     total = duration(ffmpeg, source, cancel)
 
     def follow(line: str) -> None:

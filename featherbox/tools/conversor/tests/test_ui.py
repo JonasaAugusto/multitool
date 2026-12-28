@@ -127,3 +127,63 @@ def test_page_converts_and_saves_outside_the_app(qtbot, tmp_path, loop, name, ta
     assert saved.stat().st_size > 0 and source.is_file()
     page.shutdown()
     context.close()
+
+
+def test_video_card_option_is_off_and_only_for_h264(qtbot, tool_context, tmp_path, monkeypatch):
+    from featherbox_kit import h264
+    from featherbox_kit.qt import hardware_option
+
+    monkeypatch.setattr(hardware_option, "find_program", lambda name: "C:/ffmpeg.exe")
+    monkeypatch.setattr(h264, "detect", lambda ffmpeg: h264.Hardware("h264_nvenc", "NVIDIA"))
+    monkeypatch.setattr("featherbox.tools.conversor.media.find_program", lambda name: "ffmpeg")
+    _, page = make_page(qtbot, tool_context)
+    video = tmp_path / "aula.mkv"
+    video.write_bytes(b"x")
+    assert page.gpu.isHidden()  # sem arquivo, não há o que oferecer
+    page.set_sources([video])
+    page.target.setCurrentIndex(page.target.findData("mp4"))
+    page._target_chosen(0)
+    assert not page.gpu.isHidden() and not page.gpu.box.isEnabled()  # ainda não testada
+    assert not page.gpu.box.isChecked() and page._job().gpu is False
+
+    async def wait():
+        page._refresh()  # com a janela em execução, o teste da placa começa
+        while not page.gpu.box.isEnabled():
+            await asyncio.sleep(0.01)
+
+    asyncio.run(asyncio.wait_for(wait(), 10))
+    assert not page.gpu.box.isChecked() and page._job().gpu is False  # só muda pela pessoa
+    assert "arquivo costuma sair maior" in page.gpu.note.text()
+    page.gpu.box.setChecked(True)
+    assert page._job().gpu is True
+    page.target.setCurrentIndex(page.target.findData("webm"))
+    page._target_chosen(0)
+    assert page.gpu.isHidden() and page._job().gpu is False  # VP9 não usa a placa
+    page.set_sources([image(tmp_path / "a.png")])
+    assert page.gpu.isHidden() and page._job().gpu is False
+
+
+def test_video_card_option_explains_when_there_is_no_card(
+    qtbot, tool_context, tmp_path, monkeypatch
+):
+    from featherbox_kit import h264
+    from featherbox_kit.qt import hardware_option
+
+    monkeypatch.setattr(hardware_option, "find_program", lambda name: "C:/ffmpeg.exe")
+    monkeypatch.setattr(h264, "detect", lambda ffmpeg: h264.Hardware())
+    monkeypatch.setattr("featherbox.tools.conversor.media.find_program", lambda name: "ffmpeg")
+    _, page = make_page(qtbot, tool_context)
+    video = tmp_path / "aula.mkv"
+    video.write_bytes(b"x")
+    page.apply_params({"destino": "mp4"})
+
+    async def wait():
+        page.set_sources([video])
+        while page.gpu.note.text() == h264.CHECKING:
+            await asyncio.sleep(0.01)
+
+    asyncio.run(asyncio.wait_for(wait(), 10))
+    assert not page.gpu.isHidden() and not page.gpu.box.isEnabled()
+    assert page.gpu.note.text() == h264.NO_HARDWARE
+    page.gpu.box.setChecked(True)
+    assert page._job().gpu is False

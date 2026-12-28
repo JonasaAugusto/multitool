@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import multiprocessing
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QProgressBar
 
+from featherbox_kit.qt.hardware_option import HardwareOption
 from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
@@ -94,6 +96,8 @@ class ConverterPage(ToolPage):
         form.addRow("Qualidade", self.quality)
         form.addRow("Resolução máxima (lado maior)", self.side)
         form.addRow("", self.merge)
+        self.gpu = HardwareOption(ctx)
+        form.addRow("", self.gpu)
         options.body.addLayout(form)
         self.mode.currentIndexChanged.connect(lambda _: self._refresh())
         self.target.activated.connect(self._target_chosen)
@@ -227,6 +231,10 @@ class ConverterPage(ToolPage):
         self.hint.setVisible(bool(hints))
         self.run_button.setText("Compactar" if mode == "compactar" else "Converter")
         self.merge.setVisible(bool(job) and logic.merges(self._job(merge=True)))
+        on_gpu = bool(job) and logic.encodes_h264(job)
+        self.gpu.setVisible(on_gpu)
+        if on_gpu:
+            self.gpu.check()
         self._update_buttons()
 
     def _describe_files(self) -> None:
@@ -245,7 +253,7 @@ class ConverterPage(ToolPage):
         target = self.target.currentData()
         if not self.sources or not target:
             return None
-        return logic.Job(
+        job = logic.Job(
             tuple(self.sources),
             target,
             mode=self.mode.currentData(),
@@ -253,6 +261,8 @@ class ConverterPage(ToolPage):
             max_side=self.side.currentData(),
             merge=self.merge.isChecked() if merge is None else merge,
         )
+        # A placa de vídeo só entra se a pessoa marcou, o teste passou e há vídeo em H.264.
+        return replace(job, gpu=self.gpu.chosen() and logic.encodes_h264(job))
 
     def _busy(self) -> bool:
         return self.task is not None and not self.task.done()
@@ -264,6 +274,7 @@ class ConverterPage(ToolPage):
         self.clear_button.setEnabled(bool(self.sources) and not busy)
         for widget in (self.drop, self.mode, self.target, self.quality, self.side, self.merge):
             widget.setEnabled(not busy)
+        self.gpu.allow(not busy)
 
     # -- execução -------------------------------------------------------------
     def start(self) -> None:

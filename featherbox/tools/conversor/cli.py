@@ -43,6 +43,13 @@ def _parser() -> argparse.ArgumentParser:
         help="reduz imagem e vídeo até este lado maior (padrão: manter)",
     )
     parser.add_argument(
+        "--placa-de-video",
+        action="store_true",
+        help="codifica o vídeo MP4, MKV ou MOV na placa de vídeo, se ela passar num teste: mais "
+        "rápido, mas o arquivo costuma sair maior; se ela falhar, o vídeo é refeito no "
+        "processador (padrão: processador)",
+    )
+    parser.add_argument(
         "--separar",
         action="store_true",
         help="várias imagens para PDF: um PDF por imagem, num ZIP, em vez de um só",
@@ -76,6 +83,7 @@ def _job(args: argparse.Namespace) -> logic.Job:
         quality=args.qualidade,
         max_side=args.lado_maximo,
         merge=not args.separar,
+        gpu=args.placa_de_video,
     )
 
 
