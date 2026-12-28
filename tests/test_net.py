@@ -290,3 +290,24 @@ def test_create_services_still_warms_up_by_default(tmp_path, monkeypatch):
     services = core_context.create_services(tmp_path, protector=FakeProtector(), env=make_env())
     services.shutdown()
     assert calls == ["certificados"]
+
+
+def test_unreadable_env_file_stops_an_eager_opening_but_not_the_window(tmp_path, monkeypatch):
+    """Antes a leitura vinha antes da janela e o app nem abria; adiada, ela não pode travar tudo."""
+    from conftest import FakeProtector
+    from featherbox.core import context as core_context
+    from featherbox.core import net
+
+    monkeypatch.setattr(net, "use_system_certificates", lambda: None)
+    monkeypatch.setattr("featherbox.core.env.install_dir", lambda: tmp_path / "programa")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    tmp_path.joinpath(".env").write_bytes(b"DEEPSEEK_API_KEY=\xff\xfe\x00abc\n")
+    with pytest.raises(UnicodeDecodeError):
+        core_context.create_services(tmp_path, protector=FakeProtector())
+    services = core_context.create_services(tmp_path, protector=FakeProtector(), warm=False)
+    try:
+        services.warm_up()
+        assert services.env.deepseek_api_key.get_secret_value() == ""
+        assert services.resolve("deepseek_api_key") == ("", "")
+    finally:
+        services.shutdown()

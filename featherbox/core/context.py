@@ -258,6 +258,7 @@ class AppServices:
         self.paths = paths
         self._env = env  # None: lido dos arquivos .env em warm_up()
         self._warm = False
+        self.tolerant_env = False  # com a janela já aberta, um .env ilegível é só ignorado
         self.cipher = cipher
         self.db = db
         self.registry = registry
@@ -290,9 +291,16 @@ class AppServices:
 
         use_system_certificates()
         if self._env is None:
-            from featherbox.core.env import load_env
+            from featherbox.core.env import EnvConfig, load_env
 
-            self._env = load_env(self.paths)
+            try:
+                self._env = load_env(self.paths)
+            except Exception as error:
+                if not self.tolerant_env:
+                    raise
+                # Só o tipo: a mensagem pode trazer um pedaço do arquivo.
+                logger.warning("Arquivo .env ilegível, ignorado ({})", type(error).__name__)
+                self._env = EnvConfig(_env_file=None)
         self._warm = True
 
     @cached_property
@@ -528,6 +536,7 @@ def create_services(
             credentials,
             (paths.root / ".env", install_dir() / ".env") if env is None else (),
         )
+        services.tolerant_env = not warm
         if warm:
             services.warm_up()
         return services
