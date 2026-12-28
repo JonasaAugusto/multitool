@@ -24,10 +24,8 @@ from featherbox.core.crypto import (
     load_or_create_data_key,
 )
 from featherbox.core.db import Database
-from featherbox.core.env import EnvConfig, load_env
 from featherbox.core.events import Event
 from featherbox.core.manifest import ToolManifest
-from featherbox.core.net import use_system_certificates
 from featherbox.core.paths import AppPaths, default_data_dir, install_dir
 from featherbox.core.registry import ToolRegistry
 from featherbox.core.settings import AppSettings, SettingsService
@@ -38,6 +36,7 @@ from featherbox_kit.files import saving_to
 from featherbox_kit.handoff import FileOffer, HandoffError
 
 if TYPE_CHECKING:
+    from featherbox.core.env import EnvConfig
     from featherbox.core.smart_search import SmartSearch
     from featherbox.services.deepseek import DeepSeekClient
     from featherbox_kit.ai import AIClient
@@ -249,7 +248,7 @@ class AppServices:
     def __init__(
         self,
         paths: AppPaths,
-        env: EnvConfig,
+        env: EnvConfig | None,
         cipher: Cipher,
         db: Database,
         registry: ToolRegistry,
@@ -257,7 +256,8 @@ class AppServices:
         env_files: Sequence[Path] = (),
     ) -> None:
         self.paths = paths
-        self.env = env
+        self._env = env  # None: lido dos arquivos .env em warm_up()
+        self._warm = False
         self.cipher = cipher
         self.db = db
         self.registry = registry
@@ -271,6 +271,29 @@ class AppServices:
         self._tasks: set[asyncio.Task] = set()
         self._deliver: Callable[[str, FileOffer], None] | None = None
         self.settings.changed.subscribe(self._on_settings_changed)
+
+    @property
+    def env(self) -> EnvConfig:
+        self.warm_up()
+        return self._env
+
+    def warm_up(self) -> None:
+        """Certificados do sistema e variáveis do .env: o que a rede e as chaves precisam.
+
+        ``create_services`` já chama. O app abre com ``warm=False`` e chama logo depois de mostrar
+        a janela: as duas bibliotecas que isto carrega custavam cerca de 0,1 s da abertura. Quem
+        chegar antes (uma ferramenta, uma tarefa, uma chave) passa por aqui também.
+        """
+        if self._warm:
+            return
+        from featherbox.core.net import use_system_certificates
+
+        use_system_certificates()
+        if self._env is None:
+            from featherbox.core.env import load_env
+
+            self._env = load_env(self.paths)
+        self._warm = True
 
     @cached_property
     def deepseek(self) -> DeepSeekClient:
@@ -315,12 +338,14 @@ class AppServices:
         return SmartSearch(self.db, self.cipher, self.registry, self.paths.models)
 
     def tool_context(self, tool_id: str) -> ToolContext:
+        self.warm_up()
         if tool_id not in self._contexts:
             self._contexts[tool_id] = ToolContext(self, self.registry.get(tool_id))
         return self._contexts[tool_id]
 
     def page_context(self, tool_id: str) -> ToolContext:
         """Contexto só de uma tela: ``release()`` não afeta o serviço nem outras telas."""
+        self.warm_up()
         return ToolContext(self, self.registry.get(tool_id))
 
     def service(self, tool_id: str) -> ToolService | None:
@@ -362,6 +387,7 @@ class AppServices:
         on_done: Callable[[Any], None] | None = None,
         on_error: Callable[[Exception], None] | None = None,
     ) -> asyncio.Task:
+        self.warm_up()
         task = asyncio.get_event_loop().create_task(coroutine)
         self._tasks.add(task)
 
@@ -474,8 +500,9 @@ def create_services(
     protector: KeyProtector | None = None,
     env: EnvConfig | None = None,
     registry: ToolRegistry | None = None,
+    warm: bool = True,
 ) -> AppServices:
-    use_system_certificates()
+    """Abre os dados. Com ``warm=False``, quem chama garante ``warm_up()`` antes de usar a rede."""
     paths = AppPaths(Path(data_dir) if data_dir else default_data_dir()).ensure()
     has_data = paths.database.exists() or paths.credentials.exists()
     if has_data and not paths.key_file.exists():
@@ -492,15 +519,18 @@ def create_services(
         db = Database(paths.database, extensions_dir=paths.extensions)
         _check_key(db, cipher, opens_credentials)
         _migrate_secrets(db, cipher, credentials)
-        return AppServices(
+        services = AppServices(
             paths,
-            env if env is not None else load_env(paths),
+            env,
             cipher,
             db,
             registry or ToolRegistry(),
             credentials,
             (paths.root / ".env", install_dir() / ".env") if env is None else (),
         )
+        if warm:
+            services.warm_up()
+        return services
     except BaseException:
         credentials.close()
         if db is not None:

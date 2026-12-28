@@ -10,8 +10,6 @@ from __future__ import annotations
 import ssl
 import sys
 
-import truststore
-
 
 def use_system_certificates() -> None:
     """Faz todo contexto TLS criado a partir daqui verificar pelo sistema. Idempotente.
@@ -19,6 +17,8 @@ def use_system_certificates() -> None:
     Vale para o núcleo, as ferramentas e as bibliotecas de terceiros do processo. Serve só ao
     lado cliente: o app não abre servidores TLS.
     """
+    import truststore  # só aqui: carregá-lo custa cerca de 50 ms, e a abertura não usa a rede
+
     if ssl.SSLContext is truststore.SSLContext:
         return
     if "urllib3" in sys.modules or "requests" in sys.modules:

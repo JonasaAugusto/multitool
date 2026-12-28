@@ -512,7 +512,7 @@ def test_only_the_installed_app_with_keys_looks_for_updates(
     monkeypatch, tmp_path, services, installed, keys, loop
 ):
     """main monta o atualizador; o resto do app não sabe se foi instalado."""
-    attached, removed, later = [], [], []
+    attached, removed, later, soon = [], [], [], []
 
     class FakeLoop:
         def __init__(self, app):
@@ -526,6 +526,9 @@ def test_only_the_installed_app_with_keys_looks_for_updates(
 
         def call_later(self, seconds, *args):
             later.append((seconds, args))
+
+        def call_soon(self, work):
+            soon.append(work)
 
         call_soon_threadsafe = staticmethod(lambda *args: None)
 
@@ -552,7 +555,10 @@ def test_only_the_installed_app_with_keys_looks_for_updates(
     monkeypatch.setattr(application, "Shell", FakeShell)
     monkeypatch.setattr(application, "setup_logging", lambda folder: None)
     monkeypatch.setattr(application, "default_data_dir", lambda: tmp_path / "perfil")
-    monkeypatch.setattr(application, "create_services", lambda folder: services)
+    opened = []
+    monkeypatch.setattr(
+        application, "create_services", lambda folder, **how: opened.append(how) or services
+    )
     monkeypatch.setattr(updater_module, "installed_root", lambda: tmp_path if installed else None)
     monkeypatch.setattr(application, "remove_previous", removed.append)
     monkeypatch.setattr(update_source, "PUBLIC_KEYS", keys)
@@ -561,6 +567,8 @@ def test_only_the_installed_app_with_keys_looks_for_updates(
     assert application.main([]) == 0
     assert attached == ([tmp_path] if installed and keys else [])
     assert [seconds for seconds, _ in later] == ([30] if installed else [])
+    # Certificados e .env ficam para depois da janela, na primeira volta do laço.
+    assert opened == [{"warm": False}] and soon == [services.warm_up]
     assert (tmp_path / "perfil" / "versao.txt").read_text() == __version__
 
 

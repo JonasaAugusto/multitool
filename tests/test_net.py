@@ -218,3 +218,75 @@ def test_code_never_disables_verification():
         if forbidden.search(path.read_text("utf-8"))
     ]
     assert not offenders, offenders
+
+
+def test_opening_without_warm_up_leaves_certificates_and_env_for_later(tmp_path):
+    """O app abre a janela antes: as duas bibliotecas custam cerca de 0,1 s e só a rede as usa."""
+    script = (
+        "import ssl, sys\n"
+        "from featherbox.core.context import create_services\n"
+        "import featherbox.app\n"
+        "late = ('truststore', 'pydantic_settings', 'dotenv')\n"
+        "services = create_services(sys.argv[1], warm=False)\n"
+        "early = [m for m in late if m in sys.modules]\n"
+        "assert not early, early\n"
+        "original = ssl.SSLContext\n"
+        "context = services.tool_context(next(iter(services.registry.manifests)))\n"
+        "import truststore\n"
+        "assert original is not truststore.SSLContext\n"
+        "assert ssl.SSLContext is truststore.SSLContext\n"
+        "assert 'pydantic_settings' in sys.modules\n"
+        "assert services.env.deepseek_base_url.startswith('https://')\n"
+        "services.shutdown()\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path / "dados")],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.parametrize("first", ["env", "run_async", "page_context", "warm_up"])
+def test_whatever_comes_first_warms_up(tmp_path, monkeypatch, first):
+    from conftest import FakeProtector
+    from featherbox.core import context as core_context
+    from featherbox.core import net
+
+    calls = []
+    monkeypatch.setattr(net, "use_system_certificates", lambda: calls.append("certificados"))
+    services = core_context.create_services(tmp_path, protector=FakeProtector(), warm=False)
+    try:
+        assert calls == []
+        if first == "env":
+            assert services.env.deepseek_base_url
+        elif first == "run_async":
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            try:
+                loop.run_until_complete(services.run_async(asyncio.sleep(0)))
+            finally:
+                asyncio.set_event_loop(None)
+                loop.close()
+        elif first == "page_context":
+            services.page_context(next(iter(services.registry.manifests)))
+        else:
+            services.warm_up()
+        services.warm_up()
+        assert calls == ["certificados"]
+    finally:
+        services.shutdown()
+
+
+def test_create_services_still_warms_up_by_default(tmp_path, monkeypatch):
+    from conftest import FakeProtector, make_env
+    from featherbox.core import context as core_context
+    from featherbox.core import net
+
+    calls = []
+    monkeypatch.setattr(net, "use_system_certificates", lambda: calls.append("certificados"))
+    services = core_context.create_services(tmp_path, protector=FakeProtector(), env=make_env())
+    services.shutdown()
+    assert calls == ["certificados"]

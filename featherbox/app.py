@@ -280,7 +280,7 @@ def copy_data(paths: AppPaths) -> bool:
 def open_data(data_dir: Path) -> AppServices | None:
     """Abre os dados. Se só as chaves e tokens não abrem, a pessoa escolhe recomeçar ou sair."""
     try:
-        return create_services(data_dir)
+        return create_services(data_dir, warm=False)
     except CredentialsUnreadableError:
         paths = AppPaths(data_dir)
         if not dialogs.confirm(
@@ -297,7 +297,7 @@ def open_data(data_dir: Path) -> AppServices | None:
             return None
     kept = start_over_credentials(data_dir)
     logger.info("Arquivo de chaves e tokens recomeçado; o anterior é {}", kept.name)
-    return create_services(data_dir)
+    return create_services(data_dir, warm=False)
 
 
 def _remove_previous(loop: asyncio.AbstractEventLoop, root: Path) -> None:
@@ -354,6 +354,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with loop:
             shell.start()
+            loop.call_soon(services.warm_up)  # antes de qualquer clique ou tarefa
             from featherbox.services.updater import installed_root  # a janela já apareceu
 
             root = installed_root()
