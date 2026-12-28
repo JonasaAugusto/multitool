@@ -335,6 +335,7 @@ def receive_file(self, offer: FileOffer) -> None:
 | `ai_cost` | estimativa de tokens, teto do custo e a única tabela de preços da DeepSeek |
 | `deepseek` | `DeepSeekClient`, o cliente pronto; só no `cli.py` e nos testes |
 | `media` | áudio e vídeo pelo ffmpeg. Toda entrada passa por `input_arguments` (ou `INPUT_LIMITS`): limitar só os protocolos não basta |
+| `h264` | vídeo H.264 na placa de vídeo, como opção desligada por padrão: `choose` (só oferece o codificador que passar num teste real), `hardware_arguments` e `with_fallback` (refaz no libx264 se a placa falhar). Na tela, `qt.hardware_option.HardwareOption` |
 | `inference` | modelo ONNX na CPU: `open_session`, `available_memory`, `limit_memory` e `is_out_of_memory`; o processo separado é o de `processes` |
 | `images` | `FORMATS` e `HINT`: todo `Image.open` de arquivo do usuário leva `formats=`, senão o Pillow tenta dezenas de leitores pelo conteúdo |
 | `programs` | `find_program` e `run_program`: ffmpeg e outros executáveis, com andamento e cancelamento. No Windows terminam junto com o app, mesmo se ele cair: não use para abrir algo que deva continuar depois, como o Explorer |
