@@ -21,6 +21,7 @@ BEFORE = {
     "media": "-c:v libx264 -preset medium -crf 26 -pix_fmt yuv420p -c:a aac -b:a 128k",
     "baixa": "-c:v libx264 -preset medium -crf 31 -pix_fmt yuv420p -c:a aac -b:a 96k",
 }
+CARD = ("-metadata:s:v", "title=placa simulada")
 EVEN = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
 
 
@@ -166,9 +167,13 @@ def test_failure_on_the_card_redoes_the_whole_file_and_warns(tmp_path, monkeypat
 @needs_ffmpeg
 def test_in_a_batch_the_warning_names_the_file(tmp_path, monkeypatch):
     card(monkeypatch, NVIDIA)
+    # No arquivo que dá certo, o libx264 faz o papel da placa: o caso não depende de haver uma.
+    monkeypatch.setattr(
+        media, "hardware_arguments", lambda encoder, crf: ["-c:v", "libx264", *CARD]
+    )
     recording(
         monkeypatch,
-        fails=lambda args: "h264_nvenc" in args and args[args.index("-i") + 1].endswith("b.mkv"),
+        fails=lambda args: CARD[1] in args and args[args.index("-i") + 1].endswith("b.mkv"),
     )
     first = media_file(tmp_path / "a.mkv", video=True, seconds=1)
     second = media_file(tmp_path / "b.mkv", video=True, seconds=1)
