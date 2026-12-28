@@ -4,7 +4,7 @@ Canivete suíço de ferramentas para Windows 11, em português: **leve ao abrir,
 persistência por padrão**. Cada ferramenta é um módulo independente, carregado só quando você abre.
 
 Projeto pessoal e de portfólio, sob licença MIT. O que mudou nesta versão está nas
-[notas da 0.3.0](docs/NOTAS-0.3.0.md).
+[notas da 0.3.1](docs/NOTAS-0.3.1.md).
 
 ## Baixar e instalar (2 minutos)
 
@@ -173,7 +173,7 @@ ffmpeg não acompanha o app: `winget install --id Gyan.FFmpeg -e`.
 
 ## Estado e verificação
 
-Versão 0.3.0, usada até agora em um único computador de desenvolvimento, com Windows 11. Verificação de 24/12/2026:
+Versão 0.3.1, usada até agora em um único computador de desenvolvimento, com Windows 11. Verificação completa de 24/12/2026, feita na 0.3.0:
 
 | Verificado de verdade | Como |
 |---|---|
