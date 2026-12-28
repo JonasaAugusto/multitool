@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import io
+import os
 import re
 import threading
 import zipfile
-from collections.abc import Callable, Mapping, Sequence
+from collections import deque
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -38,6 +42,10 @@ MAX_FILES = 500
 MAX_PIXELS = 100_000_000
 MAX_SIDE = 20_000
 PREVIEW_SIDE = 700
+MAX_WORKERS = 8
+# Pixels abertos ao mesmo tempo no lote. Pouco acima de uma imagem do tamanho máximo: várias fotos
+# comuns andam juntas, e a memória fica perto da que uma imagem enorme, sozinha, já pedia.
+_PIXEL_BUDGET = 120_000_000
 _EXTENSIONS = {
     "JPEG": "jpg",
     "MPO": "jpg",
@@ -436,6 +444,93 @@ def _check(cancel: threading.Event | None) -> None:
         raise ProcessCancelled("O lote foi cancelado.")
 
 
+def default_workers() -> int:
+    """Imagens tratadas ao mesmo tempo: até 8, com um núcleo livre para o resto do computador."""
+    return min(MAX_WORKERS, max(1, (os.cpu_count() or 1) - 1))
+
+
+class _PixelGate:
+    """Teto de memória do lote: limita os pixels abertos ao mesmo tempo, não o número de imagens.
+
+    Uma imagem maior que o teto ainda passa, sozinha.
+    """
+
+    def __init__(self, budget: int) -> None:
+        self._budget = budget
+        self._used = 0
+        self._changed = threading.Condition()
+
+    @contextmanager
+    def reserve(self, pixels: int) -> Iterator[None]:
+        with self._changed:
+            self._changed.wait_for(lambda: not self._used or self._used + pixels <= self._budget)
+            self._used += pixels
+        try:
+            yield
+        finally:
+            with self._changed:
+                self._used -= pixels
+                self._changed.notify_all()
+
+
+def _pixels(path: Path, options: Options) -> int:
+    """Quanto a imagem ocupa aberta: o maior entre o original e o resultado. Só lê o cabeçalho."""
+    from PIL import Image
+
+    try:
+        with Image.open(path, formats=images.FORMATS) as source:
+            size = source.size
+    except Exception:  # ilegível: quem explica o motivo é ``process``
+        return 0
+    try:
+        result = target_size(size, options)
+    except (ImageError, ZeroDivisionError):
+        result = (0, 0)
+    return min(MAX_PIXELS, max(size[0] * size[1], result[0] * result[1]))
+
+
+def _process_all(
+    paths: Sequence[Path],
+    options: Options,
+    logo: Any,
+    masks: Mapping[Path, Mask | str],
+    cancel: threading.Event | None,
+) -> Iterator[tuple[str, bytes, list[str]] | ImageError]:
+    """Trata as imagens em paralelo e entrega os resultados na ordem de ``paths``.
+
+    O Pillow solta a trava do interpretador ao decodificar, redimensionar e gravar: threads
+    bastam. Só fica na memória o que cabe em ``_PIXEL_BUDGET`` e uma fila curta de prontos.
+    """
+    gate = _PixelGate(_PIXEL_BUDGET)
+
+    def work(path: Path) -> tuple[str, bytes, list[str]] | ImageError:
+        _check(cancel)
+        notes: list[str] = []
+        with gate.reserve(_pixels(path, options)):
+            _check(cancel)
+            try:
+                name, data = process(path, options, logo, masks.get(Path(path)), warn=notes.append)
+            except ImageError as error:
+                return error
+        return name, data, notes
+
+    workers = min(default_workers(), len(paths))
+    pool = ThreadPoolExecutor(workers, thread_name_prefix="lote-imagens")
+    waiting: deque[Future] = deque()
+    remaining = iter(paths)
+    try:
+        while True:
+            # Fila curta: um resultado pronto espera a vez de ser gravado, não o lote inteiro.
+            while len(waiting) < 2 * workers and (path := next(remaining, None)) is not None:
+                waiting.append(pool.submit(work, path))
+            if not waiting:
+                return
+            _check(cancel)
+            yield waiting.popleft().result()
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
 def default_models_dir(env: Mapping[str, str] | None = None) -> Path:
     """Pasta dos modelos fora do app; a exportação procura esta função aqui."""
     from . import background
@@ -456,6 +551,8 @@ def run_batch(
 
     ``masks`` é o resultado de ``background.masks``, exigido por ``options.needs_mask``.
     ``cancel`` para entre duas imagens, com ``ProcessCancelled``, e nada fica em ``out_dir``.
+    Várias imagens são tratadas ao mesmo tempo (``default_workers``); o resultado, os erros e os
+    avisos saem na ordem da entrada, iguais aos de uma imagem por vez.
     """
     options.validate()
     if not paths:
@@ -479,16 +576,17 @@ def run_batch(
     try:
         # As imagens já são comprimidas: o ZIP só as agrupa.
         with zipfile.ZipFile(target, "w", zipfile.ZIP_STORED) as archive:
-            for index, path in enumerate(paths, 1):
-                _check(cancel)
-                try:
-                    mask = masks.get(Path(path))
-                    name, data = process(path, options, logo, mask, warn=warnings.append)
-                    archive.writestr(_unique(name, used), data)
-                except ImageError as error:
-                    errors.append(str(error))
-                if progress:
-                    progress(index, len(paths))
+            # Fechado na saída: um disco cheio aqui não deixa imagens sendo tratadas à toa.
+            with closing(_process_all(paths, options, logo, masks, cancel)) as outcomes:
+                for index, outcome in enumerate(outcomes, 1):
+                    if isinstance(outcome, ImageError):
+                        errors.append(str(outcome))
+                    else:
+                        name, data, notes = outcome
+                        archive.writestr(_unique(name, used), data)
+                        warnings += notes
+                    if progress:
+                        progress(index, len(paths))
             _check(cancel)
     except BaseException:  # cancelado, disco cheio: um ZIP pela metade pareceria pronto
         target.unlink(missing_ok=True)
