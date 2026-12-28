@@ -299,7 +299,13 @@ def load_transcriber(folder: Path, device: str, compute_type: str) -> Transcribe
     import ctranslate2
     from tokenizers import Tokenizer
 
-    model = ctranslate2.models.Whisper(str(folder), device=device, compute_type=compute_type)
+    from .system import cpu_threads
+
+    # Na GPU as threads da CPU não contam: fica o padrão da biblioteca.
+    threads = cpu_threads() if device == "cpu" else 0
+    model = ctranslate2.models.Whisper(
+        str(folder), device=device, compute_type=compute_type, intra_threads=threads
+    )
     tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
     n_mels = 128
     preprocessor = folder / "preprocessor_config.json"

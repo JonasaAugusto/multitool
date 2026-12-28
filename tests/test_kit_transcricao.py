@@ -610,3 +610,36 @@ def test_real_model():
     )
     assert result.segments and result.language
     print(result.device, result.language, " ".join(text for _, _, text in result.segments))
+
+
+@pytest.mark.parametrize(
+    "cores,expected", [(1, 1), (2, 2), (4, 4), (6, 5), (8, 7), (12, 8), (32, 8)]
+)
+def test_cpu_threads_leave_a_core_free_and_never_go_below_the_library_default(cores, expected):
+    assert system.cpu_threads(cores) == expected
+
+
+@pytest.mark.parametrize("device,threads", [("cpu", system.cpu_threads()), ("cuda", 0)])
+def test_model_opens_with_the_cpu_threads_only_on_the_cpu(tmp_path, monkeypatch, device, threads):
+    import sys
+
+    from featherbox_kit.transcription import engine
+
+    opened = {}
+
+    def whisper(folder, **options):
+        opened.update(options, folder=folder)
+        return "modelo"
+
+    fake = SimpleNamespace(models=SimpleNamespace(Whisper=whisper), StorageView=None)
+    tokenizer = SimpleNamespace(Tokenizer=SimpleNamespace(from_file=lambda path: "tokenizador"))
+    monkeypatch.setitem(sys.modules, "ctranslate2", fake)
+    monkeypatch.setitem(sys.modules, "tokenizers", tokenizer)
+    transcriber = engine.load_transcriber(tmp_path, device, "int8")
+    assert transcriber.model == "modelo" and transcriber.tokenizer == "tokenizador"
+    assert opened == {
+        "folder": str(tmp_path),
+        "device": device,
+        "compute_type": "int8",
+        "intra_threads": threads,
+    }

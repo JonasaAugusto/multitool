@@ -74,6 +74,15 @@ def register_cuda_libraries(extra: Iterable[Path] = ()) -> None:
             os.add_dll_directory(folder)
 
 
+def cpu_threads(cores: int | None = None) -> int:
+    """Threads do CTranslate2 na CPU: até 8, com um núcleo livre para o resto do computador.
+
+    Sem isto ele usa 4, quantos núcleos houver. Nunca fica abaixo do que ele mesmo usaria.
+    """
+    cores = cores or os.cpu_count() or 1
+    return max(min(4, cores), min(8, cores - 1))
+
+
 @dataclass(frozen=True)
 class Device:
     device: str  # "cuda" | "cpu"
