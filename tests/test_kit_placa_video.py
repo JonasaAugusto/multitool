@@ -159,22 +159,21 @@ def test_real_detection_agrees_with_a_real_encode(tmp_path):
 @pytest.mark.parametrize("crf", [18, 20, 21, 25, 26, 31])
 def test_nvenc_arguments_for_every_level_the_tools_use(crf):
     arguments = h264.hardware_arguments("h264_nvenc", crf)
-    quality = arguments[arguments.index("-cq") + 1]
+    quality = arguments[arguments.index("-qp") + 1]
     assert arguments == [
-        *("-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", quality),
-        *("-b:v", "0", "-maxrate", "400M", "-bufsize", "800M"),
+        *("-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "constqp", "-qp", quality),
     ]
-    assert quality == str(h264._NVENC_CQ[crf])
+    assert quality == str({18: 16, 20: 20, 21: 23, 25: 26, 26: 27, 31: 32}[crf])
 
 
 def test_better_level_never_asks_for_worse_quality():
-    for encoder, option in (("h264_nvenc", "-cq"), ("h264_qsv", "-global_quality")):
+    for encoder, option in (("h264_nvenc", "-qp"), ("h264_qsv", "-global_quality")):
         asked = [
             int(arguments[arguments.index(option) + 1])
             for arguments in (h264.hardware_arguments(encoder, crf) for crf in range(10, 40))
         ]
         assert asked == sorted(asked) and all(1 <= number <= 51 for number in asked)
-    assert [h264._nvenc_quality(crf) for crf in (10, 19, 23, 28, 40, 60)] == [5, 16, 27, 32, 45, 51]
+    assert [h264._nvenc_quality(crf) for crf in (10, 19, 23, 28, 40, 60)] == [8, 18, 24, 29, 41, 51]
 
 
 def test_arguments_of_the_other_makers():

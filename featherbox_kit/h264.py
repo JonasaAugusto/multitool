@@ -28,8 +28,8 @@ _TEST_FRAMES = "8"
 
 LABEL = "Codificar na placa de vídeo"
 WARNING = (
-    "Mais rápido, mas o arquivo costuma sair maior e a imagem pode ficar um pouco diferente. Se "
-    "a placa falhar, o vídeo é refeito no processador."
+    "Mais rápido, mas o arquivo costuma sair maior (nas medidas, de 5% a 60%) e a imagem pode "
+    "ficar um pouco diferente. Se a placa falhar, o vídeo é refeito no processador."
 )
 CHECKING = "Conferindo se a placa de vídeo codifica vídeo…"
 NO_FFMPEG = "Sem o ffmpeg instalado, não há como usar a placa de vídeo."
@@ -46,13 +46,13 @@ FELL_BACK = (
     "como de costume."
 )
 
-# Qualidade pedida à NVIDIA para cada crf do libx264 (preset medium) que as ferramentas usam,
-# escolhida por medida: o maior número com SSIM e PSNR iguais ou maiores que os do libx264 em dois
-# vídeos de 1080p, um limpo e um com movimento e ruído. O ruído é que pede números tão baixos nos
-# níveis altos, e é por eles que o arquivo sai maior. Entre dois pontos, vale a reta.
-_NVENC_CQ = {18: 13, 20: 20, 21: 25, 25: 29, 26: 30, 31: 36}
-# Sem estes limites, o NVENC segura a taxa perto de 15 Mbit/s e a qualidade pedida não é atingida.
-_NVENC_FREE = ("-b:v", "0", "-maxrate", "400M", "-bufsize", "800M")
+# Quantizador pedido à NVIDIA para cada crf do libx264 (preset medium) que as ferramentas usam,
+# escolhido por medida: o maior com SSIM e PSNR iguais ou maiores que os do libx264 em dois vídeos
+# de 1080p, um limpo e um com movimento e ruído. Entre dois pontos, vale a reta.
+# O quantizador é fixo ("constqp") de propósito: no modo de qualidade do NVENC ("vbr" com "-cq") a
+# taxa fica presa perto de 15 Mbit/s, e soltá-la com "-maxrate" faz o arquivo declarar o nível 6.1
+# do H.264, que muito aparelho recusa. Assim o nível sai igual ao do libx264 (4.0 em 1080p).
+_NVENC_QP = {18: 16, 20: 20, 21: 23, 25: 26, 26: 27, 31: 32}
 # Intel e AMD não foram medidos (não havia placa): o número fica abaixo do crf, por segurança.
 _UNMEASURED_OFFSET = -4
 
@@ -80,8 +80,8 @@ def hardware_arguments(encoder: str, crf: int) -> list[str]:
     monta. ``crf`` é o do libx264 que seria usado: a qualidade pedida à placa é a equivalente.
     """
     if encoder == "h264_nvenc":
-        chosen = ("-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", str(_nvenc_quality(crf)))
-        return ["-c:v", encoder, *chosen, *_NVENC_FREE]
+        fixed = ("-rc", "constqp", "-qp", str(_nvenc_quality(crf)))
+        return ["-c:v", encoder, "-preset", "p5", "-tune", "hq", *fixed]
     quality = str(min(51, max(1, crf + _UNMEASURED_OFFSET)))
     if encoder == "h264_qsv":
         return ["-c:v", encoder, "-preset", "medium", "-global_quality", quality]
@@ -92,17 +92,17 @@ def hardware_arguments(encoder: str, crf: int) -> list[str]:
 
 
 def _nvenc_quality(crf: int) -> int:
-    known = sorted(_NVENC_CQ)
+    known = sorted(_NVENC_QP)
     if crf <= known[0]:
-        return max(1, _NVENC_CQ[known[0]] - (known[0] - crf))
+        return max(1, _NVENC_QP[known[0]] - (known[0] - crf))
     if crf >= known[-1]:
-        return min(51, _NVENC_CQ[known[-1]] + (crf - known[-1]))
+        return min(51, _NVENC_QP[known[-1]] + (crf - known[-1]))
     low = max(point for point in known if point <= crf)
     high = min(point for point in known if point >= crf)
     if low == high:
-        return _NVENC_CQ[low]
-    slope = (_NVENC_CQ[high] - _NVENC_CQ[low]) / (high - low)
-    return int(_NVENC_CQ[low] + slope * (crf - low))  # para baixo: nunca pior que a reta
+        return _NVENC_QP[low]
+    slope = (_NVENC_QP[high] - _NVENC_QP[low]) / (high - low)
+    return int(_NVENC_QP[low] + slope * (crf - low))  # para baixo: nunca pior que a reta
 
 
 # -- teste --------------------------------------------------------------------
