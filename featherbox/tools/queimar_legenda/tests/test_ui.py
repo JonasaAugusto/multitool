@@ -474,3 +474,45 @@ def test_stop_the_burn(page, context, files, folder, monkeypatch, closing):
     assert "cancelada" in page.status.text()
     assert sorted(folder.iterdir()) == sorted([*files, old]) and leftovers(context) == []
     assert old.read_text("utf-8") == "fica como estava"
+
+
+# -- placa de vídeo --
+@needs_ffmpeg
+@pytest.mark.parametrize("maker", ["NVIDIA", ""])
+def test_video_card_is_off_until_the_person_turns_it_on(page, files, folder, monkeypatch, maker):
+    from featherbox_kit import h264
+    from featherbox_kit.qt import hardware_option
+
+    hardware = h264.Hardware("h264_nvenc", maker) if maker else h264.Hardware()
+    monkeypatch.setattr(hardware_option, "find_program", lambda name: "C:/ffmpeg.exe")
+    monkeypatch.setattr(h264, "detect", lambda ffmpeg: hardware)
+    save_as(monkeypatch, folder / "a.mp4")
+    asked = []
+
+    def fake(video, subtitle, style, partial, work, *, gpu, **options):
+        asked.append(gpu)
+        partial.write_bytes(b"x")
+        return logic.Result(partial, 5.0, (h264.FELL_BACK,))
+
+    monkeypatch.setattr(logic, "burn", fake)
+
+    async def burn():
+        page.burn_button.click()
+        await until(lambda: not page.task)
+
+    async def scenario():
+        assert not page.gpu.box.isChecked() and not page.gpu.box.isEnabled()
+        await choose(page, *files)
+        await until(lambda: page.gpu.note.text() != h264.CHECKING)
+        assert not page.gpu.box.isChecked()  # o teste passar não liga a opção
+        await burn()
+        page.gpu.box.setChecked(True)
+        await burn()
+        assert h264.FELL_BACK in page.status.text()  # o aviso aparece junto do resultado
+
+    asyncio.run(scenario())
+    assert asked == [False, bool(maker)]
+    assert page.gpu.box.isEnabled() == bool(maker)
+    expected = "arquivo costuma sair maior" if maker else "Indisponível"
+    assert expected in page.gpu.note.text()
+    (folder / "a.mp4").unlink()

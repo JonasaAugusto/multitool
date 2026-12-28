@@ -17,7 +17,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from featherbox_kit import media
+from featherbox_kit import h264, media
 from featherbox_kit.files import same_file
 
 from . import subtitles
@@ -324,11 +324,14 @@ def burn(
     tools: media.Tools | None = None,
     status: Status | None = None,
     cancel: threading.Event | None = None,
+    gpu: bool = False,
 ) -> Result:
     """Grava em ``partial``, .mp4 ou .mkv, o vídeo com a legenda desenhada na imagem.
 
     ``partial`` deve vir de ``files.saving_to``: em erro ele pode ter conteúdo que não presta.
-    ``folder`` é uma pasta temporária de quem chama. ``tools`` vem de ``check_support``.
+    ``folder`` é uma pasta temporária de quem chama. ``tools`` vem de ``check_support``. Com
+    ``gpu``, o vídeo é codificado na placa de vídeo, se ela passar no teste; se não passar ou
+    falhar, é feito no processador, como sem a opção, e as notas avisam.
     """
     partial, status = Path(partial), status or Status()
     suffix = partial.suffix.lower()
@@ -348,25 +351,45 @@ def burn(
         info = _video(tools, video, cancel)
         media.check_space(partial.parent, info.size * 2)  # recodificado, pode ficar maior
         sound, notes = _sound(info, suffix)
+        encoder, unavailable = h264.choose(tools.ffmpeg, gpu, cancel)
         with _workspace(tools, folder, info, subtitle, style, cancel) as (work, fitted):
-            status.stage = "Gravando a legenda"
-            log = media.run(
-                tools,
-                [
-                    *media.input_arguments(info.path),
-                    *("-map", "0:V:0", *sound, "-vf", f"{_EVEN},{_BURN}"),
-                    *("-c:v", "libx264", "-preset", "medium", "-crf", QUALITIES[quality]),
-                    *("-pix_fmt", "yuv420p", *OUTPUTS[suffix], str(partial.resolve())),
-                ],
-                total=info.duration,
-                on_progress=progress,
-                cancel=cancel,
-                cwd=work,
-                verbose=True,
+
+            def encode(chosen: str) -> tuple[str, media.Info]:
+                """Grava o vídeo inteiro e confere; ``chosen`` é o codificador da placa."""
+                video = ["-c:v", "libx264", "-preset", "medium", "-crf", QUALITIES[quality]]
+                status.stage, status.fraction = "Gravando a legenda", 0.0
+                if chosen:
+                    video = h264.hardware_arguments(chosen, int(QUALITIES[quality]))
+                    status.stage = "Gravando a legenda na placa de vídeo"
+                elif encoder:
+                    status.stage = "Refazendo no processador"
+                log = media.run(
+                    tools,
+                    [
+                        *media.input_arguments(info.path),
+                        *("-map", "0:V:0", *sound, "-vf", f"{_EVEN},{_BURN}"),
+                        *video,
+                        *("-pix_fmt", "yuv420p", *OUTPUTS[suffix], str(partial.resolve())),
+                    ],
+                    total=info.duration,
+                    on_progress=progress,
+                    cancel=cancel,
+                    cwd=work,
+                    verbose=True,
+                )
+                made = media.probe(tools, partial, cancel)
+                if made.video is None:
+                    raise BurnError("O ffmpeg não gravou a imagem; nada foi salvo.")
+                return log, made
+
+            # Uma falha da placa, ou um resultado dela sem imagem, refaz tudo no libx264.
+            (log, result), fallen = h264.with_fallback(
+                encode,
+                encoder,
+                errors=(media.MediaError, BurnError),
+                cancelled=(media.MediaCancelled, Cancelled),
             )
-        result = media.probe(tools, partial, cancel)
-    if result.video is None:
-        raise BurnError("O ffmpeg não gravou a imagem; nada foi salvo.")
+        notes += [*unavailable, *fallen]
     if result.duration < info.duration - 1:
         notes.append("O resultado ficou mais curto que o original, que pode estar danificado.")
     late = sum(start >= info.duration for start, _ in subtitle.cues)

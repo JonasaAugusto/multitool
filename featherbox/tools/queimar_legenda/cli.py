@@ -78,6 +78,13 @@ def _parser() -> argparse.ArgumentParser:
         "--qualidade", choices=tuple(logic.QUALITIES), default="alta", help="padrão: alta"
     )
     parser.add_argument(
+        "--placa-de-video",
+        action="store_true",
+        help="codifica o vídeo na placa de vídeo, se ela passar num teste: mais rápido, mas o "
+        "arquivo costuma sair maior; se ela falhar, o vídeo é refeito no processador (padrão: "
+        "processador)",
+    )
+    parser.add_argument(
         "--previa", type=_time, metavar="TEMPO", help="só grava a imagem desse instante, em .png"
     )
     parser.add_argument(
@@ -115,6 +122,7 @@ def _run(args: argparse.Namespace) -> None:
                 quality=args.qualidade,
                 status=status,
                 cancel=cancel,
+                gpu=args.placa_de_video,
             ).notes
         image, notes = logic.preview(
             args.video, subtitle, style, args.previa, folder, cancel=cancel

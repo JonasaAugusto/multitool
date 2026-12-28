@@ -23,6 +23,37 @@ Não tem a legenda ainda? Uma transcrição de áudio que exporte SRT ou VTT ser
 - **As outras faixas de legenda ficam de fora**, com aviso. Metadados, como título e local, são mantidos.
 - Vídeo HDR sai com as cores mudadas, com aviso.
 
+## Placa de vídeo (opcional)
+
+A recodificação pode ser feita na placa de vídeo: marque **Codificar na placa de vídeo** na tela, ou use
+`--placa-de-video`. A opção nasce desligada e a escolha não fica guardada. Sem ela, o comando do ffmpeg é
+o mesmo de sempre, com o libx264. A legenda é desenhada do mesmo jeito nos dois casos.
+
+- **Só fica disponível se a placa funcionar de verdade:** a ferramenta codifica alguns quadros de teste com
+  o ffmpeg do computador (NVIDIA, depois Intel, depois AMD). Sem placa, sem driver ou em sessão remota, a
+  opção aparece desabilitada, com a explicação; na linha de comando, sai um aviso e o vídeo é feito no
+  processador.
+- **É mais rápido e o arquivo sai maior.** A qualidade pedida à placa foi escolhida por medida, para a
+  imagem ficar igual ou melhor que a do processador em cada qualidade.
+- **Se a placa falhar** (resolução que ela não aceita, falta de memória de vídeo, erro no meio), o vídeo é
+  refeito inteiro no processador, com aviso. Nunca fica um arquivo pela metade.
+
+Medido numa RTX 4060 Ti com o ffmpeg 8.1.2, em vídeos de 1080p (30 s limpo e 12 s com movimento e ruído),
+pela linha de comando inteira, com o computador em uso. SSIM contra o mesmo vídeo legendado quase sem
+perda:
+
+| Qualidade | Vídeo | Processador | Placa de vídeo | Tempo | Tamanho |
+|---|---|---|---|---|---|
+| alta | limpo | 10,7 s, 33,8 MB, 0,9983 | 4,3 s, 53,1 MB, 0,9992 | 2,5 vezes mais rápido | +57% |
+| média | limpo | 10,7 s, 25,8 MB, 0,9969 | 4,4 s, 30,8 MB, 0,9971 | 2,4 vezes | +19% |
+| baixa | limpo | 10,2 s, 16,1 MB, 0,9929 | 4,3 s, 20,9 MB, 0,9932 | 2,4 vezes | +30% |
+| alta | com ruído | 21,5 s, 64,9 MB, 0,9421 | 4,8 s, 104,4 MB, 0,9523 | 4,4 vezes | +61% |
+| média | com ruído | 13,3 s, 12,6 MB, 0,9201 | 5,0 s, 13,2 MB, 0,9224 | 2,7 vezes | +5% |
+| baixa | com ruído | 9,4 s, 5,6 MB, 0,9168 | 4,3 s, 8,2 MB, 0,9194 | 2,2 vezes | +45% |
+
+Em placas Intel e AMD os parâmetros não foram medidos: são mais conservadores, e o arquivo pode sair
+ainda maior.
+
 ## Letra, tamanho e posição
 
 - O tamanho é uma porcentagem do **lado menor da imagem**: a altura num vídeo deitado, a largura num em pé.
@@ -85,13 +116,15 @@ with saving_to(Path("aula legendada.mp4")) as partial:
 ```
 
 `work_folder` é uma pasta temporária sua. As funções bloqueiam e aceitam `cancel=threading.Event()`; `burn`
-também recebe `status=logic.Status()`, com a etapa e o andamento. Erros esperados são `logic.BurnError`.
+também recebe `status=logic.Status()`, com a etapa e o andamento, e `gpu=True`, que usa a placa de vídeo
+(os avisos ficam em `result.notes`). Erros esperados são `logic.BurnError`.
 
 Pela linha de comando:
 
 ```text
 python -m queimar_legenda.cli aula.mp4 aula.srt --previa 0:12 --saida previa.png
 python -m queimar_legenda.cli aula.mp4 aula.srt --saida "aula legendada.mp4"
+python -m queimar_legenda.cli aula.mp4 aula.srt --placa-de-video --saida "aula legendada.mp4"
 python -m queimar_legenda.cli aula.mp4 aula.ass --usar-meu-estilo --fonte Arial --tamanho 7 --saida a.mkv
 ```
 

@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 from featherbox_kit import media
 from featherbox_kit.files import FileError, same_file
 from featherbox_kit.qt import dialogs
+from featherbox_kit.qt.hardware_option import HardwareOption
 from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
@@ -255,6 +256,8 @@ class BurnPage(ToolPage):
             field.setAccessibleName(text)
             form.addRow(text, field)
         card.body.addLayout(form)
+        self.gpu = HardwareOption(self.ctx)
+        card.body.addWidget(self.gpu)
         self.burn_button = button("Gerar vídeo com legenda…", "primary", "save")
         self.burn_button.clicked.connect(self.start_burn)
         self.cancel_button = button("Cancelar gravação", icon="stop")
@@ -300,6 +303,7 @@ class BurnPage(ToolPage):
         def done(tools: media.Tools) -> None:
             self.tools = tools
             finish("")
+            self.gpu.check()
             self._schedule()
 
         def finish(problem: str) -> None:
@@ -515,6 +519,7 @@ class BurnPage(ToolPage):
             self.status.show_message("O nome do vídeo precisa terminar em .mp4 ou .mkv.", "error")
             return
         style, quality = self.style_chosen(), self.quality_box.currentData()
+        gpu = self.gpu.chosen()
         tools, status, cancel = self.tools, logic.Status("Preparando"), threading.Event()
         self._status, self._burning = status, cancel
 
@@ -534,6 +539,7 @@ class BurnPage(ToolPage):
                     tools=tools,
                     status=status,
                     cancel=cancel,
+                    gpu=gpu,
                 )
                 if cancel.is_set():
                     raise logic.Cancelled("Operação cancelada.")
@@ -608,6 +614,7 @@ class BurnPage(ToolPage):
         self.cancel_button.setVisible(busy)
         for widget in (self.drop, self.suggest, self.style_card, self.quality_box, self.format_box):
             widget.setEnabled(not busy)
+        self.gpu.allow(not busy)
 
     def _tick(self) -> None:
         """Leitura e prévia não informam porcentagem: aparece o tempo decorrido."""
