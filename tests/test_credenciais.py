@@ -338,7 +338,10 @@ def test_good_or_busy_file_is_never_set_aside(store, monkeypatch):
     second.close()
 
 
-def test_two_threads_and_two_instances_lose_nothing(new_store):
+def test_two_threads_and_two_instances_lose_nothing(new_store, monkeypatch):
+    # O SQLite não faz fila: num disco lento, com 120 gravações em disputa, uma delas pode passar
+    # do prazo do app. Aqui interessa que nada se perca; o prazo tem o teste acima.
+    monkeypatch.setattr(credentials, "_WAIT", 60.0)
     stores = [new_store(), new_store()]
     errors, start = [], threading.Barrier(4)
 
