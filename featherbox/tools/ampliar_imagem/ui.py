@@ -93,7 +93,7 @@ class UpscalePage(ToolPage):
         self.body.addWidget(self.models)
         self.gpu = GpuCard(
             ctx,
-            "Nas medidas, ampliou de 5 a 30 vezes mais rápido que o processador; numa imagem "
+            "Nas medidas, ampliou de 5 a 25 vezes mais rápido que o processador; numa imagem "
             "muito pequena, não há ganho.",
         )
         self.body.addWidget(self.gpu)
