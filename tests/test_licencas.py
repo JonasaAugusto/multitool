@@ -27,6 +27,7 @@ GITHUB_FILE = re.compile(
 NOT_A_MODEL = {
     "featherbox/selftest.py",  # vetor de teste do Argon2id
     "featherbox_kit/transcription/cuda.py",  # cuBLAS: em "O que não é distribuído"
+    "featherbox_kit/gpu.py",  # DirectML: idem
 }
 
 
