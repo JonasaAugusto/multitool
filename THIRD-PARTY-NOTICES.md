@@ -210,6 +210,11 @@ Servem só para contar tokens. Também não acompanham o app.
 
 - Bibliotecas **NVIDIA**: a `cudnn64_9.dll` presente no wheel do CTranslate2 e qualquer outra são
   excluídas do executável. O cuBLAS só é baixado se o usuário pedir e aceitar a licença da NVIDIA.
+- **DirectML**, da Microsoft: o complemento da placa de vídeo (`onnxruntime-directml` 1.24.4, com a
+  `DirectML.dll`) só é baixado do PyPI se o usuário pedir, depois do aviso sobre os termos da
+  Microsoft e a coleta de dados que eles descrevem. O ONNX Runtime é MIT; o DirectML é proprietário
+  ([termos](https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/License)). Usado por
+  ampliar_imagem e image_batch.
 - **FFmpeg**: a DLL (LGPL) embutida no OpenCV é excluída. Para áudio e vídeo o app chama o ffmpeg
   que o próprio usuário instalou; ele não acompanha o app.
 - Teclado virtual do Qt (GPL) e as fontes de exemplo do ReportLab.
