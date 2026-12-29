@@ -29,6 +29,7 @@ from featherbox_kit.download import downloaded_bytes, format_bytes
 from featherbox_kit.files import FileError, same_file
 from featherbox_kit.processes import ProcessCancelled
 from featherbox_kit.qt import dialogs
+from featherbox_kit.qt.gpu_card import GpuCard
 from featherbox_kit.qt.model_card import ModelCard, ModelOffer
 from featherbox_kit.qt.widgets import (
     Card,
@@ -113,6 +114,7 @@ class _Job:
     def __init__(self, text: str, *, preview: bool = False) -> None:
         self.cancel = threading.Event()
         self.preview = preview
+        self.notes: list[str] = []  # avisos do trabalho todo, não de uma imagem
         self.stage(text)
 
     def stage(self, text: str) -> None:
@@ -231,6 +233,13 @@ class ImageBatchPage(ToolPage):
         for model_card in self.model_cards.values():
             model_card.ready_changed.connect(self._sync)
             self.body.addWidget(model_card)
+        fewest, most = sorted(background.GPU_FROM.values())
+        self.gpu = GpuCard(
+            self.ctx,
+            f"Separa o fundo mais rápido em lotes (a partir de {fewest} imagens no modelo Melhor e "
+            f"de {most} no Rápido); com menos, o processador termina antes.",
+        )
+        self.body.addWidget(self.gpu)
         self.background.currentIndexChanged.connect(self._subject_changed)
         self.model.currentIndexChanged.connect(self._subject_changed)
 
@@ -396,6 +405,9 @@ class ImageBatchPage(ToolPage):
         self.model.setEnabled(needs_mask)
         for key, card in self.model_cards.items():
             card.setVisible(needs_mask and key == self.model.currentData())
+        self.gpu.setVisible(needs_mask)
+        if needs_mask:
+            self.gpu.refresh()  # outra ferramenta pode ter instalado ou removido
         self.missing.show_message(self._missing_model() if needs_mask else "", "warn")
         self.format_note.show_message(
             "O fundo transparente não cabe em JPG, BMP nem GIF: o resultado vai sair em PNG."
@@ -556,6 +568,7 @@ class ImageBatchPage(ToolPage):
         self.stop_button.setEnabled(busy)
         for card in self.model_cards.values():
             card.remove_button.setEnabled(not busy)
+        self.gpu.allow(not busy)
 
     def _start(self, job: _Job, coroutine: Any, done: Callable[[Any], None]) -> None:
         def finished(result: Any) -> None:
@@ -615,6 +628,7 @@ class ImageBatchPage(ToolPage):
         self._abandon()
         for card in self.model_cards.values():
             card.shutdown()
+        self.gpu.shutdown()
         self._masks.clear()
 
     def _show_problems(self, problems: list[str]) -> None:
@@ -678,7 +692,7 @@ class ImageBatchPage(ToolPage):
         if not options.needs_mask:
             return lambda paths: {}
         model, folder = background.MODELS[self.model.currentData()], self.ctx.models_dir
-        stored = self._masks
+        stored, gpu = self._masks, self.gpu.chosen()
 
         def key(path: Path) -> tuple:
             try:
@@ -696,7 +710,13 @@ class ImageBatchPage(ToolPage):
             text = job.text
             job.stage("Separando o assunto…")
             fresh = background.masks(
-                left, model, folder, cancel=job.cancel, on_progress=job.advance
+                left,
+                model,
+                folder,
+                cancel=job.cancel,
+                on_progress=job.advance,
+                gpu=gpu,
+                warn=job.notes.append,
             )
             job.stage(text)
             if job.preview:
@@ -738,7 +758,7 @@ class ImageBatchPage(ToolPage):
             self._originals = originals
             self.save.set_artifact(artifact)
             summary = f"{result.count} imagem(ns) pronta(s) (ainda não salvo)."
-            self._show_problems([*result.errors, *result.warnings])
+            self._show_problems([*result.errors, *result.warnings, *job.notes])
             if artifact is None:
                 self.status.show_message(
                     "Nenhuma imagem pôde ser processada. Os motivos estão abaixo.", "error"

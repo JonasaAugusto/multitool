@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from featherbox_kit import gpu as gpu_addon
 from featherbox_kit.download import ModelError, ModelFile, Progress, fetch, is_complete
 from featherbox_kit.inference import (
     InferenceError,
@@ -40,6 +41,8 @@ _FAINT = 0.1  # máximo abaixo disto: a rede não viu nada, e esticar a escala i
 _MAX_CRASHES = 3
 _SUBJECT, _EDGE = 128, 64  # de 0 a 255: ponto do assunto e contorno suave que também é dele
 _MIN_SHARE, _MAX_SHARE = 0.001, 0.98  # parte da imagem que o assunto pode ocupar
+# Abrir o modelo na placa demora mais: com menos imagens que isto, o processador termina antes.
+GPU_FROM = {"rapido": 8, "melhor": 4}
 NOT_FOUND = "assunto não identificado. A imagem ficou de fora."
 
 _RELEASE = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/"
@@ -191,12 +194,20 @@ def masks(
     *,
     cancel: threading.Event | None = None,
     on_progress: Callable[[int, int], None] | None = None,
+    gpu: Path | None = None,
+    warn: Callable[[str], None] | None = None,
     target: Callable[..., None] | None = None,
 ) -> dict[Path, Mask | str]:
     """A máscara de cada imagem ou, se ela falhou, o motivo, que pode ser mostrado ao usuário.
 
     Um processo só abre o modelo e lê as imagens, uma por vez. Se uma delas o derrubar, outro
-    continua da seguinte. Levanta ``logic.ImageError`` se o modelo não puder ser usado e
+    continua da seguinte.
+
+    ``gpu`` é a pasta do complemento da placa de vídeo (``featherbox_kit.gpu.locate``), usada a
+    partir de ``GPU_FROM`` imagens. Se a placa falhar, o que falta é feito no processador, e
+    ``warn`` recebe o aviso.
+
+    Levanta ``logic.ImageError`` se o modelo não puder ser usado e
     ``ProcessCancelled`` no cancelamento. Bloqueia: chame fora da thread da interface.
     """
     waiting = list(dict.fromkeys(Path(path) for path in paths))
@@ -208,6 +219,8 @@ def masks(
     total, crashes = len(waiting), 0
     results: dict[Path, Mask | str] = {}
     current: Path | None = None
+    if gpu is not None and len(waiting) < GPU_FROM.get(model.id, 1):
+        gpu = None
 
     def receive(kind: str, value: Any) -> None:
         nonlocal current
@@ -224,7 +237,7 @@ def masks(
 
     while waiting:
         before = len(results)
-        task = {"paths": waiting, "model": model, "file": model_path}
+        task = {"paths": waiting, "model": model, "file": model_path, "gpu": gpu}
         try:
             run_process(
                 target or worker, task, on_message=receive, cancel=cancel, name="separação do fundo"
@@ -236,6 +249,11 @@ def masks(
             left = [path for path in waiting if path not in results]
             if not left:  # só faltou a despedida
                 break
+            if gpu is not None:  # a culpa pode ser da placa: nenhuma imagem é dada por perdida
+                gpu, waiting, current = None, left, None
+                if warn:
+                    warn(gpu_addon.FELL_BACK)
+                continue
             if current is None and len(results) > before:
                 current = left[0]  # caiu tão rápido que nem o aviso de início chegou
             if current is None:  # parou antes da primeira imagem: a culpa não é de nenhuma
@@ -264,19 +282,20 @@ def _crashed(model: Model) -> str:
 
 # -- processo separado -------------------------------------------------------
 def worker(queue: Any, task: dict[str, Any]) -> None:
-    """Alvo de ``run_process``. ``task``: paths, model e file (o arquivo ONNX).
+    """Alvo de ``run_process``. ``task``: paths, model, file (o arquivo ONNX) e gpu, opcional.
 
     Mensagens: ("start", caminho) e ("result", Mask ou texto) por imagem; no fim, ("done", None).
-    ("error", texto) só se o modelo não puder ser usado.
+    ("error", texto) só se o modelo não puder ser usado ou, com ``gpu``, se a placa falhar.
     """
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # quem encerra este processo é o que o abriu
     # Antes do numpy: ele reserva memória para cada núcleo, e aqui só faz contas simples.
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
-    limit_memory(MEMORY_LIMIT)
+    card = task.get("gpu")
+    limit_memory(MEMORY_LIMIT if card is None else gpu_addon.MEMORY_LIMIT)
     model = task["model"]
     try:
         verify(task["file"], model)
-        network = _load(task["file"])
+        network = _load(task["file"]) if card is None else _load_gpu(card, task["file"])
     except Exception as error:  # o processo precisa sempre explicar por que parou
         queue.put(("error", _explain(error)))
         return
@@ -287,6 +306,9 @@ def worker(queue: Any, task: dict[str, Any]) -> None:
         except logic.ImageError as error:  # já traz o nome do arquivo
             result = str(error)
         except Exception as error:
+            if card is not None:  # quem chamou refaz no processador
+                queue.put(("error", _explain(error)))
+                return
             result = f"{path.name}: {_explain(error)}"
             if is_out_of_memory(error) and model.id != "rapido":
                 result += " Tente o modelo rápido."
@@ -297,7 +319,7 @@ def worker(queue: Any, task: dict[str, Any]) -> None:
 def _explain(error: Exception) -> str:
     if is_out_of_memory(error):
         return "Faltou memória para separar o assunto. Feche outros programas."
-    if isinstance(error, (InferenceError, ModelError)):
+    if isinstance(error, (InferenceError, ModelError, gpu_addon.GpuError)):
         return str(error)
     return f"Não foi possível separar o assunto ({type(error).__name__})."
 
@@ -306,6 +328,21 @@ def _load(path: Path) -> Callable[[ndarray], ndarray]:
     session = open_session(path, threads=default_threads())
     name, first = session.get_inputs()[0].name, session.get_outputs()[0].name
     return lambda data: session.run([first], {name: data})[0]
+
+
+def _load_gpu(card: Path, path: Path) -> Callable[[ndarray], ndarray]:
+    session = gpu_addon.open_session(card, path)
+    name, first = session.get_inputs()[0].name, session.get_outputs()[0].name
+
+    def network(data: ndarray) -> ndarray:
+        import numpy as np
+
+        found = session.run([first], {name: data})[0]
+        if not np.isfinite(found).all():
+            raise gpu_addon.GpuError("A placa de vídeo devolveu valores inválidos.")
+        return found
+
+    return network
 
 
 def _mask(path: Path, network: Callable[[ndarray], ndarray]) -> Mask:

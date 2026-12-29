@@ -13,7 +13,7 @@ import threading
 import zipfile
 from pathlib import Path
 
-from featherbox_kit import cli
+from featherbox_kit import cli, cli_gpu
 from featherbox_kit.download import ModelError, Progress, format_bytes
 from featherbox_kit.files import same_file, saving_to
 
@@ -101,6 +101,7 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="baixa o modelo se ele faltar; a única opção que usa a internet",
     )
+    cli_gpu.add_arguments(parser)
     size = parser.add_argument_group("tamanho")
     size.add_argument("--largura", type=int, help="largura máxima, em pixels")
     size.add_argument("--altura", type=int, help="altura máxima, em pixels")
@@ -276,7 +277,7 @@ def _download(model: background.Model, folder: Path) -> None:
 
 
 def _masks(
-    images: list[Path], model: background.Model, folder: Path
+    images: list[Path], model: background.Model, folder: Path, gpu: Path | None
 ) -> dict[Path, background.Mask | str]:
     if background.locate(folder, model) is None:
         raise logic.ImageError(
@@ -290,7 +291,9 @@ def _masks(
         done = count
 
     return cli.follow(
-        lambda: background.masks(images, model, folder, cancel=cancel, on_progress=advance),
+        lambda: background.masks(
+            images, model, folder, cancel=cancel, on_progress=advance, gpu=gpu, warn=_show
+        ),
         cancel,
         lambda: ("Separando o assunto", done / len(images)),
     )
@@ -311,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("use --recorte assunto ou --bordas, não os dois")
     if args.folga is not None and not args.recorte:
         parser.error("--folga só vale com --recorte assunto")
-    if not args.entradas and not args.baixar_modelo:
+    if not args.entradas and not (args.baixar_modelo or args.instalar_placa_de_video):
         parser.error("informe as imagens ou use --baixar-modelo")
     if args.entradas and args.saida is None and sys.stdout.isatty():
         parser.error("o resultado não pode ser mostrado no terminal; use --saida imagens.zip")
@@ -320,7 +323,9 @@ def main(argv: list[str] | None = None) -> int:
         model = background.MODELS[args.modelo_fundo]
         folder = args.modelos or logic.default_models_dir()
         if not args.entradas:
-            _download(model, folder)
+            if args.baixar_modelo:
+                _download(model, folder)
+            cli_gpu.prepare(args, folder)
             return 0
         images = _images(args.entradas)
         _check_destination(args, images)
@@ -331,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.baixar_modelo:
                 _download(model, folder)
             if options.needs_mask and images:
-                extra["masks"] = _masks(images, model, folder)
+                extra["masks"] = _masks(images, model, folder, cli_gpu.prepare(args, folder))
         with tempfile.TemporaryDirectory(prefix="image_batch-") as output:
             result = logic.run_batch(images, options, Path(output), _progress, **extra)
             for error in [*result.errors, *result.warnings]:

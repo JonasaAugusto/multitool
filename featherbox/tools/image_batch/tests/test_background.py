@@ -6,11 +6,13 @@ import re
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
+from featherbox_kit import gpu
 from featherbox_kit.download import ModelError, ModelFile, Progress
 from featherbox_kit.processes import ProcessCancelled
 
@@ -211,15 +213,14 @@ def _scene(path, size, box, **save):
     return path
 
 
-def _run_worker(monkeypatch, models, paths, network, model=MODEL):
+def _run_worker(monkeypatch, models, paths, network, model=MODEL, **more):
     monkeypatch.setattr(background, "limit_memory", lambda limit: True)
     monkeypatch.setattr(background.signal, "signal", lambda *_: None)
     monkeypatch.setenv("OPENBLAS_NUM_THREADS", "1")
     monkeypatch.setattr(background, "_load", lambda path: network)
     messages = queue.Queue()
-    background.worker(
-        messages, {"paths": paths, "model": model, "file": models / model.id / "falso.onnx"}
-    )
+    file = models / model.id / "falso.onnx"
+    background.worker(messages, {"paths": paths, "model": model, "file": file, **more})
     return [messages.get() for _ in range(messages.qsize())]
 
 
@@ -303,12 +304,85 @@ def test_box_rounds_outwards():
     assert background.subject_box(soft, (40, 40)) == (10, 10, 30, 20)
 
 
+# -- placa de vídeo ------------------------------------------------------------
+def card_fails_midway(messages, task):
+    """Na placa, responde a primeira imagem e para; no processador, responde todas."""
+    for number, path in enumerate(task["paths"]):
+        messages.put(("start", path))
+        if task["gpu"] and number == 1:
+            if "cai" in path.name:
+                messages.close()
+                messages.join_thread()  # a primeira resposta precisa chegar
+                os._exit(5)
+            messages.put(("error", "placa"))
+            return
+        messages.put(("result", _half(4, 4) if task["gpu"] else _half(8, 8)))
+    messages.put(("done", None))
+
+
+@pytest.mark.parametrize("name", ["cai", "erro"])
+def test_what_the_card_did_not_finish_goes_to_the_processor(models, tmp_path, name):
+    paths = [tmp_path / f"{name}{number}.png" for number in range(8)]
+    warnings, steps = [], []
+    found = background.masks(
+        paths,
+        MODEL,
+        models,
+        gpu=tmp_path,
+        warn=warnings.append,
+        on_progress=lambda done, total: steps.append((done, total)),
+        target=card_fails_midway,
+    )
+    assert [found[path].width for path in paths] == [4] + [8] * 7
+    assert warnings == [gpu.FELL_BACK] and steps == [(n, 8) for n in range(1, 9)]
+
+
+@pytest.mark.parametrize(("model", "count", "used"), [(MODEL, 7, 0), (MODEL, 8, 1), (BEST, 4, 1)])
+def test_few_images_stay_on_the_processor(models, tmp_path, monkeypatch, model, count, used):
+    tasks = []
+
+    def run(_target, task, *, on_message, **_options):
+        tasks.append(task)
+        for path in task["paths"]:
+            on_message("start", path)
+            on_message("result", _half())
+
+    monkeypatch.setattr(background, "run_process", run)
+    paths = [tmp_path / f"{number}.png" for number in range(count)]
+    background.masks(paths, model, models, gpu=tmp_path)
+    assert [task["gpu"] for task in tasks] == [tmp_path if used else None]
+
+
+def test_worker_stops_when_the_card_fails(monkeypatch, models, tmp_path):
+    def broken(_data):
+        raise gpu.GpuError("A placa falhou.")
+
+    monkeypatch.setattr(background, "_load_gpu", lambda _card, _path: broken)
+    good = _scene(tmp_path / "a.png", (90, 30), (0, 0, 30, 30))
+    bad = tmp_path / "ruim.png"
+    bad.write_bytes(b"nada")
+    found = _run_worker(monkeypatch, models, [bad, good, good], None, gpu=tmp_path)
+    assert [kind for kind, _ in found] == ["start", "result", "start", "error"]
+
+
+def test_invalid_values_of_the_card_are_an_error(monkeypatch):
+    port = SimpleNamespace(name="x")
+    session = SimpleNamespace(
+        get_inputs=lambda: [port],
+        get_outputs=lambda: [port],
+        run=lambda _names, feed: [feed["x"] * np.nan],
+    )
+    monkeypatch.setattr(gpu, "open_session", lambda _card, _path: session)
+    with pytest.raises(gpu.GpuError, match="inválidos"):
+        background._load_gpu(Path("c"), Path("m"))(np.ones(3))
+
+
 # -- modelo de verdade, só a pedido ------------------------------------------
 @pytest.mark.skipif(
     not os.environ.get("FEATHERBOX_TESTE_FUNDO"),
     reason="aponte FEATHERBOX_TESTE_FUNDO para u2netp.onnx ou u2net.onnx",
 )
-def test_real_model(tmp_path):
+def test_real_model(tmp_path, monkeypatch):
     source = Path(os.environ["FEATHERBOX_TESTE_FUNDO"])
     model = next(m for m in background.MODELS.values() if m.file.name == source.name)
     folder = tmp_path / "modelos" / model.id
@@ -320,7 +394,17 @@ def test_real_model(tmp_path):
     image.save(scene)
     plain = tmp_path / "lisa.png"
     Image.new("RGB", (900, 300), (90, 140, 190)).save(plain)
+    card = os.environ.get("FEATHERBOX_TESTE_GPU")
+    if card:
+        monkeypatch.setattr(background, "GPU_FROM", {})
+        warnings = []
+        fast = background.masks(
+            [scene], model, tmp_path / "modelos", gpu=Path(card), warn=warnings.append
+        )
     found = background.masks([scene, plain], model, tmp_path / "modelos")
+    if card:
+        pairs = zip(fast[scene].data, found[scene].data, strict=True)
+        assert not warnings and max(abs(a - b) for a, b in pairs) <= 1
     box = background.subject_box(found[scene], (900, 300))
     assert box == pytest.approx((40, 60, 220, 240), abs=12)
     assert "não identificado" in found[plain]
