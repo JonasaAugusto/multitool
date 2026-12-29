@@ -142,9 +142,9 @@ MEMORY_LIMIT = 8 * 1024**3
 LABEL = "Usar a placa de vídeo"
 NOTICE = (
     f"O complemento é o {PACKAGE} {VERSION}, da Microsoft, baixado do endereço oficial "
-    "(files.pythonhosted.org). Ele não faz parte do Featherbox.\n\n"
-    "Privacidade: suas imagens continuam sendo tratadas neste computador, e o Featherbox não envia "
-    "nada. Mas a licença do DirectML, que vem dentro dele, diz que o programa pode coletar "
+    "(files.pythonhosted.org). Ele não acompanha o programa.\n\n"
+    "Privacidade: suas imagens continuam sendo tratadas neste computador, e nenhuma é "
+    "enviada. Mas a licença do DirectML, que vem dentro dele, diz que ele pode coletar "
     "informações sobre o uso e enviá-las à Microsoft, e não encontramos como desligar isso só "
     "nele. O que sai depende também dos dados de diagnóstico, nas configurações do Windows.\n\n"
     "O ONNX Runtime é MIT. O DirectML é proprietário e, ao usá-lo, você aceita os termos da "
