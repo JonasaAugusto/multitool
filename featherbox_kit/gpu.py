@@ -146,7 +146,7 @@ NOTICE = (
     "Privacidade: suas imagens continuam sendo tratadas neste computador, e nenhuma é "
     "enviada. Mas a licença do DirectML, que vem dentro dele, diz que ele pode coletar "
     "informações sobre o uso e enviá-las à Microsoft, e não encontramos como desligar isso só "
-    "nele. O que sai depende também dos dados de diagnóstico, nas configurações do Windows.\n\n"
+    "nele. O que sai depende também dos dados de diagnóstico, que você ajusta no Windows.\n\n"
     "O ONNX Runtime é MIT. O DirectML é proprietário e, ao usá-lo, você aceita os termos da "
     f"Microsoft: {LICENSE_PAGE}\n\n"
     "Sem o complemento, tudo continua funcionando no processador. Dá para removê-lo quando quiser."
