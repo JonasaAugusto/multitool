@@ -4,7 +4,7 @@ Canivete suíço de ferramentas para Windows 11, em português: **leve ao abrir,
 persistência por padrão**. Cada ferramenta é um módulo independente, carregado só quando você abre.
 
 Projeto pessoal e de portfólio, sob licença MIT. O que mudou nesta versão está nas
-[notas da 0.3.1](docs/NOTAS-0.3.1.md).
+[notas da 0.3.2](docs/NOTAS-0.3.2.md).
 
 ## Baixar e instalar (2 minutos)
 
@@ -116,13 +116,13 @@ não tira tudo nem muda o que aparece na foto.
 | Cortar vídeo | tira um trecho, sem recodificar quando dá, e mostra antes onde o corte cai | ffmpeg |
 | Queimar legenda no vídeo | grava SRT, VTT, ASS ou SSA na imagem, com prévia | ffmpeg com libass |
 | Reduzir ruído | diminui o ruído de fundo de uma fala, em áudio ou vídeo; pode alterar a voz, por isso dá para ouvir um trecho antes | ffmpeg; modelo de 10 MB, opcional, baixado por botão |
-| Aumentar resolução | imagem 2 ou 4 vezes maior; a IA inventa os detalhes que faltam | modelo de 5 ou 64 MB baixado por botão |
+| Aumentar resolução | imagem 2 ou 4 vezes maior; a IA inventa os detalhes que faltam | modelo de 5 ou 64 MB baixado por botão; placa de vídeo opcional, com complemento de 24 MB |
 | Baixar do YouTube | vídeo (MP4) ou só o áudio (MP3) a partir do link; com um clique, manda o som para a transcrição, feita neste computador | internet; ffmpeg; Deno ou Node.js; para transcrever, o modelo da transcrição |
 | Extrator de texto (OCR) | texto de fotos, prints e digitalizações, sem internet; a pedido, corrige erros de leitura ou separa em campos, com cada mudança para aceitar | nada; DeepSeek só para corrigir e separar |
 | Print com anotações | captura a tela e anota com setas, textos e formas; a tarja apaga os pixels cobertos na imagem salva | nada |
 | Extrator de metadados | EXIF de fotos, metadados de PDF e áudio | nada |
 | Paleta de cores | cores principais de uma imagem, em hexadecimal | nada |
-| Imagens em lote | recorte, tamanho, marca d'água e formato; também tira ou troca o fundo e recorta no assunto, neste computador | nada; modelo de 5 ou 176 MB, baixado por botão, só para o fundo e o assunto |
+| Imagens em lote | recorte, tamanho, marca d'água e formato; também tira ou troca o fundo e recorta no assunto, neste computador | nada; modelo de 5 ou 176 MB, baixado por botão, só para o fundo e o assunto; placa de vídeo opcional |
 | Favicons e ícones | conjunto completo de ícones e o trecho HTML | nada |
 
 #### Dev
@@ -173,7 +173,7 @@ ffmpeg não acompanha o app: `winget install --id Gyan.FFmpeg -e`.
 
 ## Estado e verificação
 
-Versão 0.3.1, usada até agora em um único computador de desenvolvimento, com Windows 11. Verificação completa de 24/12/2026, feita na 0.3.0:
+Versão 0.3.2, usada até agora em um único computador de desenvolvimento, com Windows 11. Verificação completa de 24/12/2026, feita na 0.3.0:
 
 | Verificado de verdade | Como |
 |---|---|
