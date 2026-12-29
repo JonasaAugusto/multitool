@@ -32,6 +32,25 @@ class ModelOffer:
     shared: bool = False
 
 
+@dataclass(frozen=True)
+class Words:
+    """Os textos que mudam quando o que se baixa não é um modelo."""
+
+    download: str = "Baixar modelo"
+    remove: str = "Remover modelo"
+    ready: str = "Modelo pronto para usar."
+    busy: str = "Baixando o modelo."
+    missing: str = "Modelo ainda não baixado."
+    done: str = "Modelo baixado e verificado."
+    failed: str = "Não foi possível baixar o modelo. Confira o espaço em disco e tente de novo."
+    ask_remove: str = "Apagar o modelo baixado pelo app? Para usá-lo de novo será preciso baixar."
+    ask_remove_shared: str = (
+        " Este modelo é o mesmo para todas as ferramentas que o usam: nenhuma delas vai "
+        "funcionar com ele até o próximo download."
+    )
+    locked: str = "Não foi possível apagar o modelo. Feche o que estiver usando e tente de novo."
+
+
 class ModelCard(Card):
     """``ctx`` só precisa de ``run_async``. ``download`` roda em outra thread e bloqueia.
 
@@ -39,6 +58,7 @@ class ModelCard(Card):
     """
 
     ready_changed = Signal(bool)
+    words = Words()
 
     def __init__(
         self,
@@ -69,10 +89,10 @@ class ModelCard(Card):
             "clicar. Depois disso, funciona neste computador, sem internet."
         )
         self.download_button = button(
-            f"Baixar modelo ({format_bytes(offer.size)})", "primary", "cloud"
+            f"{self.words.download} ({format_bytes(offer.size)})", "primary", "cloud"
         )
         self.stop_button = button("Interromper download", icon="stop")
-        self.remove_button = button("Remover modelo", "danger")
+        self.remove_button = button(self.words.remove, "danger")
         for widget, action in (
             (self.download_button, "Baixar"),
             (self.stop_button, "Interromper download"),
@@ -100,9 +120,9 @@ class ModelCard(Card):
         ready = self._is_ready()
         partial = self._partial_bytes()
         if ready:
-            self.status.show_message("Modelo pronto para usar.", "ok")
+            self.status.show_message(self.words.ready, "ok")
         elif self._downloading:
-            self.status.show_message("Baixando o modelo.", "busy")
+            self.status.show_message(self.words.busy, "busy")
         elif partial:
             self.status.show_message(
                 f"Download incompleto: {format_bytes(partial)} de "
@@ -110,7 +130,7 @@ class ModelCard(Card):
                 "warn",
             )
         else:
-            self.status.show_message("Modelo ainda não baixado.", "warn")
+            self.status.show_message(self.words.missing, "warn")
         self.download_button.setVisible(not ready and not self._downloading)
         self.stop_button.setVisible(self._downloading)
         self.stop_button.setEnabled(not self._cancel.is_set())
@@ -145,23 +165,17 @@ class ModelCard(Card):
     def remove(self) -> None:
         if self._remove is None or self._downloading:
             return
-        question = "Apagar o modelo baixado pelo app? Para usá-lo de novo será preciso baixar."
+        question = self.words.ask_remove
         if self.offer.shared:
-            question += (
-                " Este modelo é o mesmo para todas as ferramentas que o usam: nenhuma delas vai "
-                "funcionar com ele até o próximo download."
-            )
-        if not dialogs.confirm(self, "Remover modelo", question, "Remover"):
+            question += self.words.ask_remove_shared
+        if not dialogs.confirm(self, self.words.remove, question, "Remover"):
             return
         self.message.clear()
         try:
             self._remove()
         except OSError as error:
             _log.error("Falha ao remover o modelo: %s", type(error).__name__)
-            self.message.show_message(
-                "Não foi possível apagar o modelo. Feche o que estiver usando e tente de novo.",
-                "error",
-            )
+            self.message.show_message(self.words.locked, "error")
         self.refresh()
 
     def shutdown(self) -> None:
@@ -186,7 +200,7 @@ class ModelCard(Card):
         self._timer.stop()
         self.bar.hide()
         if error is None:
-            self.message.show_message("Modelo baixado e verificado.", "ok")
+            self.message.show_message(self.words.done, "ok")
         elif isinstance(error, DownloadCancelled):
             self.message.show_message(
                 "Download interrompido. A parte baixada foi mantida para continuar depois."
@@ -195,8 +209,5 @@ class ModelCard(Card):
             self.message.show_message(str(error), "error")
         else:
             _log.error("Falha inesperada no download: %s", type(error).__name__)
-            self.message.show_message(
-                "Não foi possível baixar o modelo. Confira o espaço em disco e tente de novo.",
-                "error",
-            )
+            self.message.show_message(self.words.failed, "error")
         self.refresh()
