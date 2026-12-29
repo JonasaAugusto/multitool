@@ -26,7 +26,7 @@ SHA-256 são fixos. Veja [LICENCAS.md](LICENCAS.md).
 
 ## Tempo e memória
 
-Só usa o processador, não a placa de vídeo. Medido num computador de 12 threads, com outros programas
+Sem o complemento da placa de vídeo, usa só o processador. Medido num computador de 12 threads, com outros programas
 abertos: são tempos aproximados. A tela calcula o tempo restante pelos pedaços já prontos.
 
 | Caso | Tempo | Pico de memória |
@@ -39,6 +39,31 @@ abertos: são tempos aproximados. A tela calcula o tempo restante pelos pedaços
 
 A ampliação roda em outro processo, com teto de 4 GB, e não começa com menos de 2,5 GB livres. Cancelar
 encerra esse processo na hora e não deixa arquivo.
+
+## Placa de vídeo (opcional)
+
+O complemento é o `onnxruntime-directml` 1.24.4, da Microsoft: funciona em placas NVIDIA, AMD e Intel. Não faz parte do Featherbox.
+
+- **Só é baixado por clique** (24 MB), ou com `--instalar-placa-de-video`, do endereço oficial, com
+  SHA-256 fixo. Só fica instalado se a placa passar num teste real.
+- **Privacidade:** as imagens continuam neste computador. Mas os termos do DirectML dizem que ele pode
+  coletar dados de uso e enviá-los à Microsoft, e não encontramos como desligar isso só nele. O aviso
+  aparece antes do download.
+- **O resultado é o mesmo:** nas medidas, a diferença para o processador foi de até 1 nível em 255.
+- **Se a placa falhar**, o trabalho é refeito no processador, com aviso.
+- Medido só numa NVIDIA (RTX 4060 Ti). AMD e Intel com DirectX 12 devem funcionar, mas não foram medidas.
+- Vale para o Windows de 64 bits com Python 3.12, que é o do aplicativo.
+
+| Caso, com outros programas abertos | Processador | Placa |
+|---|---|---|
+| Rápida, 200 x 150, 4x | 0,8 s | 1,0 s |
+| Rápida, 1000 x 750, 4x | 10,9 s | 2,0 s |
+| Rápida, 5000 x 5000, 2x (100 megapixels) | 9 min (tabela acima) | 21 s |
+| Máxima, 1000 x 750, 4x | 3 min e 10 s | 9,5 s |
+
+Com a placa, o teto de memória do processo é de 8 GB: a memória dela também entra na conta.
+
+## Emendas
 
 A imagem é feita em pedaços com sobreposição. Na emenda, a diferença medida foi de até 1 nível em 255 na
 rápida e de até 4 na máxima: não aparece a olho.
@@ -77,7 +102,7 @@ if __name__ == "__main__":  # obrigatório: a ampliação abre outro processo
         result = logic.enlarge(Path("foto.jpg"), partial, options, models)
 ```
 
-`enlarge` bloqueia e aceita `cancel=threading.Event()` e `status=logic.Status()`, com a etapa, o andamento e
+`enlarge` bloqueia e aceita `gpu=featherbox_kit.gpu.locate(models)`, `cancel=threading.Event()` e `status=logic.Status()`, com a etapa, o andamento e
 os segundos restantes. `compare.view` devolve o mesmo pedaço da original e da ampliada, em PNG.
 
 Pela linha de comando:
@@ -86,6 +111,8 @@ Pela linha de comando:
 python -m ampliar_imagem.cli --baixar-modelo --qualidade rapido
 python -m ampliar_imagem.cli foto.jpg --saida maior.png
 python -m ampliar_imagem.cli foto.jpg --fator 4 --qualidade maximo --saida maior.png
+python -m ampliar_imagem.cli --instalar-placa-de-video
+python -m ampliar_imagem.cli foto.jpg --placa-de-video --saida maior.png
 ```
 
 A tela, com os requisitos dela instalados, abre com `python -m ampliar_imagem.ui`.

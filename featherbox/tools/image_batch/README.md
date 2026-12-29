@@ -1,7 +1,8 @@
 # Imagens em lote (`image_batch`)
 
 Recorta, redimensiona, aplica marca d'água, converte e tira o fundo de várias imagens de uma vez, neste
-computador. Só o download do modelo que separa o assunto usa a internet, e só a pedido.
+computador. Só os downloads do modelo que separa o assunto e do complemento da placa de vídeo
+usam a internet, e só a pedido.
 
 - **Ordem das operações:** orientação EXIF, fundo, recorte, tamanho, marca d'água, formato.
 - **Fundo:** transparente ou trocado por uma cor. JPG, BMP e GIF não guardam transparência: com eles
@@ -33,7 +34,30 @@ computador. Só o download do modelo que separa o assunto usa a internet, e só 
 Medido num processador de 12 núcleos, com imagens pequenas e outros programas abertos. Um PNG de 100
 megapixels com transparência chegou a 1,2 e 1,4 GB. A memória não cresce com o tamanho do lote.
 
-**Licença:** o autor diz que os modelos seguem a Apache-2.0 do repositório, mas recomenda conferir
+### Placa de vídeo (opcional)
+
+O complemento é o `onnxruntime-directml` 1.24.4, da Microsoft: funciona em placas NVIDIA, AMD e Intel. Não faz parte do Featherbox.
+
+- **Só é baixado por clique** (24 MB), ou com `--instalar-placa-de-video`, do endereço oficial, com
+  SHA-256 fixo. Só fica instalado se a placa passar num teste real.
+- **Privacidade:** as imagens continuam neste computador. Mas os termos do DirectML dizem que ele pode
+  coletar dados de uso e enviá-los à Microsoft, e não encontramos como desligar isso só nele. O aviso
+  aparece antes do download.
+- **O resultado é o mesmo:** nas medidas, a diferença para o processador foi de até 1 nível em 255.
+- **Se a placa falhar**, o trabalho é refeito no processador, com aviso.
+- Medido só numa NVIDIA (RTX 4060 Ti). AMD e Intel com DirectX 12 devem funcionar, mas não foram medidas.
+- Vale para o Windows de 64 bits com Python 3.12, que é o do aplicativo.
+
+Abrir o modelo na placa demora mais, então ela só é usada a partir de 8 imagens no `rapido` e de 4 no
+`melhor`. Separar o assunto, com fotos de 6 megapixels e outros programas abertos:
+
+| Imagens | `rapido`: processador | `rapido`: placa | `melhor`: processador | `melhor`: placa |
+|---|---|---|---|---|
+| 4 | 1,3 s | 1,4 s | 2,3 s | 1,7 s |
+| 8 | 2,1 s | 1,5 s | não medido | não medido |
+| 24 | 5,4 s | 2,0 s | 9,7 s | 2,4 s |
+
+**Licença dos modelos:** o autor diz que os modelos seguem a Apache-2.0 do repositório, mas recomenda conferir
 também a do conjunto de fotos de treino, o DUTS, cuja página não indica uma licença. Decida se isso
 serve ao seu uso, sobretudo o comercial. Detalhes em [LICENCAS.md](LICENCAS.md).
 
@@ -109,7 +133,8 @@ if __name__ == "__main__":
     print(result.path, result.errors, result.warnings)
 ```
 
-`masks` e `run_batch` aceitam `cancel`, um `threading.Event`, e então levantam `ProcessCancelled`.
+`masks` também aceita `gpu=featherbox_kit.gpu.locate(folder)` e `warn`, que recebe o aviso se a placa
+falhar. `masks` e `run_batch` aceitam `cancel`, um `threading.Event`, e então levantam `ProcessCancelled`.
 
 A marca em texto usa Arial, Segoe UI ou DejaVu Sans, a primeira que o sistema tiver. Sem nenhuma
 delas, usa a fonte do Pillow, que não tem acentos.
@@ -121,6 +146,7 @@ python -m image_batch.cli foto.jpg --largura 1200 --saida menor.jpg
 python -m image_batch.cli fotos --proporcao 1:1 --marca "Minha loja" --formato webp --saida prontas.zip
 python -m image_batch.cli --baixar-modelo --modelo-fundo rapido
 python -m image_batch.cli fotos --fundo transparente --saida sem-fundo.zip
+python -m image_batch.cli fotos --fundo transparente --placa-de-video --saida sem-fundo.zip
 python -m image_batch.cli fotos --fundo "#ffffff" --recorte assunto --proporcao 4:5 --folga 10 --saida loja.zip
 python -m image_batch.cli --help
 ```
