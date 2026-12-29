@@ -9,11 +9,13 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
 from PIL import Image
 
+from featherbox_kit import gpu
 from featherbox_kit.inference import InferenceError
 
 from .. import images, logic, model, worker
@@ -36,14 +38,14 @@ def models(tmp_path):
     return folder
 
 
-def repeat_network(_path):
+def repeat_network(_path, _gpu):
     return lambda piece: piece.repeat(4, 2).repeat(4, 3)
 
 
 @pytest.fixture
 def here(monkeypatch):
     """Roda o alvo no próprio teste: o teto de memória e o Ctrl+C não podem mudar neste processo."""
-    monkeypatch.setattr(worker, "_prepare_process", lambda: None)
+    monkeypatch.setattr(worker, "_prepare_process", lambda _memory: None)
     monkeypatch.setattr(worker.model, "verify", lambda _path, _quality: None)
     monkeypatch.setattr(worker, "_load", repeat_network)
 
@@ -194,7 +196,7 @@ def test_limit_comes_before_numpy():
         "    limit, {'numpy', 'PIL', 'onnxruntime'} & set(sys.modules),\n"
         "    os.environ['OPENBLAS_NUM_THREADS']\n"
         ")\n"
-        "worker._prepare_process()\n"
+        "worker._prepare_process(worker.MEMORY_LIMIT)\n"
     )
     env = os.environ | {"PYTHONPATH": os.pathsep.join(filter(None, sys.path))}
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
@@ -274,16 +276,92 @@ def test_default_models_dir(tmp_path):
     assert logic.default_models_dir(env, "maximo") == own
 
 
+# -- placa de vídeo ------------------------------------------------------------
+def test_card_is_used_when_given(here, tmp_path, models):
+    source, _ = picture(tmp_path)
+    used = []
+    network = repeat_network(None, None)
+    here.setattr(worker, "_load", lambda _path, card: used.append(card) or network)
+    card = tmp_path / "placa"
+    result = logic.enlarge(source, tmp_path / "p.png", Options(4), models, gpu=card)
+    assert result == logic.Result(160, 120, (), gpu=True) and used == [card]
+
+
+def test_card_that_fails_is_redone_on_the_processor(here, tmp_path, models):
+    source, pixels = picture(tmp_path)
+    good = repeat_network(None, None)
+
+    def load(_path, card):
+        return (lambda piece: good(piece) * np.nan) if card else good  # lixo da placa
+
+    here.setattr(worker, "_load", load)
+    status = Status()
+    partial = tmp_path / "p.png"
+    result = logic.enlarge(
+        source, partial, Options(4), models, status=status, gpu=tmp_path / "placa"
+    )
+    assert result == logic.Result(160, 120, (gpu.FELL_BACK,), gpu=False)
+    with Image.open(partial) as image:
+        np.testing.assert_array_equal(np.asarray(image), pixels.repeat(4, 0).repeat(4, 1))
+    assert status == Status("Gravando…", 1.0, 0.0)
+
+
+def test_card_that_ends_the_process_is_redone(tmp_path, models):
+    source, _ = picture(tmp_path)
+    result = logic.enlarge(
+        source, tmp_path / "p.png", Options(), models, gpu=tmp_path, target=dies_on_the_card
+    )
+    assert result == logic.Result(1, 2, (gpu.FELL_BACK,)) and not (tmp_path / "p.png").exists()
+
+
+def test_error_of_the_image_is_not_blamed_on_the_card(here, tmp_path, models):
+    source, _ = picture(tmp_path)
+    here.setattr(worker, "_load", lambda *_: pytest.fail("não chega aqui"))
+    here.setattr(worker.images, "load", lambda _path: (_ for _ in ()).throw(UpscaleError("ruim")))
+    with pytest.raises(UpscaleError, match="^ruim$"):
+        logic.enlarge(source, tmp_path / "p.png", Options(), models, gpu=tmp_path)
+
+
+@pytest.mark.skipif(
+    not (os.environ.get("FEATHERBOX_TESTE_GPU") and os.environ.get("FEATHERBOX_TESTE_AMPLIAR")),
+    reason="defina FEATHERBOX_TESTE_GPU e FEATHERBOX_TESTE_AMPLIAR (pasta com os modelos)",
+)
+@pytest.mark.parametrize("quality", ["rapido", "maximo"])
+def test_real_card_gives_the_same_image(tmp_path, quality):
+    """A diferença entre a placa e o processador não pode aparecer: até 1 nível em 255."""
+    folder = Path(os.environ["FEATHERBOX_TESTE_AMPLIAR"])
+    if model.locate(folder, quality) is None:
+        pytest.skip("modelo ausente")
+    y, x = np.mgrid[0:150, 0:200]
+    pixels = np.stack([x, y, (x * y) % 256], -1).astype(np.uint8)
+    source = tmp_path / "foto.png"
+    Image.fromarray(pixels).save(source)
+    found = []
+    for name, card in (("cpu.png", None), ("gpu.png", Path(os.environ["FEATHERBOX_TESTE_GPU"]))):
+        result = logic.enlarge(source, tmp_path / name, Options(4, quality), folder, gpu=card)
+        assert result.gpu is (card is not None), result.notes
+        with Image.open(tmp_path / name) as image:
+            found.append(np.asarray(image).astype(int))
+    assert np.abs(found[0] - found[1]).max() <= 1
+
+
 # -- alvos dos processos separados -------------------------------------------
 def starving_run(messages, task):
     worker.MEMORY_LIMIT = 500 * 1024**2
     worker.model.verify = lambda _path, _quality: None
 
-    def hungry(_path):
+    def hungry(_path, _gpu):
         return lambda piece: np.ones((1, 3, 20_000, 20_000), np.float32)
 
     worker._load = hungry
     worker.run(messages, task)
+
+
+def dies_on_the_card(messages, task):
+    if task["gpu"]:
+        task["destination"].write_bytes(b"pela metade")
+        os._exit(5)
+    messages.put(("done", (1, 2, ())))
 
 
 def dying_run(_messages, task):

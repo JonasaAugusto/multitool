@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from featherbox_kit import gpu as gpu_addon
 from featherbox_kit.files import same_file
 from featherbox_kit.inference import available_memory
 from featherbox_kit.processes import ProcessCancelled, ProcessError, run_process
@@ -36,6 +37,7 @@ __all__ = [
 
 FACTORS = (2, 4)
 MIN_FREE_MEMORY = 2_500_000_000
+RETRYING = "A placa de vídeo falhou. Refazendo no processador…"
 WARNING = (
     "A IA inventa os detalhes que faltam: uma letra pequena pode virar outra, e um rosto pode "
     "mudar. O resultado não serve como prova, nem para ler placa ou documento, nem para "
@@ -67,6 +69,7 @@ class Result:
     width: int
     height: int
     notes: tuple[str, ...]
+    gpu: bool = False  # se foi feito na placa de vídeo
 
 
 def output_size(info: ImageInfo, options: Options) -> tuple[int, int]:
@@ -90,12 +93,15 @@ def enlarge(
     *,
     status: Status | None = None,
     cancel: threading.Event | None = None,
+    gpu: Path | None = None,
     target: Callable[..., None] = worker.run,
 ) -> Result:
     """Amplia ``source`` e grava em ``partial``, no formato da extensão dele.
 
     ``partial`` vem do ``saving_to`` do kit, que o troca pelo destino só quando tudo dá certo. Em
-    erro ou cancelamento ele é apagado. Bloqueia: chame fora da thread da interface.
+    erro ou cancelamento ele é apagado. ``gpu`` é a pasta do complemento da placa de vídeo
+    (``featherbox_kit.gpu.locate``): se ela falhar, a imagem é refeita no processador, com um aviso
+    em ``notes``. Bloqueia: chame fora da thread da interface.
     """
     status = status if status is not None else Status()
     source, partial = Path(source), Path(partial)
@@ -126,8 +132,18 @@ def enlarge(
         elif kind == "progress":
             status.fraction, status.remaining = value
 
+    def attempt(card: Path | None) -> tuple:
+        whole = {**task, "gpu": card}
+        return run_process(target, whole, on_message=follow, cancel=cancel, name="ampliação")
+
+    def restart() -> None:
+        partial.unlink(missing_ok=True)
+        status.stage, status.fraction, status.remaining = RETRYING, 0.0, None
+
     try:
-        done = run_process(target, task, on_message=follow, cancel=cancel, name="ampliação")
+        (width, height, notes), fell_back = gpu_addon.with_fallback(
+            attempt, gpu, before_retry=restart
+        )
     except BaseException as error:
         partial.unlink(missing_ok=True)
         if isinstance(error, ProcessCancelled):
@@ -135,7 +151,7 @@ def enlarge(
         if isinstance(error, ProcessError):
             raise UpscaleError(_explain(str(error))) from None
         raise
-    return Result(*done)
+    return Result(width, height, (*notes, *fell_back), gpu is not None and not fell_back)
 
 
 def _check_options(options: Options) -> None:

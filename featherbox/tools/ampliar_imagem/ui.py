@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from featherbox_kit.download import ModelError
 from featherbox_kit.files import FileError
+from featherbox_kit.qt.gpu_card import GpuCard
 from featherbox_kit.qt.widgets import (
     Card,
     FileDropArea,
@@ -71,6 +72,7 @@ class _Job:
     source: Path
     options: logic.Options
     name: str
+    gpu: Path | None = None
     status: logic.Status = field(default_factory=logic.Status)
     cancel: threading.Event = field(default_factory=threading.Event)
     started: float = field(default_factory=time.monotonic)
@@ -89,6 +91,12 @@ class UpscalePage(ToolPage):
         self.models = ModelCard(ctx)
         self.models.changed.connect(self._update)
         self.body.addWidget(self.models)
+        self.gpu = GpuCard(
+            ctx,
+            "Nas medidas, ampliou de 5 a 30 vezes mais rápido que o processador; numa imagem "
+            "muito pequena, não há ganho.",
+        )
+        self.body.addWidget(self.gpu)
         self._build_run()
         self._build_result()
         self.body.addStretch(1)
@@ -278,6 +286,7 @@ class UpscalePage(ToolPage):
 
     def on_show(self) -> None:
         self.models.refresh()
+        self.gpu.refresh()
         self._update()
 
     # -- ampliação ------------------------------------------------------------
@@ -291,10 +300,11 @@ class UpscalePage(ToolPage):
         self._discard_result()
         options = logic.Options(self._factor(), self._quality())
         name = f"{self.source.stem}-{options.factor}x.{self.format.currentData()}"
-        job = self.job = _Job(self.source, options, name)
+        job = self.job = _Job(self.source, options, name, self.gpu.chosen())
         self.bar.setRange(0, 0)
         self.bar.show()
         self.models.set_in_use(options.quality)
+        self.gpu.allow(False)
         self.task = self.ctx.run_async(
             self._work(job),
             lambda found: self._done(job, *found),
@@ -318,6 +328,7 @@ class UpscalePage(ToolPage):
                     self.ctx.models_dir,
                     status=job.status,
                     cancel=job.cancel,
+                    gpu=job.gpu,
                 )
             )
             try:
@@ -349,6 +360,7 @@ class UpscalePage(ToolPage):
         self._timer.stop()
         self.bar.hide()
         self.models.set_in_use("")
+        self.gpu.allow(True)
         focused = self.cancel_button.hasFocus()
         self._update()
         if focused:
@@ -366,6 +378,8 @@ class UpscalePage(ToolPage):
         known = self.info.notes if self.info else ()
         new = [note for note in result.notes if note not in known]
         size = f"{result.width} x {result.height} pixels"
+        if result.gpu:
+            spent += ", na placa de vídeo"
         self.status.show_message(
             "\n".join([f"Pronto: {size}, em {spent}. Ainda não salvo.", *new]), "ok"
         )
@@ -439,6 +453,7 @@ class UpscalePage(ToolPage):
             self.job.cancel.set()
         self._timer.stop()
         self.models.shutdown()
+        self.gpu.shutdown()
         self.compare.shutdown()
 
 

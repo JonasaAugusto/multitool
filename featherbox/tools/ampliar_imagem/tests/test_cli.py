@@ -138,6 +138,28 @@ def test_wrong_use(args):
     assert caught.value.code == 2
 
 
+def test_card_is_only_used_when_asked(tmp_path, photo, models, monkeypatch, capsys):
+    monkeypatch.setattr(cli.cli_gpu.gpu, "locate", lambda _folder: tmp_path / "placa")
+    asked = []
+
+    def enlarge(*_args, gpu, **_options):
+        asked.append(gpu)
+        return logic.Result(1, 1, ())
+
+    monkeypatch.setattr(logic, "enlarge", enlarge)
+    common = (photo, "--modelos", models, "--saida")
+    run(*common, tmp_path / "a.png")
+    run(*common, tmp_path / "b.png", "--placa-de-video")
+    assert asked == [None, tmp_path / "placa"]
+
+
+def test_card_is_installed_without_an_image(tmp_path, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(cli.cli_gpu.gpu, "install", lambda folder, *_: calls.append(folder))
+    assert run("--instalar-placa-de-video", "--modelos", tmp_path) == 0
+    assert calls == [tmp_path] and "Microsoft" in capsys.readouterr().err
+
+
 def test_help_as_a_program():
     done = subprocess.run(
         [sys.executable, "-m", cli.__name__, "--help"], capture_output=True, encoding="utf-8"

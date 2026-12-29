@@ -9,7 +9,7 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from featherbox_kit import cli
+from featherbox_kit import cli, cli_gpu
 from featherbox_kit.download import ModelError, Progress, format_bytes
 from featherbox_kit.files import check_destination, same_file, saving_to
 
@@ -48,6 +48,7 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help=f"baixa da internet o modelo da qualidade escolhida, se faltar ({sizes})",
     )
+    cli_gpu.add_arguments(parser)
     return parser
 
 
@@ -99,7 +100,7 @@ def main(argv: list[str] | None = None, *, target: Callable[..., None] = worker.
     cli.setup_streams()
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.arquivo is None and not args.baixar_modelo:
+    if args.arquivo is None and not (args.baixar_modelo or args.instalar_placa_de_video):
         parser.error("informe a imagem a ampliar ou use --baixar-modelo")
     if args.arquivo is not None and args.saida is None:
         parser.error("informe em --saida o arquivo a criar")
@@ -109,7 +110,9 @@ def main(argv: list[str] | None = None, *, target: Callable[..., None] = worker.
     def action() -> None:
         if args.arquivo is not None:
             _check(args.arquivo, args.saida, options, args.substituir)
-        _get_model(models_dir, args.qualidade, args.baixar_modelo)
+        if args.arquivo is not None or args.baixar_modelo:
+            _get_model(models_dir, args.qualidade, args.baixar_modelo)
+        gpu = cli_gpu.prepare(args, models_dir)
         if args.arquivo is None:
             return
         _show(f"Atenção: {logic.WARNING}")
@@ -123,6 +126,7 @@ def main(argv: list[str] | None = None, *, target: Callable[..., None] = worker.
                     models_dir,
                     status=status,
                     cancel=cancel,
+                    gpu=gpu,
                     target=target,
                 ),
                 cancel,

@@ -264,6 +264,25 @@ def test_enlarges_compares_and_saves(loop, page, context, ready, tmp_path, monke
     assert source.read_bytes() == before and leftovers(context) == []
 
 
+def test_card_is_passed_to_the_work(loop, page, context, ready, tmp_path, monkeypatch):
+    asked = []
+
+    def enlarge(_source, partial, *_args, gpu, **_options):
+        asked.append(gpu)
+        Image.new("RGB", (80, 60)).save(partial)
+        return logic.Result(80, 60, (), gpu=gpu is not None)
+
+    monkeypatch.setattr(logic, "enlarge", enlarge)
+    monkeypatch.setattr(page.gpu, "chosen", lambda: tmp_path / "placa")
+    choose(loop, page, photo(tmp_path))
+    page.run_button.click()
+    assert not page.gpu.box.isEnabled() and not page.gpu.remove_button.isEnabled()
+    loop.run_until_complete(until(lambda: page.job is None))
+    assert asked == [tmp_path / "placa"] and "na placa de vídeo" in page.status.text()
+    assert page.gpu.box.isEnabled()
+    loop.run_until_complete(until(lambda: not page.compare.busy))
+
+
 def test_map_follows_the_keyboard(qtbot, page):
     asked = []
     page.compare.map.chosen.connect(lambda x, y: asked.append((x, y)))
