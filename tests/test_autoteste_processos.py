@@ -88,6 +88,7 @@ WITH_MODEL = {
     "reduzir_ruido": "featherbox.tools.reduzir_ruido.worker.run",
     "image_batch": "featherbox.tools.image_batch.background.worker",
 }
+CARD = "placa_de_video"  # duas ferramentas, com o complemento
 VOICE = ("transcricao", "ata_reuniao", "interview_simulator")
 
 
@@ -100,6 +101,16 @@ def test_proof_with_the_real_model(tmp_path, started, tool_id):
         pytest.skip(result["detalhe"])
     assert result["ok"], result["detalhe"]
     assert started == [WITH_MODEL[tool_id]]
+
+
+def test_card_with_the_real_models(tmp_path, started):
+    if not os.environ.get(processos.MODELS_VARIABLE):
+        pytest.skip(f"sem {processos.MODELS_VARIABLE}")
+    result = prove(CARD, tmp_path)
+    if not result["testado"]:
+        pytest.skip(result["detalhe"])
+    assert result["ok"], result["detalhe"]
+    assert started == [WITH_MODEL["ampliar_imagem"], WITH_MODEL["image_batch"]]
 
 
 @pytest.mark.parametrize("tool_id", VOICE)
@@ -118,7 +129,7 @@ def test_voice_with_the_real_models(tmp_path, monkeypatch, tool_id):
     assert len(opened) == 1
 
 
-@pytest.mark.parametrize("tool_id", [*WITH_MODEL, *VOICE])
+@pytest.mark.parametrize("tool_id", [*WITH_MODEL, *VOICE, CARD])
 def test_without_the_model_nothing_is_approved(tmp_path, monkeypatch, started, tool_id):
     monkeypatch.delenv(processos.MODELS_VARIABLE, raising=False)
     for name, models in (("sem", None), ("vazia", tmp_path)):
@@ -285,8 +296,8 @@ def test_every_tool_with_a_separate_process_has_a_proof():
     # Estas duas o autoteste já exercita, também em processo separado.
     selftest = (ROOT / "featherbox" / "selftest.py").read_text("utf-8")
     assert "converter.run(converter.Job(" in selftest and "ocr.extract(" in selftest
-    assert len(processos.PROOFS) == 11
-    assert processos.PROOFS.keys() | {"conversor", "ocr"} == using
+    assert len(processos.PROOFS) == 12
+    assert (processos.PROOFS.keys() - {CARD}) | {"conversor", "ocr"} == using
 
 
 # -- resultado -----------------------------------------------------------------

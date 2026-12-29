@@ -309,6 +309,41 @@ def _background(work: Path, models: Path | None) -> str:
     return f"a máscara cobre a forma ({center} de 255) e não o canto ({corner})"
 
 
+def _video_card(work: Path, models: Path | None) -> str:
+    """Com o complemento instalado na pasta de modelos: as duas ferramentas, na placa."""
+    from PIL import Image, ImageDraw
+
+    from featherbox.tools.ampliar_imagem import logic
+    from featherbox.tools.ampliar_imagem import model as enlarging
+    from featherbox.tools.image_batch import background
+    from featherbox_kit import gpu
+    from featherbox_kit.download import is_complete
+
+    models, chosen = _need_models(models), background.MODELS["rapido"]
+    card = models / gpu.FOLDER
+    if problem := gpu.unsupported():
+        raise NotTested(problem)
+    _need_file(card if is_complete(card, gpu.FILES) else None, "complemento da placa de vídeo")
+    _need_file(enlarging.locate(models, "rapido"), enlarging.MODELS["rapido"].file.name)
+    _need_file(background.locate(models, chosen), chosen.file.name)
+
+    image = Image.new("RGB", (160, 160), (235, 235, 230))
+    ImageDraw.Draw(image).ellipse((45, 35, 115, 125), fill=(170, 40, 30))
+    photos = [work / f"{number}.png" for number in range(background.GPU_FROM[chosen.id])]
+    for photo in photos:
+        image.save(photo)
+    options = logic.Options(factor=4, quality="rapido")
+    result = logic.enlarge(photos[0], work / "ampliada.png", options, models, gpu=card)
+    assert result.gpu, "a ampliação não usou a placa"
+    warnings: list[str] = []
+    masks = background.masks(photos, chosen, models, gpu=card, warn=warnings.append)
+    assert not warnings, "a separação do fundo não usou a placa"
+    for mask in masks.values():
+        assert isinstance(mask, background.Mask), mask
+        assert mask.image(image.size).getpixel((80, 80)) > 128, "a máscara não cobre a forma"
+    return f"ampliação e {len(photos)} fundos feitos na placa de vídeo"
+
+
 def _speech(models: Path | None) -> tuple[Path, Path, Tools]:
     """Pasta de modelos, fala e ffmpeg das provas de voz."""
     from featherbox_kit.download import is_complete
@@ -392,6 +427,7 @@ PROOFS: dict[str, Proof] = {
     "ampliar_imagem": _enlarge,
     "reduzir_ruido": _noise,
     "image_batch": _background,
+    "placa_de_video": _video_card,
     # O Whisper ocupa uns 3 GB: ``run`` só abre o seguinte depois que o anterior sai.
     "transcricao": _transcription,
     "ata_reuniao": _meeting,
