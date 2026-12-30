@@ -11,7 +11,7 @@ Projeto pessoal e de portfólio, sob licença MIT. O que mudou nesta versão est
 1. Baixe o instalador: **[Featherbox-Setup.exe](https://github.com/JonasaAugusto/multitool/releases/latest/download/Featherbox-Setup.exe)** (147 MB). O link sempre aponta para a versão mais recente; as anteriores ficam em [Releases](https://github.com/JonasaAugusto/multitool/releases).
 2. Dê dois cliques no arquivo baixado.
    - Se aparecer o aviso azul do Windows ("O Windows protegeu o computador"), clique em **Mais informações → Executar assim mesmo**, se você confia neste projeto. O aviso aparece porque o instalador não tem certificado digital pago.
-3. Pronto. O app fica no Menu Iniciar e na Área de Trabalho. No primeiro acesso, o login é `admin` / `1234`, só simbólico; dá para desligar em Configurações.
+3. Pronto. O app fica no Menu Iniciar e na Área de Trabalho. Na primeira abertura, você escolhe se o app pede uma senha ou abre sem senha; dá para mudar depois em Configurações.
 
 Não precisa de administrador: o app é instalado só para o seu usuário, em `%LOCALAPPDATA%\Programs\Featherbox`. Os seus
 dados ficam em outra pasta, `%LOCALAPPDATA%\Featherbox`, e **desinstalar não os apaga**. Para desinstalar, use
@@ -380,7 +380,7 @@ usados.
 | Onde fica a chave | aleatória, em `%LOCALAPPDATA%\Featherbox\chave-dados.dpapi`, protegida pela **DPAPI** do Windows (só o mesmo usuário na mesma máquina a abre). Se ela sumir, for de outro perfil ou não puder ser aberta, o app avisa e não muda nada. |
 | Limites | não protege contra programas rodando como o seu usuário. Arquivos no staging ficam em claro até serem salvos, excluídos ou expirarem. |
 | Cofre de senhas | cifra própria, por cima da do banco: Argon2id e ChaCha20-Poly1305. Sem a senha-mestra, nem o banco nem o backup mostram os itens. Não protege de um programa malicioso enquanto está aberto. |
-| Login `admin`/`1234` | **simbólico**: só evita um clique casual. Não é controle de acesso. |
+| Senha do app | opcional, escolhida na 1ª abertura. Fecha a janela para quem usa o mesmo Windows; **não cifra os dados** (a chave da DPAPI já faz isso), então esquecê-la não custa os dados — o código de recuperação só libera criar outra. Fica neste computador e não entra no backup. |
 | Chaves de API | são suas e ficam [cifradas neste computador](#chaves-e-tokens); não vão para log, git nem backup. |
 | Atualização | só instala o que foi assinado com a chave deste projeto; a chave privada nunca fica no repositório nem no app. |
 | HTTPS | sempre verificado, pelo repositório de certificados do Windows (inclui a autoridade de antivírus ou proxy que você já tenha instalada). |

@@ -16,7 +16,6 @@ from featherbox.core.login import (
 )
 from featherbox.ui.api import Card, StatusLabel, button, heading, muted, subtitle
 from featherbox.ui.branding import app_pixmap
-from featherbox_kit.qt.clipboard import SecretClipboard
 
 LIMITS = (
     "A senha impede que outra pessoa abra o app neste Windows. Ela não protege de um vírus nem de "
@@ -42,7 +41,7 @@ class LoginPage(QWidget):
         self.login = login
         self._code = ""
         self._can_cancel = False
-        self._clipboard = SecretClipboard(parent=self)
+        self._clipboard = None  # criado só ao copiar o código (não pesa na abertura)
         self.setObjectName("page")
         card = Card()
         card.setFixedWidth(420)
@@ -207,6 +206,10 @@ class LoginPage(QWidget):
         self._go(self.code_step, self.copy_button)
 
     def _copy(self) -> None:
+        if self._clipboard is None:
+            from featherbox_kit.qt.clipboard import SecretClipboard
+
+            self._clipboard = SecretClipboard(parent=self)
         self._clipboard.copy(self._code)
         self.status.show_message("Código copiado, fora do histórico do Windows.", "ok")
 
@@ -229,10 +232,12 @@ class LoginPage(QWidget):
             self.status.show_message("Código incorreto.", "error")
 
     def shutdown(self) -> None:
-        self._clipboard.clear_now()
+        if self._clipboard is not None:
+            self._clipboard.clear_now()
 
     def _done(self) -> None:
-        self._clipboard.clear_now()
+        if self._clipboard is not None:
+            self._clipboard.clear_now()
         self._clear()
         self.status.clear()
         self.accepted.emit()

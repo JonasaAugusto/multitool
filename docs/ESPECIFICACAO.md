@@ -35,10 +35,10 @@ público, licença MIT). Diferencial: **leveza e baixo uso de memória**, com ca
   são apagados ao fim da operação, sem passar pela Lixeira.
 - Bandeja do sistema; o X abre modal ("Fechar app e ocultar" ou sair); ícone da bandeja reflete
   serviços ativos; menu com abrir, liga/desliga do Ping e sair de verdade. Sem iniciar com o Windows.
-- Configurações no DuckDB: intervalo do ping, retenção da Lixeira, login ligado/desligado, estado
+- Configurações no DuckDB: intervalo do ping, retenção da Lixeira, estado
   inicial da sidebar, tema (Fluent/Material, claro/escuro), chave DeepSeek, backup (conta Google,
   backup agora, exportar e importar).
-- Login simbólico `admin` / `1234`, sem pretensão de segurança; a sessão persiste até "Sair".
+- Senha de entrada opcional, escolhida na 1ª abertura, com código de recuperação; não cifra os dados (a DPAPI já faz isso) e não entra no backup. A sessão persiste até "Sair".
 - Backup no Google Drive (OAuth, escopo `drive.file`, pasta "Featherbox Backup", um zip atualizado
   pelo mesmo ID), disparado por mudança confirmada e no fechamento real; sem chaves ou tokens no zip.
 - Registro automático de ferramentas, com as duas primeiras: QR Code e Ping/uptime.
