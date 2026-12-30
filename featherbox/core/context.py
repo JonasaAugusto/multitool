@@ -25,6 +25,7 @@ from featherbox.core.crypto import (
 )
 from featherbox.core.db import Database
 from featherbox.core.events import Event
+from featherbox.core.login import Login
 from featherbox.core.manifest import ToolManifest
 from featherbox.core.paths import AppPaths, default_data_dir, install_dir
 from featherbox.core.registry import ToolRegistry
@@ -265,6 +266,7 @@ class AppServices:
         self.credentials = credentials
         self.env_files = env_files  # do que vale mais para o que vale menos
         self.settings = SettingsService(db, cipher, credentials)
+        self.login = Login(self.settings, cipher)
         self.trash = TrashService(db, cipher, paths.staging, paths.temp)
         self.hub = Hub()
         self._contexts: dict[str, ToolContext] = {}
