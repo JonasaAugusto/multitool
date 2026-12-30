@@ -4,7 +4,7 @@ Canivete suíço de ferramentas para Windows 11, em português: **leve ao abrir,
 persistência por padrão**. Cada ferramenta é um módulo independente, carregado só quando você abre.
 
 Projeto pessoal e de portfólio, sob licença MIT. O que mudou nesta versão está nas
-[notas da 0.3.2](docs/NOTAS-0.3.2.md).
+[notas da 0.3.3](docs/NOTAS-0.3.3.md).
 
 ## Baixar e instalar (2 minutos)
 
