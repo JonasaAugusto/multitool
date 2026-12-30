@@ -283,7 +283,7 @@ def test_originals_stay_the_same_and_nothing_is_left(
     for name in ("featherbox_kit", "featherbox.tools"):
         logging.getLogger(name).setLevel(1)  # o app só pede INFO
     sink = logger.add(log_file.with_name("app.log"), level=0, encoding="utf-8", diagnose=True)
-    services.settings.update(login_enabled=False)
+    services.login.skip()
     window = MainWindow(services, AutoBackup(BackupManager(services)))
     window.allow_close = True
     qtbot.addWidget(window)

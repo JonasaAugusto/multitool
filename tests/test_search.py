@@ -478,7 +478,7 @@ def open_window(qtbot, loop):
     created = []
 
     def factory(services):
-        services.settings.update(login_enabled=False)
+        services.login.skip()
         window = MainWindow(services, AutoBackup(BackupManager(services)))
         window.allow_close = True
         qtbot.addWidget(window)

@@ -87,7 +87,7 @@ def make_app(tmp_path, monkeypatch, make_services):
             (folder / "ui.py").write_text(page, "utf-8")
         services = make_services()
         services.registry = ToolRegistry(root, package)
-        services.settings.update(login_enabled=False)
+        services.login.skip()
         return services
 
     yield factory

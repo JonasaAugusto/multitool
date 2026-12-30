@@ -70,7 +70,7 @@ def spoken(monkeypatch):
 @pytest.fixture
 def shell(qtbot, services, monkeypatch, loop, spoken):
     monkeypatch.setattr(application.QSystemTrayIcon, "isSystemTrayAvailable", lambda: True)
-    services.settings.update(login_enabled=False)
+    services.login.skip()
     result = application.Shell(QApplication.instance(), services, asyncio.Event())
     result.notified = []
     monkeypatch.setattr(result.tray, "notify", lambda *args: result.notified.append(args))

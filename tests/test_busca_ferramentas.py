@@ -174,7 +174,7 @@ def _params(tool_id: str) -> dict:
 @pytest.fixture
 def window(make_services, fake_deepseek, qtbot, loop):
     services = make_services(deepseek_base_url=fake_deepseek.url, deepseek_api_key="chave-falsa")
-    services.settings.update(login_enabled=False)
+    services.login.skip()
     result = main_window.MainWindow(services, AutoBackup(BackupManager(services)))
     result.allow_close = True
     qtbot.addWidget(result)
