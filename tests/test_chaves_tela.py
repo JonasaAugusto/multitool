@@ -332,7 +332,7 @@ app = create_qt_app()
 for name in ("segoeui.ttf", "seguisb.ttf", "segoeuib.ttf"):
     QFontDatabase.addApplicationFont(f"C:/Windows/Fonts/{name}")
 services = create_services(Path(sys.argv[1]), protector=FakeProtector(), env=make_env())
-services.settings.update(login_enabled=False)
+services.login.skip()
 theme.apply_theme(app, "fluent", "dark", services.paths.theme_cache)
 window = MainWindow(services, AutoBackup(BackupManager(services)))
 window.allow_close = True

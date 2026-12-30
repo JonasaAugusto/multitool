@@ -816,7 +816,7 @@ app.processEvents()
 @pytest.fixture
 def window(qtbot, services, monkeypatch):
     monkeypatch.setattr(services, "run_async", Runner())
-    services.settings.update(login_enabled=True)
+    services.login.create("senha-ficticia-do-app", "AAAAA-BBBBB-CCCCC-DDDDD")
     result = MainWindow(services, AutoBackup(BackupManager(services)))
     result.allow_close = True
     qtbot.addWidget(result)

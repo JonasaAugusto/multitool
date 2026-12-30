@@ -66,24 +66,42 @@ def test_startup_does_not_import_tools_or_heavy_libraries(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
-def test_login_is_remembered_until_logout(qtbot, services, window):
+def test_first_open_asks_whether_to_use_a_password(qtbot, services, window):
+    # Sem escolha ainda: a tela de entrada aparece, na pergunta.
     assert window.is_locked
-    window.login_page.user.setText("admin")
-    window.login_page.password.setText("errada")
-    window.login_page.submit()
-    assert window.is_locked
-    window.login_page.password.setText("1234")
-    window.login_page.submit()
+    assert window.login_page.steps.currentWidget() is window.login_page.choice
+    window.login_page.without_password.click()  # "Usar sem senha"
     assert not window.is_locked
+    assert not services.login.enabled and not services.login.pending
 
+    # Reabrir não pergunta de novo nem tranca.
     again = MainWindow(services, window.auto)
     qtbot.addWidget(again)
     again.allow_close = True
     assert not again.is_locked
+
+
+def test_a_password_is_asked_and_remembered_until_logout(qtbot, services, window):
+    page = window.login_page  # cria senha pela própria tela
+    page.with_password.click()
+    page.new_password.setText("segredo-forte")
+    page.new_again.setText("segredo-forte")
+    page.create_button.click()
+    page.finish_button.click()  # "Já guardei o código"
+    assert not window.is_locked
+    assert services.login.enabled
+
+    again = MainWindow(services, window.auto)
+    qtbot.addWidget(again)
+    again.allow_close = True
+    assert not again.is_locked  # sessão lembrada
     again.logout()
     assert again.is_locked
-    services.settings.update(login_enabled=False)
-    again.apply_login()
+    again.login_page.password.setText("errada")
+    again.login_page.submit()
+    assert again.is_locked
+    again.login_page.password.setText("segredo-forte")
+    again.login_page.submit()
     assert not again.is_locked
 
 

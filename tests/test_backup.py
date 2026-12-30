@@ -99,7 +99,7 @@ def _connected(services, drive_api):
 
 
 def _fill(services):
-    services.settings.update(theme_mode="light", ping_interval_minutes=3, login_enabled=False)
+    services.settings.update(theme_mode="light", ping_interval_minutes=3, sidebar_expanded=False)
     services.settings.set_secret("deepseek_api_key", SECRETS[0])
     services.settings.set_state("session_active", True)
     services.tool_context("ping").data.add("alvos", {"url": "https://interno.exemplo.test"})
@@ -152,7 +152,7 @@ def test_restore_on_clean_profile_with_real_dpapi(make_services, tmp_path):
         assert clean.tool_context("ping").data.items("alvos") == []
         assert manager.restore(data, PASSWORD) == 2
         values = clean.settings.values
-        assert (values.theme_mode, values.ping_interval_minutes, values.login_enabled) == (
+        assert (values.theme_mode, values.ping_interval_minutes, values.sidebar_expanded) == (
             "light",
             3,
             False,

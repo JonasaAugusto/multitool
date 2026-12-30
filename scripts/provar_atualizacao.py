@@ -369,9 +369,15 @@ def create_profile(services, login: bool) -> None:
         theme_style="material",
         trash_retention_days=45,
         ping_interval_minutes=23,
-        login_enabled=login,
         sidebar_expanded=False,
     )
+    if hasattr(services, "login"):  # versão nova: senha de entrada opcional
+        if login:
+            services.login.create("senha-de-teste-forte", "AAAAA-BBBBB-CCCCC-DDDDD")
+        else:
+            services.login.skip()
+    else:  # versão antiga: campo login_enabled
+        services.settings.update(login_enabled=login)
     services.settings.set_state("exemplo.estado", {"posição": [1, 2, 3]})
     for name, value in SECRETS.items():
         services.settings.set_secret(name, value)

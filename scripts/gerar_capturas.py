@@ -355,7 +355,8 @@ def shoot(output: Path, mode: str) -> None:
     empty = {"deepseek_api_key": "", "google_client_id": "", "google_client_secret": ""}
     services = create_services(folder / mode, env=EnvConfig(_env_file=None, **empty))
     services.__dict__["deepseek"] = FakeAI()
-    services.settings.update(login_enabled=False, theme_mode=mode)
+    services.settings.update(theme_mode=mode)
+    services.login.skip()
     loop = qasync.QEventLoop(app)
     asyncio.set_event_loop(loop)
     set_dispatcher(loop.call_soon_threadsafe)
