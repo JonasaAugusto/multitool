@@ -11,6 +11,7 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 _PATHS = {
+    "back": '<path d="M20 12H4"/><path d="M11 5l-7 7 7 7"/>',
     "home": '<path d="M3 11l9-8 9 8"/><path d="M5 10v10h5v-6h4v6h5V10"/>',
     "trash": '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
     "settings": '<path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h10M18 18h2"/>'
