@@ -633,12 +633,18 @@ async def _steps(shell, out: Path, report: dict) -> None:
 
     async def login():
         assert window.is_locked
+        page = window.login_page
+        assert page.steps.currentWidget() is page.choice
         shot("01-login")
-        window.login_page.user.setText("admin")
-        window.login_page.password.setText("1234")
-        window.login_page.submit()
-        assert not window.is_locked
-        return "sessão aberta"
+        page.with_password.click()
+        page.new_password.setText("Senha-de-teste-123")
+        page.new_again.setText("Senha-de-teste-123")
+        page.create_button.click()
+        await settle()
+        shot("01b-codigo")
+        page.finish_button.click()
+        assert not window.is_locked and services.login.enabled
+        return "senha criada e app aberto"
 
     async def home():
         await settle()

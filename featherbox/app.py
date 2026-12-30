@@ -167,11 +167,6 @@ class Shell(QObject):
                 self.tray.refresh()
         if "sidebar_expanded" in keys:
             self.window.sidebar.set_expanded(values.sidebar_expanded)
-        if "login_enabled" in keys:
-            # Quem está usando o app e ativa o login continua na sessão.
-            if values.login_enabled:
-                self.services.settings.set_state("session_active", True)
-            self.window.apply_login()
         if "trash_retention_days" in keys:
             self.cleanup()
             if "trash" in self.window.pages:

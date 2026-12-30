@@ -28,7 +28,6 @@ class AppSettings(BaseModel):
 
     ping_interval_minutes: int = Field(10, ge=1, le=1440)
     trash_retention_days: int = Field(7, ge=1, le=365)
-    login_enabled: bool = True
     sidebar_expanded: bool = True
     theme_style: Literal["fluent", "material"] = "fluent"
     theme_mode: Literal["dark", "light"] = "dark"

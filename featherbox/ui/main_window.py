@@ -79,8 +79,9 @@ class MainWindow(QMainWindow):
         content.addWidget(self.stack, 1)
         layout.addLayout(content, 1)
         self.shell = shell
-        self.login_page = LoginPage()
+        self.login_page = LoginPage(services.login)
         self.login_page.accepted.connect(self._login_accepted)
+        self.login_page.cancelled.connect(lambda: self.root.setCurrentWidget(self.shell))
         self.root.addWidget(shell)
         self.root.addWidget(self.login_page)
 
@@ -95,19 +96,34 @@ class MainWindow(QMainWindow):
         self.open_home()
         self.apply_login()
 
-    # -- login simbólico ----------------------------------------------------
+    # -- entrada do app -----------------------------------------------------
     @property
     def is_locked(self) -> bool:
         return self.root.currentWidget() is self.login_page
 
     def apply_login(self) -> None:
-        enabled = self.app.settings.values.login_enabled
-        self.sidebar.set_login_visible(enabled)
-        locked = enabled and not self.app.settings.get_state(_SESSION, False)
-        self.root.setCurrentWidget(self.login_page if locked else self.shell)
+        """Decide a primeira tela: escolher, pedir a senha ou ir direto ao app."""
+        login = self.app.login
+        self.sidebar.set_login_visible(login.enabled)
+        locked = login.enabled and not self.app.settings.get_state(_SESSION, False)
+        if locked or login.pending:
+            self.login_page.start()  # a própria tela mostra a escolha ou a senha
+            self.root.setCurrentWidget(self.login_page)
+        else:
+            self.root.setCurrentWidget(self.shell)
+
+    def start_password_creation(self) -> None:
+        """Vindo de Configurações: criar ou trocar a senha, com a atual já conferida."""
+        self.login_page.start_creation()
+        self.root.setCurrentWidget(self.login_page)
+
+    def login_changed(self) -> None:
+        """A senha foi criada ou tirada em Configurações: refaz a barra lateral."""
+        self.sidebar.set_login_visible(self.app.login.enabled)
 
     def _login_accepted(self) -> None:
         self.app.settings.set_state(_SESSION, True)
+        self.sidebar.set_login_visible(self.app.login.enabled)
         self.root.setCurrentWidget(self.shell)
 
     def logout(self) -> None:
@@ -204,6 +220,8 @@ class MainWindow(QMainWindow):
 
             page = SettingsPage(self.app, self.auto, self.updates)
             page.restored.connect(self.reload_pages, Qt.ConnectionType.QueuedConnection)
+            page.password_creation_requested.connect(self.start_password_creation)
+            page.login_changed.connect(self.login_changed)
             return page
 
         return self._show("settings", create)
@@ -332,6 +350,7 @@ class MainWindow(QMainWindow):
         self.close_requested.emit()
 
     def shutdown(self) -> None:
+        self.login_page.shutdown()
         for unsubscribe in self._unsubscribe:
             unsubscribe()
         for key in self.pages:

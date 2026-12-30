@@ -7,7 +7,6 @@ import time
 from pydantic import ValidationError
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QFormLayout,
     QLineEdit,
@@ -29,6 +28,7 @@ from featherbox.services.gdrive import DriveError
 from featherbox.ui import dialogs
 from featherbox.ui.api import Card, StatusLabel, button, heading, muted, row
 from featherbox.ui.credentials_card import CredentialsCard
+from featherbox.ui.login_card import LoginCard
 from featherbox.ui.update_view import UpdateCenter, UpdatesCard
 
 BACKUP_FILTER_NAME = "featherbox.fbbackup.zip"
@@ -43,6 +43,8 @@ def _combo(options: list[tuple[str, object]]) -> QComboBox:
 
 class SettingsPage(QWidget):
     restored = Signal()  # dados substituídos por um backup
+    password_creation_requested = Signal()  # a janela mostra a tela de criar senha
+    login_changed = Signal()  # a senha foi criada ou tirada
 
     def __init__(
         self,
@@ -61,6 +63,10 @@ class SettingsPage(QWidget):
         layout.setSpacing(12)
         layout.addWidget(heading("Configurações"))
         layout.addWidget(self._preferences_card())
+        self.login_card = LoginCard(services.login)
+        self.login_card.creation_requested.connect(self.password_creation_requested)
+        self.login_card.changed.connect(self.login_changed)
+        layout.addWidget(self.login_card)
         self.updates = UpdatesCard(updates)
         layout.addWidget(self.updates)
         self.credentials = CredentialsCard(services)
@@ -76,6 +82,7 @@ class SettingsPage(QWidget):
         self.load()
 
     def on_show(self) -> None:
+        self.login_card.refresh()
         self.refresh_status()
 
     def shutdown(self) -> None:
@@ -91,7 +98,6 @@ class SettingsPage(QWidget):
         self.theme_style = _combo([("Fluent", "fluent"), ("Material", "material")])
         self.theme_mode = _combo([("Escuro", "dark"), ("Claro", "light")])
         self.sidebar = _combo([("Expandida", True), ("Recolhida", False)])
-        self.login = QCheckBox("Pedir login simbólico")
         self.retention = QSpinBox()
         self.retention.setRange(1, 365)
         self.retention.setSuffix(" dia(s)")
@@ -101,8 +107,6 @@ class SettingsPage(QWidget):
         form.addRow("Estilo", self.theme_style)
         form.addRow("Modo", self.theme_mode)
         form.addRow("Barra lateral ao abrir", self.sidebar)
-        form.addRow("Login", self.login)
-        form.addRow("", muted("O login não é uma proteção de segurança."))
         form.addRow("Retenção da Lixeira", self.retention)
         form.addRow("Intervalo do Ping", self.interval)
         card.body.addLayout(form)
@@ -118,7 +122,6 @@ class SettingsPage(QWidget):
         self.theme_style.setCurrentIndex(self.theme_style.findData(values.theme_style))
         self.theme_mode.setCurrentIndex(self.theme_mode.findData(values.theme_mode))
         self.sidebar.setCurrentIndex(0 if values.sidebar_expanded else 1)
-        self.login.setChecked(values.login_enabled)
         self.retention.setValue(values.trash_retention_days)
         self.interval.setValue(values.ping_interval_minutes)
         self.refresh_status()
@@ -140,7 +143,6 @@ class SettingsPage(QWidget):
                 theme_style=self.theme_style.currentData(),
                 theme_mode=self.theme_mode.currentData(),
                 sidebar_expanded=self.sidebar.currentData(),
-                login_enabled=self.login.isChecked(),
                 trash_retention_days=retention,
                 ping_interval_minutes=self.interval.value(),
             )
