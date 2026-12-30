@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -20,7 +20,8 @@ from PySide6.QtWidgets import (
 from featherbox import APP_NAME
 from featherbox.core.context import AppServices, ToolContext
 from featherbox.services.backup import AutoBackup
-from featherbox.ui.api import EmptyState, StatusLabel, heading
+from featherbox.ui import icons, theme
+from featherbox.ui.api import EmptyState, StatusLabel, button, heading
 from featherbox.ui.branding import app_icon
 from featherbox.ui.home import HomePage
 from featherbox.ui.login import LoginPage
@@ -51,6 +52,8 @@ class MainWindow(QMainWindow):
         self.updates: UpdateCenter | None = None  # só no app instalado
         self.pages: dict[str, QWidget] = {}  # chave -> área rolável
         self._contexts: dict[str, ToolContext] = {}  # chave -> contexto da tela de ferramenta
+        self._current = ""  # chave da tela aberta
+        self._history: list[str] = []  # telas por onde passou desde a Home
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(app_icon())
         self.resize(1080, 720)
@@ -69,7 +72,12 @@ class MainWindow(QMainWindow):
         self.sidebar.set_expanded(services.settings.values.sidebar_expanded)
         self.stack = QStackedWidget()
         layout.addWidget(self.sidebar)
-        layout.addWidget(self.stack, 1)
+        content = QVBoxLayout()
+        content.setContentsMargins(0, 0, 0, 0)
+        content.setSpacing(0)
+        content.addWidget(self._create_back_bar())
+        content.addWidget(self.stack, 1)
+        layout.addLayout(content, 1)
         self.shell = shell
         self.login_page = LoginPage()
         self.login_page.accepted.connect(self._login_accepted)
@@ -115,6 +123,47 @@ class MainWindow(QMainWindow):
                 key
             ]()
 
+    def _create_back_bar(self) -> QWidget:
+        """Faixa fixa acima da ferramenta: não rola com ela nem cobre os botões dela."""
+        self.back_button = button("Voltar", icon="back")
+        self.back_button.setToolTip("Voltar à tela anterior (Alt+seta para a esquerda)")
+        self.back_button.clicked.connect(self.go_back)
+        self.back_bar = QWidget()
+        line = QHBoxLayout(self.back_bar)
+        line.setContentsMargins(28, 12, 28, 0)
+        line.addStretch(1)
+        line.addWidget(self.back_button)
+        self.back_bar.hide()
+        # Preso à faixa: fora das ferramentas ela some, e o atalho fica sem efeito.
+        shortcut = QShortcut(QKeySequence("Alt+Left"), self.back_bar)
+        shortcut.activated.connect(self.go_back)
+        return self.back_bar
+
+    def go_back(self) -> None:
+        """Volta à tela anterior ou, se não houver, à Home."""
+        left = self.stack.currentWidget()
+        target = self._history.pop() if self._history else "home"
+        self._current = ""  # a tela que ficou para trás não entra no histórico
+        self.navigate(target)
+        self._discard_error(left)
+
+    def _mark_current(self, key: str) -> None:
+        if key != self._current:
+            self._history = [k for k in self._history if k != key]
+            if self._current:
+                self._history.append(self._current)
+            self._current = key
+        if key == "home":
+            self._history.clear()
+        self.back_bar.setVisible(key.startswith("tool:"))
+        self.sidebar.set_current(key)
+
+    def _discard_error(self, area: QWidget) -> None:
+        """A página de erro não é guardada: ninguém mais vai vê-la."""
+        if area is not self.stack.currentWidget() and area not in self.pages.values():
+            self.stack.removeWidget(area)
+            area.deleteLater()
+
     def _show(self, key: str, factory) -> QWidget:
         if key not in self.pages:
             page = factory()  # pode falhar: nada entra na janela antes de a tela existir
@@ -126,7 +175,7 @@ class MainWindow(QMainWindow):
             self.pages[key] = area
         area = self.pages[key]
         self.stack.setCurrentWidget(area)
-        self.sidebar.set_current(key)
+        self._mark_current(key)
         page = area.widget()
         if hasattr(page, "on_show"):
             page.on_show()
@@ -179,7 +228,7 @@ class MainWindow(QMainWindow):
     def _deliver_file(self, tool_id: str, offer: FileOffer) -> None:
         """Abre a ferramenta e entrega o arquivo. Se não der certo, volta à tela anterior."""
         name = self.app.registry.get(tool_id).name
-        previous = self.stack.currentWidget()
+        previous = self.stack.currentWidget(), self._current, list(self._history)
         try:
             page = self.open_tool(tool_id)
             area = self.pages.get(f"tool:{tool_id}")
@@ -189,23 +238,20 @@ class MainWindow(QMainWindow):
                 raise HandoffError(f"“{name}” não recebe arquivos.")
             page.receive_file(offer)
         except HandoffError:
-            self._go_back(previous)
+            self._restore(previous)
             raise
         except Exception as error:
             # Só o tipo: a mensagem do erro pode trazer o caminho do arquivo.
             logger.error("A ferramenta {} não recebeu o arquivo: {}", tool_id, type(error).__name__)
-            self._go_back(previous)
+            self._restore(previous)
             raise HandoffError(f"“{name}” não conseguiu receber o arquivo.") from None
 
-    def _go_back(self, previous: QWidget) -> None:
-        current = self.stack.currentWidget()
-        self.stack.setCurrentWidget(previous)
-        if current is not previous and current not in self.pages.values():
-            self.stack.removeWidget(current)  # página de erro, que ninguém mais vai ver
-            current.deleteLater()
-        for key, area in self.pages.items():
-            if area is previous:
-                self.sidebar.set_current(key)
+    def _restore(self, previous: tuple[QWidget, str, list[str]]) -> None:
+        left = self.stack.currentWidget()
+        area, self._current, self._history = previous
+        self.stack.setCurrentWidget(area)
+        self._discard_error(left)
+        self._mark_current(self._current)
 
     def _create_tool(self, tool_id: str) -> QWidget:
         page_class = self.app.registry.page_class(tool_id)
@@ -239,7 +285,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(area)
         area.setWidget(page)
         self.stack.setCurrentWidget(area)
-        self.sidebar.set_current(f"tool:{tool_id}")
+        self._mark_current(f"tool:{tool_id}")
         return page
 
     def _drop(self, key: str) -> None:
@@ -254,6 +300,8 @@ class MainWindow(QMainWindow):
             (k for k, a in self.pages.items() if a is self.stack.currentWidget()), "home"
         )
         self.sidebar.refresh_icons()
+        palette = theme.current()
+        self.back_button.setIcon(icons.icon("back", palette.text, disabled=palette.muted))
         if "home" in self.pages:
             self.pages["home"].widget().shutdown()
         for key in ("home", "trash"):
